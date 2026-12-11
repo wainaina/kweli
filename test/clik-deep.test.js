@@ -142,7 +142,7 @@ test('a property sale through every stage: pipeline, plot, timeline and notifica
 
   const n = (await h.request(MLI, 'GET', '/api/admin/notifications', { token: sales })).body;
   const titles = n.items.map((x) => x.title).join('\n');
-  for (const want of [/new deal on Clik/, /new terms \(v2\)/, /Title search done/, /official search recorded: clear/, /Deposit paid/, /deal completed/]) assert.match(titles, want);
+  for (const want of [/New deal on Clik/, /New terms \(v2\)/, /Title search done/, /Official search recorded: clear/, /Deposit paid/, /Deal completed/]) assert.match(titles, want);
   assert.ok(n.unread > 0);
   await h.request(MLI, 'POST', '/api/admin/notifications/read', { token: sales, body: {} });
   assert.equal((await h.request(MLI, 'GET', '/api/admin/notifications', { token: sales })).body.unread, 0);

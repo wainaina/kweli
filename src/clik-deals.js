@@ -142,7 +142,7 @@ export function pipelineStage(deal) {
 export async function notify(q, { tenantId, audience, customerId = null, dealId = null, kind, title, body = '', dedupe = null }) {
   try {
     await q.run(`INSERT INTO notifications (tenant_id, audience, customer_id, deal_id, kind, title, body, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT DO NOTHING`, [tenantId, audience, customerId, dealId, kind, String(title).slice(0, 200), String(body).slice(0, 500), dedupe]);
+      ON CONFLICT DO NOTHING`, [tenantId, audience, customerId, dealId, kind, String(title).replace(/: ([a-z])/, (_, c) => `: ${c.toUpperCase()}`).replace(/^[a-z]/, (c) => c.toUpperCase()).slice(0, 200), String(body).slice(0, 500), dedupe]);
   } catch (e) {
     console.error('[notify]', e.message);
   }
@@ -154,7 +154,10 @@ export async function notifyChanges(q, { tenantId, kweliDeal, customerId, label,
   const base = { tenantId, dealId: kweliDeal, customerId };
   const both = async (n) => {
     await notify(q, { ...base, audience: 'staff', ...n, title: `${label}: ${n.title}`, dedupe: n.dedupe && `${kweliDeal}:${n.dedupe}` });
-    if (customerId) await notify(q, { ...base, audience: 'customer', ...n, ...(n.forCustomer || {}), dedupe: n.dedupe && `${kweliDeal}:${n.dedupe}` });
+    if (customerId) {
+      const c = { ...n, ...(n.forCustomer || {}) };
+      await notify(q, { ...base, audience: 'customer', ...c, title: `${label}: ${c.title}`, dedupe: n.dedupe && `${kweliDeal}:${n.dedupe}` });
+    }
   };
   const state = next.withdrawn_at ? 'withdrawn' : next.state;
   const was = prev ? (prev.withdrawn_at ? 'withdrawn' : prev.state) : null;
@@ -171,7 +174,7 @@ export async function notifyChanges(q, { tenantId, kweliDeal, customerId, label,
   for (const p of next.payments || []) {
     if (pays.get(p.key) === p.status || !['due', ...PAID].includes(p.status)) continue;
     const amount = `KES ${Number(p.amount).toLocaleString('en-KE')}`;
-    await both({ kind: 'payment', title: p.status === 'due' ? `${p.label || p.key} due` : `${p.label || p.key} ${PAY_WORDS[p.status].toLowerCase()}`, body: `${amount}, in Clik.`, dedupe: `pay:${p.key}:${PAID.includes(p.status) ? 'paid' : p.status}` });
+    await both({ kind: 'payment', title: p.status === 'due' ? `${p.label || p.key} due` : `${p.label || p.key} ${PAY_WORDS[p.status].toLowerCase().replace('clik', 'Clik')}`, body: `${amount}, in Clik.`, dedupe: `pay:${p.key}:${PAID.includes(p.status) ? 'paid' : p.status}` });
   }
   const docs = new Set((prev?.documents || []).map((d) => d.id));
   for (const d of next.documents || []) {

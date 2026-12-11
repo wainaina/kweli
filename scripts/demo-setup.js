@@ -6,6 +6,7 @@
 //   Savanna Homes (test):   linked, listings synced, an apartment sale with its terms under review.
 // All people are the simulator's test customers; nothing is paid.
 import http from 'node:http';
+import crypto from 'node:crypto';
 
 const KWELI = Number(process.env.DEMO_KWELI_PORT || 4300);
 const CLIK = `http://clik.localhost:${Number(process.env.DEMO_CLIK_PORT || 4400)}`;
@@ -51,6 +52,10 @@ async function link(slug) {
     console.log(`${slug}: connected to the Clik sandbox`);
   } else console.log(`${slug}: already connected`);
   await kweli(host, 'POST', '/api/admin/clik/sync', { token });
+  // A staff member who signs in with Clik (their Clik email matches): the demo's way into the staff area.
+  const staff = { mlima: ['Njeri Mwangi (test)', 'njeri@mlima.test'], savanna: ['Baraka Mutua (test)', 'baraka@savanna.test'] }[slug];
+  const added = await kweli(host, 'POST', '/api/admin/staff', { token, body: { name: staff[0], email: staff[1], role: 'owner', password: crypto.randomBytes(18).toString('base64url') } });
+  if (added.status === 200) console.log(`${slug}: ${staff[1]} can sign in with Clik`);
   return token;
 }
 

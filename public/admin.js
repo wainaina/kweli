@@ -121,12 +121,12 @@ function render() {
 }
 
 function card(d) {
-  return `<button class="deal" data-deal="${d.id}">
+  return `<button class="deal" data-deal="${d.id}" aria-label="${esc(`${d.customer}, ${d.project}${d.plot ? ` ${d.plot}` : ''}, ${d.ref}${d.clik ? `, on Clik: ${d.clik.stateLabel}` : ''}`)}">
     <div class="spread"><span class="who">${esc(d.customer)}</span><span class="small muted">${esc(d.ref)}</span></div>
     <div class="small muted">${esc(d.project)}${d.plot ? ` · ${esc(d.plot)}` : ''}</div>
-    ${d.price ? `<div class="small">${esc(kes(d.paid))} / ${esc(kes(d.price + d.title_fee))} · ${esc(planLabel(d.plan_months))}</div>` : ''}
+    ${d.price && !d.clik ? `<div class="small">${esc(kes(d.paid))} / ${esc(kes(d.price + d.title_fee))} · ${esc(planLabel(d.plan_months))}</div>` : d.price ? `<div class="small">${esc(kes(d.price))}</div>` : ''}
     ${d.visit_date && !d.plot ? `<div class="small">Visit ${esc(date(d.visit_date))}</div>` : ''}
-    ${d.stage === 'reserved' ? `<div class="small">Deposit due ${esc(date(d.reserved_until))}</div>` : ''}
+    ${d.stage === 'reserved' && d.reserved_until ? `<div class="small">Deposit due ${esc(date(d.reserved_until))}</div>` : ''}
     ${d.arrears ? `<div class="arrears">${esc(kes(d.arrears))} overdue</div>` : ''}
     ${d.stage === 'lost' ? `<div class="small muted">${esc(d.lost_reason)}</div>` : ''}
     ${d.clik ? `<div class="row" style="margin-top:.35rem;gap:.3rem"><span class="badge b-clik">Clik</span>${stateBadge(d.clik)}${d.clik.progress ? `<span class="xs muted">${d.clik.progress}%</span>` : ''}</div>` : ''}
@@ -174,23 +174,26 @@ const NEXT_ACTIONS = {
 async function openDeal(id) {
   const opener = document.activeElement;
   const d = await call(`/api/admin/deals/${id}`);
-  const actions = canEdit() ? NEXT_ACTIONS[d.stage] || [] : [];
+  const onClik = Boolean(d.clikDeal);
+  const actions = canEdit() && !onClik ? NEXT_ACTIONS[d.stage] || [] : [];
+  const realPhone = d.customer.phone && !String(d.customer.phone).startsWith('clik:');
   $('modalcard').innerHTML = `
     <button class="btn btn-ghost btn-sm" style="position:absolute;top:.7rem;right:.7rem" id="mclose" aria-label="Close">✕</button>
     <div class="eyebrow">${esc(d.ref)} · ${esc(d.stageLabel)}</div>
     <h2 id="mtitle" style="margin-top:.2rem">${esc(d.customer.name)}</h2>
-    <p class="small"><a href="tel:+${esc(d.customer.phone)}">+${esc(d.customer.phone)}</a> ${d.customer.email ? `· <a href="mailto:${esc(d.customer.email)}">${esc(d.customer.email)}</a>` : ''}
-      · <a href="https://wa.me/${esc(d.customer.phone)}" target="_blank" rel="noopener">WhatsApp</a></p>
+    <p class="small">${realPhone ? `<a href="tel:+${esc(d.customer.phone)}">+${esc(d.customer.phone)}</a> · <a href="https://wa.me/${esc(d.customer.phone)}" target="_blank" rel="noopener">WhatsApp</a>` : '<span class="badge b-clik">Connected with Clik</span>'}
+      ${d.customer.email ? ` · <a href="mailto:${esc(d.customer.email)}">${esc(d.customer.email)}</a>` : ''}</p>
     <p class="small">${esc(d.project.name)}${d.plot ? ` · ${esc(d.noun.toLowerCase())} <b>${esc(d.plot.number)}</b> (${esc(d.plot.sizeLabel)})` : ' · nothing chosen yet'}
-      ${d.price ? ` · ${esc(planLabel(d.planMonths))} · price ${esc(kes(d.price))}` : ''}</p>
-    ${d.price ? `<div class="figures">
+      ${d.price && !onClik ? `${d.planMonths != null ? ` · ${esc(planLabel(d.planMonths))}` : ''} · price ${esc(kes(d.price))}` : ''}</p>
+    ${onClik ? '<section id="clikpart" class="card card-quiet" style="margin:.8rem 0"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></section>' : ''}
+    ${d.price && !onClik ? `<div class="figures">
       <div class="figure"><b>${esc(kes(d.paid))}</b><span>Paid</span></div>
       <div class="figure"><b>${esc(kes(d.balance))}</b><span>Balance incl. title fee</span></div>
       <div class="figure"><b style="color:${d.arrears ? 'var(--bad)' : 'inherit'}">${esc(kes(d.arrears))}</b><span>Overdue</span></div>
       <div class="figure"><b>${esc(d.nextDue ? date(d.nextDue.due) : '—')}</b><span>${esc(d.nextDue?.label || 'Nothing due')}</span></div>
     </div>` : ''}
     ${actions.length ? `<div class="row" style="margin:.6rem 0">${actions.map(([s, l]) => `<button class="btn btn-sm ${s === 'lost' ? 'btn-ghost' : ''}" data-stage="${s}">${esc(l)}</button>`).join('')}</div>` : ''}
-    ${canEdit() && d.plot && ['reserved', 'deposit_paid', 'checkout', 'lost'].includes(d.stage) ? `
+    ${canEdit() && !onClik && d.plot && ['reserved', 'deposit_paid', 'checkout', 'lost'].includes(d.stage) ? `
     <details><summary>Record a bank, cash or Paybill payment</summary>
       <form id="manual" class="row" style="align-items:flex-end">
         <div style="flex:1"><label>Amount</label><input name="amount" type="number" min="1" required /></div>
@@ -199,9 +202,8 @@ async function openDeal(id) {
         <button class="btn btn-sm">Record</button>
       </form>
     </details>` : ''}
-    ${d.schedule.length ? `<details><summary>Payment schedule</summary><table>${d.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td><td class="st-${esc(r.status)}">${esc(r.status)}</td></tr>`).join('')}</table></details>` : ''}
-    <details ${d.payments.length ? 'open' : ''}><summary>Payments (${d.payments.length})</summary><table>${d.payments.map((p) => `<tr><td>${esc(date(p.completed_at || p.created_at))}</td><td>${esc(p.method)}</td><td>${esc(p.receipt || '')}</td><td class="num">${esc(kes(p.amount))}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>'}</table></details>
-    ${d.clikDeal ? '<section id="clikpart" class="card card-quiet" style="margin:.8rem 0"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></section>' : ''}
+    ${d.schedule.length && !onClik ? `<details><summary>Payment schedule</summary><table>${d.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td><td class="st-${esc(r.status)}">${esc(r.status)}</td></tr>`).join('')}</table></details>` : ''}
+    ${onClik && !d.payments.length ? '' : `<details ${d.payments.length ? 'open' : ''}><summary>Payments in Kweli (${d.payments.length})</summary><table>${d.payments.map((p) => `<tr><td>${esc(date(p.completed_at || p.created_at))}</td><td>${esc(p.method)}</td><td>${esc(p.receipt || '')}</td><td class="num">${esc(kes(p.amount))}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>'}</table></details>`}
     <h4 style="margin-top:.8rem">Activity</h4>
     ${canEdit() ? `<form id="note" class="row"><input name="note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>` : ''}
     <div class="events">${d.events.map((e) => `<div><span class="muted small">${esc(date(e.created_at))}</span> <b>${esc(e.kind)}</b> ${esc(e.note)}</div>`).join('')}</div>`;

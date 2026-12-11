@@ -30,6 +30,9 @@ export const PEOPLE = [
   { pid: 'p2', name: 'Otieno Odhiambo (test)', email: 'otieno@example.test', phone: '+254700000102' },
   { pid: 'p3', name: 'Amina Hassan (test)', email: 'amina@example.test', phone: '+254700000103' },
   { pid: 'p4', name: 'Kiprop Chebet (test)', email: 'kiprop@example.test', phone: '+254700000104' },
+  // Staff at the demo companies, so Sign in with Clik works for staff too.
+  { pid: 's1', name: 'Njeri Mwangi (test)', email: 'njeri@mlima.test', phone: '+254700000201' },
+  { pid: 's2', name: 'Baraka Mutua (test)', email: 'baraka@savanna.test', phone: '+254700000202' },
 ];
 
 // Deal templates: stage keys and payment legs as Clik's templates define them (lib/listings/*-template.ts).

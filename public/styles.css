@@ -117,6 +117,7 @@ input[aria-invalid="true"] { border-color: var(--bad); }
 /* cards, badges, pills */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s4) calc(var(--s4) + 2px); box-shadow: var(--shadow-1); }
 .card + .card { margin-top: var(--s3); }
+.vstack > .card + .card, .grid2 > .card + .card, .settings-grid > .card + .card, .kpis > .card + .card, .totals > .card + .card { margin-top: 0; }
 .card-quiet { background: var(--bg); box-shadow: none; }
 .section-title { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); margin: var(--s5) 0 var(--s2); }
 .section-title h3 { margin: 0; }
@@ -243,7 +244,7 @@ details summary { cursor: pointer; font-weight: 620; margin: .4rem 0; }
 
 /* ---------- chat ---------- */
 .chat { display: flex; flex-direction: column; gap: .45rem; max-height: 340px; overflow-y: auto; padding: var(--s3); background: var(--bg); border-radius: var(--radius); border: 1px solid var(--line); scroll-behavior: smooth; }
-.bubble { max-width: 82%; padding: .5rem .75rem; border-radius: 14px; background: #fff; border: 1px solid var(--line); font-size: var(--fs-sm); box-shadow: var(--shadow-1); animation: rise-in var(--t) var(--ease); }
+.bubble { max-width: 82%; padding: .5rem .75rem; border-radius: 14px; background: #fff; border: 1px solid var(--line); font-size: var(--fs-sm); box-shadow: var(--shadow-1); }
 .bubble.mine { align-self: flex-end; background: var(--brand); color: var(--on-brand); border-color: transparent; border-bottom-right-radius: 5px; }
 .bubble.theirs { align-self: flex-start; border-bottom-left-radius: 5px; }
 .bubble.system { align-self: center; background: transparent; border: 0; box-shadow: none; color: var(--muted); font-size: var(--fs-xs); }
