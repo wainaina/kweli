@@ -242,6 +242,9 @@ details summary { cursor: pointer; font-weight: 620; margin: .4rem 0; }
 .doc { display: flex; gap: var(--s3); align-items: center; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 11px; background: #fff; font-size: var(--fs-sm); }
 .doc .icon { width: 30px; height: 30px; border-radius: 8px; background: var(--info-bg); color: var(--info); display: grid; place-items: center; flex: none; }
 
+.deal-layout { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--s3); align-items: start; }
+@media (max-width: 860px) { .deal-layout { grid-template-columns: minmax(0, 1fr); } }
+
 /* ---------- chat ---------- */
 .chat { display: flex; flex-direction: column; gap: .45rem; max-height: 340px; overflow-y: auto; padding: var(--s3); background: var(--bg); border-radius: var(--radius); border: 1px solid var(--line); scroll-behavior: smooth; }
 .bubble { max-width: 82%; padding: .5rem .75rem; border-radius: 14px; background: #fff; border: 1px solid var(--line); font-size: var(--fs-sm); box-shadow: var(--shadow-1); }
@@ -288,6 +291,9 @@ details summary { cursor: pointer; font-weight: 620; margin: .4rem 0; }
   .topbar { padding: 0 var(--s3); gap: var(--s2); }
   .topbar nav .btn { padding: .4rem .6rem; font-size: var(--fs-sm); }
   .topbar nav .hide-sm { display: none; }
+  .topbar > div:not(.logo):not(.banner) { min-width: 0; flex: 1 1 auto; }
+  .brandname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .95rem; }
+  .topbar nav { flex: none; gap: .3rem; }
   .page { margin-top: var(--s4); }
   h1 { font-size: var(--fs-xl); }
   .money { grid-template-columns: 1fr auto; }

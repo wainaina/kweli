@@ -182,7 +182,7 @@ async function renderDeal(ref) {
     <div class="page-head" style="margin-top:.6rem"><div><div class="eyebrow">${esc(d.project)}${d.location ? ` · ${esc(d.location)}` : ''}</div>
       <h1>${esc(d.plot ? `${d.unitType || d.propertyType || 'Unit'} ${d.plot}`.replace(/^(\w)/, (c) => c.toUpperCase()) : d.project)}</h1></div>
       <div class="row">${d.tour ? `<a class="btn btn-ghost btn-sm" href="/tour.html?unit=${encodeURIComponent(d.tour)}">▶ Walk through it</a>` : ''}<span class="refbox" style="font-size:1rem">${esc(d.ref)}</span></div></div>
-    <div class="grid2" style="grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:start">
+    <div class="deal-layout">
       <section class="card">${t ? timelineHtml(t, { side: 'customer' }) : '<p class="muted">Waiting for the details from Clik.</p>'}</section>
       <div class="vstack">
         <section class="card">

@@ -679,7 +679,7 @@ window.__kweli = { viewer, state };
 // ---------- start ----------
 (async () => {
   state.brand = await loadBrand();
-  if (state.brand.googleMapsKey) await enableCity3d(state.brand.googleMapsKey).catch((e) => toast(`3D city tiles unavailable: ${e.message}`, 'error'));
+  if (state.brand.googleMapsKey) await enableCity3d(state.brand.googleMapsKey).catch((e) => console.warn('3D city tiles unavailable; showing the satellite map instead.', e.message));
   if (state.brand.demoBanner) document.documentElement.style.setProperty('--banner-h', '27px');
   state.projects = await api('/api/projects');
   renderProjects();
