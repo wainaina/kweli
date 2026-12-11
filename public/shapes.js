@@ -28,16 +28,29 @@ export const centroid = (xy) => [xy.reduce((s, p) => s + p[0], 0) / xy.length, x
 
 const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
 const EPS = 1e-6;
+// Outlines are stored to 7 decimal places of a degree (about 1 cm), so a corner snapped onto a
+// neighbour's side can sit a centimetre off it. Anything closer than TOL counts as touching.
+export const TOL = 0.02; // metres
+const dist = (p, a, b) => {
+  const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  return L < EPS ? Math.hypot(p[0] - a[0], p[1] - a[1]) : cross(a, b, p) / L; // signed
+};
+const onSegment = (p, a, b) => {
+  const L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2;
+  const t = L2 < EPS ? 0 : ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L2;
+  return t >= -EPS && t <= 1 + EPS && Math.abs(dist(p, a, b)) < TOL;
+};
 
-/** Do segments ab and cd cross at a point inside both (touching ends or running along each other don't count)? */
+/** Do segments ab and cd cross, each passing more than TOL through the other (touching doesn't count)? */
 export function segmentsCross(a, b, c, d) {
-  const d1 = cross(c, d, a);
-  const d2 = cross(c, d, b);
-  const d3 = cross(a, b, c);
-  const d4 = cross(a, b, d);
-  return ((d1 > EPS && d2 < -EPS) || (d1 < -EPS && d2 > EPS)) && ((d3 > EPS && d4 < -EPS) || (d3 < -EPS && d4 > EPS));
+  const d1 = dist(a, c, d);
+  const d2 = dist(b, c, d);
+  const d3 = dist(c, a, b);
+  const d4 = dist(d, a, b);
+  return ((d1 > TOL && d2 < -TOL) || (d1 < -TOL && d2 > TOL)) && ((d3 > TOL && d4 < -TOL) || (d3 < -TOL && d4 > TOL));
 }
 
+/** Crossing sides, or a corner resting on a side that isn't its own ("pinched"). */
 export function selfIntersects(xy) {
   const n = xy.length;
   for (let i = 0; i < n; i++) {
@@ -45,20 +58,22 @@ export function selfIntersects(xy) {
       if (j === i + 1 || (i === 0 && j === n - 1)) continue; // neighbouring edges share a corner
       if (segmentsCross(xy[i], xy[(i + 1) % n], xy[j], xy[(j + 1) % n])) return true;
     }
+    for (let j = 0; j < n; j++) {
+      if (j === i || (j + 1) % n === i) continue;
+      if (onSegment(xy[i], xy[j], xy[(j + 1) % n])) return true;
+    }
   }
   return false;
 }
 
-/** Strictly inside (points on the edge are not inside). */
-export function inside([x, y], xy) {
+/** Strictly inside: more than TOL from every side. */
+export function inside(p, xy) {
   let hit = false;
   for (let i = 0, j = xy.length - 1; i < xy.length; j = i++) {
+    if (onSegment(p, xy[j], xy[i])) return false;
     const [xi, yi] = xy[i];
     const [xj, yj] = xy[j];
-    const onEdge = Math.abs(cross(xy[j], xy[i], [x, y])) < 1e-4 * (1 + Math.hypot(xi - xj, yi - yj))
-      && x >= Math.min(xi, xj) - EPS && x <= Math.max(xi, xj) + EPS && y >= Math.min(yi, yj) - EPS && y <= Math.max(yi, yj) + EPS;
-    if (onEdge) return false;
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) hit = !hit;
   }
   return hit;
 }
@@ -74,14 +89,30 @@ export function interiorPoint(xy) {
   return c;
 }
 
+/** Points just inside each side (a few cm in from its middle and its thirds): where overlaps show first. */
+function probes(xy) {
+  const signed = xy.reduce((s, p, i) => s + p[0] * xy[(i + 1) % xy.length][1] - xy[(i + 1) % xy.length][0] * p[1], 0);
+  const turn = signed > 0 ? 1 : -1; // inward is to the left of each side for a counter-clockwise ring
+  const out = [interiorPoint(xy)];
+  const IN = 5 * TOL;
+  for (let i = 0; i < xy.length; i++) {
+    const [a, b] = [xy[i], xy[(i + 1) % xy.length]];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L < 4 * IN) continue;
+    const [nx, ny] = [(-(b[1] - a[1]) / L) * turn * IN, ((b[0] - a[0]) / L) * turn * IN];
+    for (const t of [1 / 3, 1 / 2, 2 / 3]) out.push([a[0] + t * (b[0] - a[0]) + nx, a[1] + t * (b[1] - a[1]) + ny]);
+  }
+  return out.filter((p) => inside(p, xy));
+}
+
 const box = (xy) => [Math.min(...xy.map((p) => p[0])), Math.min(...xy.map((p) => p[1])), Math.max(...xy.map((p) => p[0])), Math.max(...xy.map((p) => p[1]))];
 
-/** Do two shapes overlap (sharing an edge or a corner is fine)? */
+/** Do two shapes overlap (sharing a side or a corner is fine)? */
 export function overlaps(a, b) {
   for (let i = 0; i < a.length; i++) {
     for (let j = 0; j < b.length; j++) if (segmentsCross(a[i], a[(i + 1) % a.length], b[j], b[(j + 1) % b.length])) return true;
   }
-  return inside(interiorPoint(a), b) || inside(interiorPoint(b), a);
+  return probes(a).some((p) => inside(p, b)) || probes(b).some((p) => inside(p, a));
 }
 
 /** Every overlapping pair [i, j] among shapes (local metres). Boxes first, so large estates stay quick. */
@@ -93,8 +124,8 @@ export function findOverlaps(shapes) {
     const i = order[a];
     for (let b = a + 1; b < order.length; b++) {
       const j = order[b];
-      if (boxes[j][0] >= boxes[i][2] - EPS) break;
-      if (boxes[j][1] >= boxes[i][3] - EPS || boxes[i][1] >= boxes[j][3] - EPS) continue;
+      if (boxes[j][0] >= boxes[i][2] - TOL) break;
+      if (boxes[j][1] >= boxes[i][3] - TOL || boxes[i][1] >= boxes[j][3] - TOL) continue;
       if (overlaps(shapes[i], shapes[j])) out.push(i < j ? [i, j] : [j, i]);
     }
   }

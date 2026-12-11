@@ -76,12 +76,15 @@ const schedule = () => (running = running.then(processPending).catch((e) => cons
 export const drain = () => schedule();
 
 async function processPending() {
+  // A suspended company's events wait (uncounted) until it is active again; they are not dropped.
   const rows = await db.all(
-    "SELECT * FROM clik_events WHERE status = 'pending' AND attempts < ? ORDER BY received_at, id LIMIT 200", [MAX_ATTEMPTS]);
+    `SELECT e.* FROM clik_events e JOIN tenants t ON t.id = e.tenant_id
+     WHERE e.status = 'pending' AND e.attempts < ? AND t.status = 'active' ORDER BY e.received_at, e.id LIMIT 200`, [MAX_ATTEMPTS]);
   for (const row of rows) {
     try {
       const tenant = await getTenant(row.tenant_id);
-      const note = tenant && tenant.status === 'active' && clik.enabled(tenant) ? await handle(tenant, JSON.parse(row.payload)) : 'tenant not connected';
+      if (!tenant || tenant.status !== 'active') continue;
+      const note = clik.enabled(tenant) ? await handle(tenant, JSON.parse(row.payload)) : 'tenant not connected';
       await db.run("UPDATE clik_events SET status = ?, error = ?, attempts = attempts + 1, done_at = now() WHERE id = ?",
         [note === true ? 'done' : 'ignored', note === true ? '' : String(note), row.id]);
     } catch (e) {
@@ -115,7 +118,15 @@ async function syncListing(tenant, l) {
   await db.run('UPDATE plots SET clik_listing = ?, clik_url = ?, clik_status = ? WHERE tenant_id = ? AND id = ?', [l.id, url, String(l.status || ''), t, plot.id]);
   const next = { sold: 'sold', let: 'let', reserved: 'reserved' }[l.status];
   const rank = { available: 0, held: 1, reserved: 2, let: 3, sold: 3, not_for_sale: 3 };
-  if (next && rank[next] > rank[plot.status]) await db.run('UPDATE plots SET status = ? WHERE tenant_id = ? AND id = ?', [next, t, plot.id]);
+  if (next && rank[next] > rank[plot.status]) {
+    // A buyer on Kweli's own site holds it: keep their hold; staff see the clash in the deal's history.
+    const held = await db.get("SELECT id FROM deals WHERE tenant_id = ? AND plot_id = ? AND source <> 'clik' AND stage IN ('checkout','reserved','deposit_paid','paid_in_full','title_processing','title_issued')", [t, plot.id]);
+    if (held) {
+      await logEvent(db, t, held.id, 'clik', `Clik marked ${plot.number} ${l.status}; this deal still holds it. Check with the Clik side.`);
+      return 'held by a Kweli deal';
+    }
+    await db.run('UPDATE plots SET status = ? WHERE tenant_id = ? AND id = ?', [next, t, plot.id]);
+  }
   return true;
 }
 
@@ -148,21 +159,30 @@ async function syncDeal(tenant, deal, note) {
     if (note) await logEvent(q, t, k.id, 'clik', note);
     if (k.clik_state !== deal.state) {
       await q.run('UPDATE deals SET clik_state = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [deal.state, t, k.id]);
-      // Move forward only (or to lost); stages staff set later (title steps) are kept.
-      const forward = stage === 'lost' ? k.stage !== 'lost' : ORDER.indexOf(stage) > ORDER.indexOf(k.stage);
+      // Move forward only, or to lost before the money is in; stages staff set later (title steps) are kept.
+      const done = ORDER.indexOf(k.stage) >= ORDER.indexOf('paid_in_full');
+      const forward = stage === 'lost' ? k.stage !== 'lost' && !done : ORDER.indexOf(stage) > ORDER.indexOf(k.stage);
       if (forward) {
         await q.run('UPDATE deals SET stage = ?, lost_reason = ?, updated_at = now() WHERE tenant_id = ? AND id = ?',
           [stage, stage === 'lost' ? `Clik deal ${deal.state}` : '', t, k.id]);
         await logEvent(q, t, k.id, 'stage', `${k.stage} → ${stage}: Clik deal ${deal.state}`);
       }
       // The plot follows the deal: held while agreed, taken once it runs, free again if it falls through.
+      // Only when no other live deal (site reservation or another Clik deal) holds the plot.
       const rental = Boolean(plot.rent_monthly || plot.nightly_rate);
-      if (deal.state === 'agreed' && plot.status === 'available') await q.run("UPDATE plots SET status = 'reserved' WHERE tenant_id = ? AND id = ?", [t, plot.id]);
-      if (['active', 'completed'].includes(deal.state) && ['available', 'reserved'].includes(plot.status))
-        await q.run('UPDATE plots SET status = ? WHERE tenant_id = ? AND id = ?', [rental ? 'let' : 'sold', t, plot.id]);
-      if (stage === 'lost' && plot.status === 'reserved') {
-        const other = await q.get("SELECT 1 FROM deals WHERE tenant_id = ? AND plot_id = ? AND id <> ? AND stage NOT IN ('lost','visit_booked','visited')", [t, plot.id, k.id]);
-        if (!other) await q.run("UPDATE plots SET status = 'available' WHERE tenant_id = ? AND id = ?", [t, plot.id]);
+      const other = await q.get("SELECT id, ref FROM deals WHERE tenant_id = ? AND plot_id = ? AND id <> ? AND stage NOT IN ('lost','visit_booked','visited')", [t, plot.id, k.id]);
+      const takes = deal.state === 'agreed' ? plot.status === 'available' : ['active', 'completed'].includes(deal.state) && ['available', 'reserved'].includes(plot.status);
+      if (takes && other) {
+        await logEvent(q, t, k.id, 'clik', `Clik deal ${deal.state}, but ${plot.number} is held by deal ${other.ref}. Staff must decide which goes ahead.`);
+        await logEvent(q, t, other.id, 'clik', `A Clik deal for ${plot.number} is ${deal.state} while this deal holds it. Staff must decide which goes ahead.`);
+      } else if (takes) {
+        await q.run('UPDATE plots SET status = ? WHERE tenant_id = ? AND id = ?', [deal.state === 'agreed' ? 'reserved' : rental ? 'let' : 'sold', t, plot.id]);
+        await q.run('UPDATE deals SET clik_took_plot = true WHERE tenant_id = ? AND id = ?', [t, k.id]);
+      }
+      // Fell through: give the plot back, if this deal took it and nobody else holds it.
+      if (stage === 'lost' && forward && !other && ['reserved', 'sold', 'let'].includes(plot.status)) {
+        const took = (await q.get('SELECT clik_took_plot FROM deals WHERE tenant_id = ? AND id = ?', [t, k.id])).clik_took_plot;
+        if (took) await q.run("UPDATE plots SET status = 'available' WHERE tenant_id = ? AND id = ?", [t, plot.id]);
       }
     }
     return true;

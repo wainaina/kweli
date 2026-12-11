@@ -166,6 +166,15 @@ test('custom domains: routed only after the TXT record proves control', async ()
   assert.equal((await h.request(MLI, 'DELETE', '/api/admin/domains/mlima.localhost', { token: mli })).status, 400); // Kweli's own address stays
   assert.equal((await h.request(MLI, 'DELETE', `/api/admin/domains/${HOST}`, { token: mli })).status, 200);
   assert.equal((await h.request(HOST, 'GET', '/api/brand')).status, 404);
+
+  // A claim never proven can't block the real owner: it lapses after 7 days, and the super-admin can remove one.
+  const STALE = 'homes.savanna-test.example';
+  assert.equal((await h.request(MLI, 'POST', '/api/admin/domains', { token: mli, body: { host: STALE } })).status, 200);
+  assert.equal((await h.request(SAV, 'POST', '/api/admin/domains', { token: sav, body: { host: STALE } })).status, 409);
+  await h.db.run("UPDATE tenant_hosts SET created_at = now() - interval '8 days' WHERE host = ?", [STALE]);
+  assert.equal((await h.request(SAV, 'POST', '/api/admin/domains', { token: sav, body: { host: STALE } })).status, 200);
+  assert.equal((await h.request(P, 'POST', '/api/super/domains/remove', { token: SUPER, body: { host: STALE } })).status, 200);
+  assert.equal(await h.db.get('SELECT 1 FROM tenant_hosts WHERE host = ?', [STALE]), undefined);
 });
 
 // ---------------- billing ----------------
@@ -238,6 +247,26 @@ test('billing: trial, invoice, suspension for an overdue invoice, staff can stil
 
   // Demo companies are complimentary: never invoiced.
   assert.equal((await h.db.get("SELECT COUNT(*) AS n FROM invoices WHERE tenant_id IN ('savanna', 'mlima')")).n, 0);
+});
+
+test('billing: made active by hand before any invoice is still billed; voiding the overdue invoice lifts the suspension', async () => {
+  const billing = await import('../src/billing.js');
+  assert.equal((await signUp('baraka-void')).status, 200);
+  const actor = { kind: 'super', name: 'super-admin' };
+  await billing.setState('baraka-void', { state: 'active' }, actor);
+  const now = new Date();
+  const r = await billing.run(now);
+  assert.ok(r.invoiced.length >= 1);
+  const inv = await h.db.get("SELECT * FROM invoices WHERE tenant_id = 'baraka-void' AND status = 'open'");
+  assert.ok(inv);
+  await billing.run(new Date(now.getTime() + 9 * DAY));
+  assert.equal((await h.db.get("SELECT suspended_reason FROM tenants WHERE id = 'baraka-void'")).suspended_reason, 'billing');
+  await billing.voidInvoice(inv.id, 'waived (test)', actor);
+  const t = await h.db.get("SELECT status, suspended_reason FROM tenants WHERE id = 'baraka-void'");
+  assert.deepEqual([t.status, t.suspended_reason], ['active', '']);
+  // Numbers come from a sequence: all distinct.
+  const nums = (await h.db.all('SELECT number FROM invoices')).map((x) => x.number);
+  assert.equal(new Set(nums).size, nums.length);
 });
 
 test('billing: a first project bigger than the plan is refused at sign-up; plans can only shrink to fit', async () => {

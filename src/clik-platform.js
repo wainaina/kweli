@@ -58,6 +58,8 @@ async function call(method, path, body) {
 /** Store a business key Clik handed us (encrypted, bound to the tenant). */
 async function storeKey(tenantId, business, apiKey) {
   if (!KEY.test(String(apiKey || ''))) throw new SalesError('Clik returned no usable key', 502);
+  // A business belongs to one company here: a stale link elsewhere (revoked, re-linked) lets go of it.
+  await db.run("UPDATE tenants SET clik_business = '' WHERE clik_business = ? AND id <> ?", [business, tenantId]);
   await db.run("UPDATE tenants SET clik_key_enc = ?, clik_link = 'platform', clik_business = ?, clik_link_session = '' WHERE id = ?",
     [secrets.seal(tenantId, apiKey), business, tenantId]);
 }
@@ -69,7 +71,7 @@ export async function startLink(tenant, { returnUrl, contactEmail }) {
   });
   if (!PLS.test(String(s.id || '')) || !/^https?:\/\//.test(String(s.url || ''))) throw new SalesError('Clik returned an unexpected link session', 502);
   await db.run('UPDATE tenants SET clik_link_session = ? WHERE id = ?', [s.id, tenant.id]);
-  return { url: s.url, expiresAt: s.expires_at };
+  return { id: s.id, url: s.url, expiresAt: s.expires_at };
 }
 
 /**
@@ -86,6 +88,9 @@ export async function completeLink(tenant) {
     return { status: s.status };
   }
   if (!BIZ.test(String(s.business || ''))) throw new SalesError('Clik returned an unexpected business id', 502);
+  // Two completions at once (the return link and the Check button): only one may store or rotate a key.
+  const mine = await db.get("UPDATE tenants SET clik_link_session = '' WHERE id = ? AND clik_link_session = ? RETURNING id", [tenant.id, sid]);
+  if (!mine) return { status: 'completed', business: s.business };
   if (s.api_key) {
     await storeKey(tenant.id, s.business, s.api_key);
     return { status: 'completed', business: s.business };
@@ -114,7 +119,7 @@ export const getBusiness = (tenant) => call('GET', `/api/v1/platform/businesses/
 export async function setBusinessStatus(tenant, action) {
   if (!['suspend', 'resume', 'revoke'].includes(action)) throw new SalesError('Unknown action');
   const r = await call('POST', `/api/v1/platform/businesses/${bizOf(tenant)}/${action}`);
-  if (action === 'revoke') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none' WHERE id = ?", [tenant.id]);
+  if (action === 'revoke') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '' WHERE id = ?", [tenant.id]);
   return r;
 }
 

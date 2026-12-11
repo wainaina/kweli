@@ -103,6 +103,10 @@ test('shapes: overlap, crossing and road widths in local metres', async () => {
   assert.equal(s.overlaps(sq(0, 0), sq(10, 10)), false); // sharing a corner is fine
   assert.equal(s.overlaps(sq(0, 0), sq(5, 5)), true);
   assert.equal(s.overlaps(sq(0, 0, 20), sq(5, 5, 2)), true); // one inside the other
+  assert.equal(s.overlaps(sq(0, 0), sq(5, 0)), true); // half on top, sides in line
+  assert.equal(s.overlaps(sq(0, 0), sq(0, 0)), true); // the same plot twice
+  assert.equal(s.overlaps(sq(0, 0), [[10.008, 0], [20, 0], [20, 10], [9.995, 10]]), false); // snapped, a centimetre off
+  assert.equal(s.selfIntersects([[0, 0], [10, 0], [10, 10], [5, 0.005], [0, 10]]), true); // a corner pinched onto a side
   assert.equal(s.selfIntersects([[0, 0], [10, 10], [10, 0], [0, 10]]), true); // a bow tie
   assert.equal(s.selfIntersects(sq(0, 0)), false);
   assert.deepEqual(s.findOverlaps([sq(0, 0), sq(10, 0), sq(5, 5), sq(40, 40)]), [[0, 2], [1, 2]]);

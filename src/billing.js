@@ -78,10 +78,10 @@ export async function setPlan(tenantId, planId, actor = SYSTEM) {
   return summary(tenantId);
 }
 
+// A database sequence, so two billing runs (or two servers) never hand out the same number.
 async function nextNumber(q, now) {
-  const year = now.getUTCFullYear();
-  const row = await q.get("SELECT COUNT(*) AS n FROM invoices WHERE number LIKE ?", [`KW-${year}-%`]);
-  return `KW-${year}-${String(row.n + 1).padStart(6, '0')}`;
+  const row = await q.get("SELECT nextval('invoice_number_seq') AS n");
+  return `KW-${now.getUTCFullYear()}-${String(row.n).padStart(6, '0')}`;
 }
 
 /** Issue the invoice for [start, start + 1 month) unless it exists already. */
@@ -106,7 +106,8 @@ export async function run(now = new Date()) {
   const out = { invoiced: [], suspended: [] };
   const tenants = await db.all("SELECT * FROM tenants WHERE billing_state IN ('trial', 'active')");
   for (const t of tenants) {
-    await db.tx(async (q) => {
+    // One company's problem must not stop the others being billed (or suspended) this run.
+    try { await db.tx(async (q) => {
       if (t.billing_state === 'trial') {
         if (new Date(t.trial_ends_at) > now) return;
         const inv = await issue(q, t, new Date(t.trial_ends_at), now);
@@ -117,11 +118,14 @@ export async function run(now = new Date()) {
       const last = await q.get('SELECT period_end FROM invoices WHERE tenant_id = ? ORDER BY period_end DESC LIMIT 1', [t.id]);
       // Renew only while the last month was paid; an unpaid one leads to suspension, not a pile of invoices.
       const open = await q.get("SELECT 1 FROM invoices WHERE tenant_id = ? AND status = 'open'", [t.id]);
-      if (last && !open && new Date(last.period_end) <= now) {
-        const inv = await issue(q, t, new Date(last.period_end), now);
+      if (!open && (!last || new Date(last.period_end) <= now)) {
+        // No invoice yet (made active by hand, before any trial ended): bill from today.
+        const inv = await issue(q, t, last ? new Date(last.period_end) : now, now);
         if (inv) out.invoiced.push(inv.number);
       }
-    });
+    }); } catch (e) {
+      console.error(`[billing] ${t.id}:`, e.message);
+    }
   }
   // Overdue: suspend the site (staff can still sign in to see the invoice; see app.js).
   const overdue = await db.all(
@@ -143,18 +147,23 @@ export async function markPaid(invoiceId, { ref = '', note = '' } = {}, actor = 
     [now.toISOString(), String(ref).slice(0, 60), String(note).slice(0, 300), Number(invoiceId)]);
   if (!inv) throw new SalesError('No open invoice with that number', 404);
   await audit.record({ tenantId: inv.tenant_id, actor, action: 'billing.paid', target: inv.number, detail: { ref: inv.paid_ref, amount: inv.amount } });
-  const still = await db.get("SELECT 1 FROM invoices WHERE tenant_id = ? AND status = 'open' AND due_at < ?", [inv.tenant_id, now.toISOString()]);
-  if (!still) {
-    const r = await db.get("UPDATE tenants SET status = 'active', suspended_reason = '' WHERE id = ? AND status = 'suspended' AND suspended_reason = 'billing' RETURNING id", [inv.tenant_id]);
-    if (r) await audit.record({ tenantId: inv.tenant_id, actor, action: 'tenant.resume', target: inv.tenant_id, detail: { reason: 'invoice paid' } });
-  }
+  await resumeIfSettled(inv.tenant_id, actor, now, 'invoice paid');
   return inv;
+}
+
+/** Lift a billing suspension once nothing is overdue (never one the super-admin made). */
+async function resumeIfSettled(tenantId, actor, now, reason) {
+  const still = await db.get("SELECT 1 FROM invoices WHERE tenant_id = ? AND status = 'open' AND due_at < ?", [tenantId, now.toISOString()]);
+  if (still) return;
+  const r = await db.get("UPDATE tenants SET status = 'active', suspended_reason = '' WHERE id = ? AND status = 'suspended' AND suspended_reason = 'billing' RETURNING id", [tenantId]);
+  if (r) await audit.record({ tenantId, actor, action: 'tenant.resume', target: tenantId, detail: { reason } });
 }
 
 export async function voidInvoice(invoiceId, note, actor) {
   const inv = await db.get("UPDATE invoices SET status = 'void', note = ? WHERE id = ? AND status = 'open' RETURNING *", [String(note || '').slice(0, 300), Number(invoiceId)]);
   if (!inv) throw new SalesError('No open invoice with that number', 404);
   await audit.record({ tenantId: inv.tenant_id, actor, action: 'billing.void', target: inv.number, detail: { note } });
+  await resumeIfSettled(inv.tenant_id, actor, new Date(), 'invoice voided');
   return inv;
 }
 

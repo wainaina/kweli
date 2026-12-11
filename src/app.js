@@ -26,8 +26,6 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Bigger bodies only where a logo or a CSV is uploaded.
   // Clik webhooks are verified against the exact bytes Clik signed, so keep them raw.
   app.use('/api/clik/webhooks', express.raw({ type: '*/*', limit: '256kb' }));
-  // Media uploads are the raw file, typed by its Content-Type (checked against the bytes in media.js).
-  app.post('/api/admin/media', express.raw({ type: () => true, limit: media.MAX_BYTES + 1024 }));
   app.use(['/api/platform/signup', '/api/platform/preview', '/api/admin/settings'], express.json({ limit: '1mb' }));
   app.use(express.json({ limit: '64kb' }));
 
@@ -171,6 +169,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.get('/api/super/audit', wrap((req) => audit.list({ tenantId: req.query.tenant ? String(req.query.tenant) : null, before: req.query.before, action: req.query.action })));
   app.get('/api/super/domains', wrap(() =>
     db.all("SELECT h.host, h.tenant_id, h.verified, h.created_at, h.verified_at, h.checked_at, h.last_error FROM tenant_hosts h WHERE h.kind = 'custom' ORDER BY h.verified, h.created_at DESC")));
+  app.post('/api/super/domains/remove', wrap(async (req) => {
+    const r = await domains.forceRemove(req.body?.host);
+    await audit.fromReq(req, 'domain.force_remove', r.host, {}, r.tenant_id);
+    return r;
+  }));
   app.post('/api/super/domains/verify', wrap(async (req) => {
     const r = await domains.forceVerify(req.body?.host);
     await audit.fromReq(req, 'domain.force_verify', r.host, {}, r.tenant_id);
@@ -192,7 +195,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }));
 
   // ---------------- Clik platform webhooks (platform host only; see src/clik-webhooks.js) ----------------
-  app.post('/api/clik/webhooks', limit('clik-webhooks', 600, 60000), async (req, res) => {
+  // Signed traffic: a generous limit, since a big listing sync makes Clik send many events at once.
+  app.post('/api/clik/webhooks', limit('clik-webhooks', 10000, 60000), async (req, res) => {
     if (!req.platform) return res.status(404).json({ error: 'Not found' });
     try {
       const r = await clikWebhooks.receive(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), req.headers);
@@ -426,7 +430,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.post('/api/admin/clik/link', wrap(async (req) => {
     const r = await clikPlatform.startLink(req.tenant, { returnUrl: `${origin(req)}/clik/platform/return`, contactEmail: req.user.email });
     await audit.fromReq(req, 'clik.link_start', r.id || '');
-    return r;
+    return { url: r.url, expiresAt: r.expiresAt };
   }));
   /** Finish a link (the query string Clik adds is never trusted: we read the session), then list everything on Clik. */
   async function finishLink(tenant) {
@@ -438,7 +442,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     }
     return r;
   }
-  app.get('/clik/platform/return', async (req, res) => {
+  app.get('/clik/platform/return', limit('clik-return', 20, 60000), async (req, res) => {
     try {
       await finishLink(req.tenant);
     } catch (e) {
@@ -546,7 +550,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.put('/api/admin/billing/plan', wrap((req) => billing.setPlan(req.tenant.id, String(req.body?.plan || ''), audit.actorOf(req))));
 
   // Media: upload an image (raw body), list and delete. Sales may upload; deleting is for owners.
-  app.post('/api/admin/media', limit('media', 30, 60000), wrap(async (req) => {
+  // The raw file, typed by its Content-Type (checked against the bytes in media.js). Parsed only after sign-in.
+  app.post('/api/admin/media', limit('media', 30, 60000), express.raw({ type: () => true, limit: media.MAX_BYTES + 1024 }), wrap(async (req) => {
     const r = await media.put(req.tenant.id, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), req.get('content-type'), req.user.email);
     await audit.fromReq(req, 'media.upload', r.key, { bytes: r.bytes });
     return r;
@@ -592,6 +597,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.use(express.static(path.join(ROOT, 'public')));
 
   app.use((err, req, res, _next) => {
+    // Body parser errors (too large, bad JSON) are the sender's: say so, so Clik doesn't retry a 413.
+    if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: err.type === 'entity.too.large' ? 'Too large' : 'Bad request' });
     console.error(err);
     res.status(500).json({ error: 'Something went wrong' });
   });

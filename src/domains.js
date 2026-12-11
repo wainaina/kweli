@@ -44,11 +44,13 @@ export async function add(tenantId, input) {
   const host = cleanDomain(input);
   await billing.check(tenantId, 'custom_domains');
   const token = crypto.randomBytes(16).toString('hex');
+  // An unproven claim can't block the real owner for long: after 7 days anyone may claim it again.
+  await db.run("DELETE FROM tenant_hosts WHERE host = ? AND kind = 'custom' AND NOT verified AND created_at < now() - interval '7 days'", [host]);
   const row = await db.get(
     "INSERT INTO tenant_hosts (host, tenant_id, kind, verified, token) VALUES (?, ?, 'custom', false, ?) ON CONFLICT (host) DO NOTHING RETURNING host, token",
     [host, tenantId, token],
   );
-  if (!row) throw new SalesError('That domain is already added to Kweli', 409);
+  if (!row) throw new SalesError('That domain is already added to Kweli. If it is yours, ask Kweli support (or wait 7 days if it was never verified).', 409);
   return { host, verified: false, dns: instructions(tenantId, row) };
 }
 
@@ -83,6 +85,13 @@ export async function remove(tenantId, input) {
 /** Super-admin override (e.g. verified by hand over the phone). */
 export async function forceVerify(host) {
   const r = await db.get("UPDATE tenant_hosts SET verified = true, verified_at = now(), last_error = '' WHERE host = ? AND kind = 'custom' RETURNING host, tenant_id", [String(host || '').toLowerCase()]);
+  if (!r) throw new SalesError('Not found', 404);
+  return r;
+}
+
+/** Super-admin: remove any company's custom domain (a wrong claim, a lapsed domain). */
+export async function forceRemove(host) {
+  const r = await db.get("DELETE FROM tenant_hosts WHERE host = ? AND kind = 'custom' RETURNING host, tenant_id", [String(host || '').toLowerCase()]);
   if (!r) throw new SalesError('Not found', 404);
   return r;
 }

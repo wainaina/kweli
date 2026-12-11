@@ -140,9 +140,13 @@ async function domains() {
     <table><thead><tr><th>Domain</th><th>Company</th><th>Status</th><th>Last check</th><th></th></tr></thead><tbody>
     ${rows.map((d) => `<tr><td>${esc(d.host)}</td><td>${esc(d.tenant_id)}</td><td>${d.verified ? `live since ${esc(date(d.verified_at))}` : 'waiting for DNS'}</td>
       <td class="small">${d.checked_at ? esc(date(d.checked_at)) : '—'} ${d.last_error ? `<span class="bad">${esc(d.last_error)}</span>` : ''}</td>
-      <td>${d.verified ? '' : `<button class="btn btn-ghost btn-sm" data-force="${esc(d.host)}">Mark verified</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No custom domains yet.</td></tr>'}
+      <td>${d.verified ? '' : `<button class="btn btn-ghost btn-sm" data-force="${esc(d.host)}">Mark verified</button>`}
+        <button class="btn btn-ghost btn-sm" data-drop="${esc(d.host)}">Remove</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No custom domains yet.</td></tr>'}
     </tbody></table>
     <p class="small muted">Certificates are issued by the TLS proxy only for live domains (it asks <code>/api/platform/domain-check</code>).</p></div>`;
+  document.querySelectorAll('[data-drop]').forEach((b) => (b.onclick = () => {
+    if (confirm(`Remove ${b.dataset.drop} from ${'its company'}? The site stops answering there.`)) act(() => call('/api/super/domains/remove', { method: 'POST', body: { host: b.dataset.drop } }), 'Removed');
+  }));
   document.querySelectorAll('[data-force]').forEach((b) => (b.onclick = () => {
     if (confirm(`Route ${b.dataset.force} without the DNS check? Only if you confirmed the company owns it.`)) act(() => call('/api/super/domains/verify', { method: 'POST', body: { host: b.dataset.force } }), 'Verified');
   }));

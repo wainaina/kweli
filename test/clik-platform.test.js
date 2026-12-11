@@ -237,6 +237,76 @@ test('webhooks: listing events can mark a listing taken, never put it back', asy
   assert.equal(p.clik_status, 'available');
 });
 
+test('webhooks: a Clik deal never takes a plot a buyer on the site already reserved', async () => {
+  const mlima = await tenant('mlima');
+  const plotId = 'menengai-view-MV011';
+  const listing = await syncedPlot('mlima', plotId);
+  const res = await h.request(MLI, 'POST', '/api/reservations', { body: { plotId, months: 0, name: 'Site Buyer (test)', phone: '0712345678' } });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal((await h.request(MLI, 'POST', `/api/mpesa/simulate/${res.body.payment.checkoutId}`, { body: { approve: true } })).status, 200);
+  const plot = () => h.db.get("SELECT status FROM plots WHERE tenant_id = 'mlima' AND id = ?", [plotId]);
+  assert.equal((await plot()).status, 'reserved');
+
+  const deal = clik.addDeal(mlima.clik_business, listing, { state: 'active' });
+  await send(evt('deal.created', mlima.clik_business, { object: 'deal', id: deal.id }));
+  listing.status = 'sold';
+  await send(evt('listing.updated', mlima.clik_business, { object: 'listing', id: listing.id }));
+  await drain();
+  assert.equal((await plot()).status, 'reserved', 'the site buyer keeps it');
+  const site = await h.db.get('SELECT id, stage FROM deals WHERE tenant_id = ? AND ref = ?', ['mlima', res.body.ref]);
+  assert.equal(site.stage, 'reserved');
+  const notes = await h.db.all("SELECT note FROM events WHERE deal_id = ? AND kind = 'clik'", [site.id]);
+  assert.ok(notes.some((e) => /Staff must decide/.test(e.note)), 'staff are told about the clash');
+
+  // The Clik deal ends: the site buyer's reservation is untouched.
+  clik.setDeal(deal.id, { state: 'closed' });
+  await send(evt('deal.updated', mlima.clik_business, { object: 'deal', id: deal.id }));
+  await drain();
+  assert.equal((await plot()).status, 'reserved');
+  listing.status = 'available';
+});
+
+test('webhooks: a sold plot is given back when the Clik deal that took it falls through; a paid deal is never lost', async () => {
+  const mlima = await tenant('mlima');
+  const plotId = 'menengai-view-MV014';
+  const listing = await syncedPlot('mlima', plotId);
+  const plot = () => h.db.get("SELECT status FROM plots WHERE tenant_id = 'mlima' AND id = ?", [plotId]);
+  const deal = clik.addDeal(mlima.clik_business, listing, { state: 'active' });
+  await send(evt('deal.created', mlima.clik_business, { object: 'deal', id: deal.id }));
+  await drain();
+  assert.equal((await plot()).status, 'sold');
+  clik.setDeal(deal.id, { state: 'cancelled' });
+  await send(evt('deal.updated', mlima.clik_business, { object: 'deal', id: deal.id }));
+  await drain();
+  assert.equal((await plot()).status, 'available');
+
+  const done = clik.addDeal(mlima.clik_business, listing, { state: 'completed' });
+  await send(evt('deal.created', mlima.clik_business, { object: 'deal', id: done.id }));
+  await drain();
+  clik.setDeal(done.id, { state: 'closed' });
+  await send(evt('deal.updated', mlima.clik_business, { object: 'deal', id: done.id }));
+  await drain();
+  assert.equal((await h.db.get("SELECT stage FROM deals WHERE tenant_id = 'mlima' AND clik_deal = ?", [done.id])).stage, 'paid_in_full');
+  assert.equal((await plot()).status, 'sold');
+});
+
+test('webhooks: a suspended company\'s events wait and are applied once it is back', async () => {
+  const mlima = await tenant('mlima');
+  const listing = await syncedPlot('mlima', 'menengai-view-MV013');
+  await h.db.run("UPDATE tenants SET status = 'suspended', suspended_reason = 'billing' WHERE id = 'mlima'");
+  const deal = clik.addDeal(mlima.clik_business, listing, { state: 'agreed' });
+  const e = evt('deal.created', mlima.clik_business, { object: 'deal', id: deal.id });
+  await send(e);
+  await drain();
+  let row = await h.db.get('SELECT status, attempts FROM clik_events WHERE id = ?', [e.id]);
+  assert.deepEqual([row.status, row.attempts], ['pending', 0]);
+  await h.db.run("UPDATE tenants SET status = 'active', suspended_reason = '' WHERE id = 'mlima'");
+  await drain();
+  row = await h.db.get('SELECT status FROM clik_events WHERE id = ?', [e.id]);
+  assert.equal(row.status, 'done');
+  assert.equal((await h.db.get("SELECT status FROM plots WHERE tenant_id = 'mlima' AND id = 'menengai-view-MV013'")).status, 'reserved');
+});
+
 test('owner disconnecting a platform-linked company revokes it on Clik', async () => {
   const biz = (await tenant('mlima')).clik_business;
   const r = await h.request(MLI, 'PUT', '/api/admin/clik/key', { token: mliOwner, body: { key: '' } });

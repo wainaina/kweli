@@ -357,6 +357,10 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS audit_tenant ON audit_log (tenant_id, id DESC);
 
+CREATE UNIQUE INDEX IF NOT EXISTS tenants_clik_business ON tenants (clik_business) WHERE clik_business <> '';
+CREATE SEQUENCE IF NOT EXISTS invoice_number_seq;
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_took_plot BOOLEAN NOT NULL DEFAULT false;   -- this Clik deal marked its plot sold/let
+
 CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (tenant_id, deal_id);
 CREATE INDEX IF NOT EXISTS events_deal ON events (tenant_id, deal_id);

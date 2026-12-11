@@ -85,6 +85,8 @@ export async function put(tenantId, buf, contentType, createdBy = '') {
   if (!Buffer.isBuffer(buf) || !buf.length) throw new SalesError('The file is empty');
   if (buf.length > MAX_BYTES) throw new SalesError('Files can be up to 5 MB');
   if (!sniff(buf, contentType)) throw new SalesError("That file isn't the image type it says it is");
+  // An SVG can carry script. Locally it is served sandboxed; a bucket can't promise that, so no SVG there.
+  if (ext === 'svg' && store() === 's3') throw new SalesError('Upload the logo as a PNG, JPEG or WebP');
   const key = `${tenantId}/${sha256(buf).slice(0, 32)}.${ext}`;
   const existing = await db.get('SELECT key, url, bytes, content_type FROM media WHERE tenant_id = ? AND key = ?', [tenantId, key]);
   if (existing) return { key, url: existing.url, bytes: existing.bytes, contentType: existing.content_type };

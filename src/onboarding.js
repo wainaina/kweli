@@ -170,7 +170,7 @@ function drawn(s, input) {
     const polygon = openRing(ptList(r.polygon, `plot ${number}`, 3));
     if (polygon.length < 3) throw new SalesError(`Plot ${number} needs at least 3 corners`);
     const xy = polygon.map(pr.toXY);
-    if (Math.hypot(...xy[0]) > 20000) throw new SalesError(`Plot ${number} is more than 20 km from the project's location`);
+    if (xy.some((pt) => Math.hypot(...pt) > 20000)) throw new SalesError(`Plot ${number} is more than 20 km from the project's location`);
     if (selfIntersects(xy)) throw new SalesError(`The outline of plot ${number} crosses itself`);
     const m2 = area(xy);
     if (m2 < 5) throw new SalesError(`Plot ${number} is too small (under 5 m²)`);
