@@ -21,7 +21,7 @@ npm run seed         # wipe and reload the two demo companies (other tenants are
 | `http://mlima.localhost:4300` | Mlima Estates (test): a second demo company |
 | `<site>/admin.html` | Staff area. Demo staff: `owner@<tenant>.test`, `sales@…`, `viewer@…` with `DEMO_STAFF_PASSWORD` |
 | `http://kweli.localhost:4300/start.html` | Onboarding: a new company signs up and gets `<slug>.localhost` |
-| `http://kweli.localhost:4300/super.html` | Super-admin: tenants, usage, suspend (`SUPERADMIN_PASSWORD`) |
+| `http://kweli.localhost:4300/super.html` | Super-admin: companies, usage, suspend, invoices, domains, Clik platform, audit log (`SUPERADMIN_PASSWORD`) |
 
 Browsers send `*.localhost` to your own machine, so nothing needs setting up. Settings live in `.env`
 (see `.env.example`).
@@ -40,6 +40,25 @@ Browsers send `*.localhost` to your own machine, so nothing needs setting up. Se
   (read-only). Passwords are scrypt hashes; sessions are server-side and end on suspension.
 - **Storage:** Postgres. With no `DATABASE_URL`, Kweli runs an embedded Postgres (PGlite) in `data/pg`,
   and tests use one in memory. Set `DATABASE_URL` for a real Postgres server.
+- **Media** (logos, photos; `src/media.js`): local disk under `MEDIA_DIR` (default `data/media`), served
+  at `/media/<tenant>/<file>` on that company's host only. `MEDIA_STORE=s3` puts them in any
+  S3-compatible bucket (`S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`,
+  `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_URL`); requests are signed with AWS Signature V4, no SDK. Uploads
+  are checked by their bytes (PNG, JPEG, WebP, SVG; 5 MB) and stored once per content.
+- **Custom domains** (`src/domains.js`): an owner adds `homes.example.co.ke` under Settings → Web
+  addresses, sets a TXT record `_kweli-verify.<domain>` and a CNAME to `<slug>.<KWELI_BASE_DOMAIN>`, then
+  presses Check. Only verified domains route. Kweli makes no DNS changes and issues no certificates:
+  the TLS proxy in front (e.g. Caddy `on_demand_tls` with
+  `ask http://<platform host>/api/platform/domain-check`) gets a 200 only for verified domains.
+- **Plans and billing** (`src/billing.js`, `config/plans.json`): Starter, Growth and Scale with limits
+  on projects, listings, team, media and own domains. A new company gets a 14-day trial of the
+  default plan. When it ends, Kweli records the first month's invoice; an invoice left unpaid 7 days
+  past issue suspends the site (staff can still sign in to see it). Payment happens outside Kweli; the
+  super-admin marks the invoice paid and the site comes back. The run is hourly and idempotent. The two
+  demo companies are complimentary.
+- **Audit log** (`src/audit.js`): sign-ins (and failed ones), team, brand, Clik, deal stage and payment,
+  domain, plan, media and super-admin actions, with who, when and from where. Never passwords, keys or
+  tokens. Owners see theirs under Activity; the super-admin sees all.
 
 ## Apartments and walk-throughs
 
@@ -105,17 +124,32 @@ Kweli hands buyers and tenants over to [Clik](https://clik.money) through Clik's
 (AES-256-GCM, `KWELI_SECRET_KEY`; in development a key is made once in `data/secret.key`). All tenants
 use the one Clik host in `CLIK_URL`.
 
-- **Today:** an owner pastes a Clik key under Settings → Clik. On first start, `CLIK_API_KEY` from
-  `.env` (the single-site setup) becomes Savanna's key.
-- **Next:** "Connect your business to Clik" links the business through Clik's platform-partner API,
-  so nobody copies keys. That API is being built in Clik; everything that depends on it is in
-  `src/clik-platform.js` and switches on with `CLIK_PLATFORM_KEY`.
+- **Connect your business to Clik** (Clik PR #686, `src/clik-platform.js`, on with `CLIK_PLATFORM_KEY`,
+  a Kweli key with the `platform:manage` scope): Kweli opens a link session
+  (`POST /api/v1/platform/link-sessions`), the owner approves it on Clik and comes back to
+  `/clik/platform/return`. Kweli never trusts that URL's query: it reads the session, stores the
+  business's key (shown once, encrypted at once) and syncs listings. If that one-time read was lost,
+  Kweli asks for a new key (`rotate-key`). Settings has "Check the link now" for an owner who came back
+  another way. Disconnecting revokes the business on Clik; the super-admin's suspend and unsuspend
+  suspend and resume it on Clik too.
+- **Or paste a key** under Settings → Clik. On first start, `CLIK_API_KEY` from `.env` (the single-site
+  setup) becomes Savanna's key.
+- **Webhooks** (`src/clik-webhooks.js`): set Kweli's endpoint on Clik to
+  `https://<platform host>/api/clik/webhooks` and its signing secret in `CLIK_WEBHOOK_SECRET` (several,
+  comma-separated, while rotating). Kweli checks `Clik-Signature` (HMAC-SHA256 of `t.body`, 5-minute
+  window) on the raw body, stores each event id once (a retry or replay is a no-op), routes it to the
+  company by its `biz_…`, then reads the deal or listing back from Clik with that company's key. Deal
+  events move the company's pipeline forward (agreed → reserved, active → deposit paid, completed → paid
+  in full, cancelled or expired → lost) and the plot follows; listing events update its status. Events
+  that fail are retried every minute, up to 5 times.
 
 - **Listings.** On start (and on `POST /api/admin/clik/sync`) every plot and unit is sent to
-  `POST /api/v1/listings`: plots as land sales, units with a `rent_monthly` as long rentals, other units
-  as property sales. Kweli stores each listing's Clik id and the `commit_url` Clik returns; the drawer
-  then shows **Commit with Clik** (plots) or **Rent with Clik** (units to let). Clik can't run property
-  sales yet, so units for sale get no Clik button. Sending the same data again changes nothing.
+  `POST /api/v1/listings`: plots as `land_sale`; apartments, houses, shops and offices for sale as
+  `property_sale`; anything with a `rent_monthly` as `long_rental`; anything with a `nightly_rate` as
+  `short_stay`. Kweli stores each listing's Clik id and link; the drawer then shows **Commit with Clik**
+  (land, and homes or units for sale once Clik returns a `commit_url` for them, PR #687), **Rent with
+  Clik** (to let) or **Book with Clik** (by the night, from `book_url`). No link, no button. Sending
+  the same data again changes nothing.
 - **Connect with Clik.** `/clik/connect` starts a consent request (`POST /api/v1/connect-sessions`) and
   sends the customer to Clik, who chooses what to share. Clik only returns to an https site, so set
   `PUBLIC_BASE_URL` in production; staff read the outcome from `GET /api/admin/clik/customers`.
@@ -128,10 +162,19 @@ A test key only reaches Clik test accounts and test listings, and no money moves
 
 ## Data
 
-`src/seed.js` creates two fictional companies. A real company signs up at `/start.html` and adds a first
-project: plots laid out from a few numbers or imported from CSV (with the surveyor's outlines), or an
-apartment stacking plan or CSV. Plot outlines must come from the surveyor, not be drawn by eye; the
-generated layout is a placeholder.
+`src/seed.js` creates two fictional companies. Mlima (test) has all four kinds of project: land, an
+apartment block, houses (Lanet Gardens: for sale, to let, one by the night) and shops and offices.
+
+A real company signs up at `/start.html` and adds a first project of any kind:
+- **Lay out:** rows of plots from a few numbers (a placeholder).
+- **Import a CSV:** one row per plot or unit, with the surveyor's outline (`"lon lat; lon lat; …"`), and
+  for houses and commercial units `property_type`, `rent_monthly` and `nightly_rate`.
+- **Draw on the map:** trace plots, roads and the boundary on satellite imagery. Corners snap to
+  neighbouring corners and edges; a rectangle tool takes two frontage corners and a depth; corners can
+  be dragged. A layout or CSV can be taken onto the map to adjust. The server measures every outline
+  and refuses ones that cross themselves or overlap (`public/shapes.js`).
+
+Outlines should still be checked against the surveyor's plan before selling.
 
 ## Going live checklist
 
