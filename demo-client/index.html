@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Savanna Homes (Demo) · Apartments and land in Kenya</title>
+  <style>
+    body { margin: 0; font-family: Georgia, 'Times New Roman', serif; color: #1d241f; background: #fbfaf6; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 1rem 3rem; background: #fff; border-bottom: 1px solid #e8e4d8; }
+    .mark { font-weight: 700; font-size: 1.3rem; color: #1f7a4d; }
+    nav a { margin-left: 1.5rem; color: #1d241f; text-decoration: none; font-family: system-ui, sans-serif; font-size: .92rem; }
+    .hero { padding: 3.2rem 3rem 2rem; background: linear-gradient(120deg, #1f7a4d, #2c5e43); color: #fff; }
+    .hero h1 { font-size: 2.4rem; margin: 0 0 .6rem; max-width: 760px; }
+    .hero p { font-family: system-ui, sans-serif; opacity: .9; max-width: 640px; }
+    .notice { background: #fff6dd; color: #6b5000; text-align: center; font: .8rem system-ui, sans-serif; padding: .3rem; }
+    section { padding: 2rem 3rem; }
+    h2 { margin: 0 0 1rem; }
+    .why { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; font-family: system-ui, sans-serif; font-size: .9rem; }
+    .why div { background: #fff; border: 1px solid #e8e4d8; border-radius: 10px; padding: 1rem; }
+  </style>
+</head>
+<body>
+  <div class="notice">Fictional company website used to demonstrate embedding Kweli.</div>
+  <header>
+    <div class="mark">Savanna Homes</div>
+    <nav><a href="#">Home</a><a href="#">About us</a><a href="#plots">Apartments</a><a href="#plots">Plots</a><a href="#">Diaspora</a><a href="#">Contact</a></nav>
+  </header>
+  <div class="hero">
+    <h1>Walk through your next home before you visit.</h1>
+    <p>Ready apartments in Kilimani and serviced plots in Kitengela, Juja and Naromoru. Walk through real 3D captures of the apartments and see every plot on the map: what you see is what you get.</p>
+  </div>
+  <section id="plots">
+    <h2>Choose your home or plot</h2>
+    <!-- The one-line Kweli embed -->
+    <div id="plotview"></div>
+    <script>
+      // Demo only: pick the Kweli host from ?pv=…, default to a local server.
+      const s = document.createElement('script');
+      s.src = (new URLSearchParams(location.search).get('pv') || 'http://localhost:4300') + '/embed.js';
+      s.dataset.height = '640';
+      document.currentScript.after(s);
+    </script>
+  </section>
+  <section>
+    <div class="why">
+      <div><b>Real 3D walk-throughs</b><br />Scans of the real space, not artist's impressions.</div>
+      <div><b>Flexible payments</b><br />Instalments with no interest, M-Pesa or bank.</div>
+      <div><b>Free viewings</b><br />Monday to Saturday, free transport.</div>
+      <div><b>Ready titles</b><br />Sectional titles for apartments, title deeds for plots.</div>
+    </div>
+  </section>
+</body>
+</html>

@@ -1,0 +1,29 @@
+{
+  "_note": "White-label settings. Replace with a client's own brand only with their permission.",
+  "companyName": "Savanna Homes (Demo)",
+  "tagline": "Walk through it in 3D before you visit. Reserve it with M-Pesa.",
+  "logoText": "SH",
+  "primaryColor": "#1f7a4d",
+  "accentColor": "#f2b632",
+  "phone": "+254 700 000 000",
+  "whatsapp": "254700000000",
+  "email": "sales@example.com",
+  "paybill": "174379",
+  "currency": "KES",
+  "siteVisitDays": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "siteVisitPickupPoints": [
+    "Nairobi CBD",
+    "Westlands",
+    "Thika Road Mall",
+    "Kitengela Town",
+    "At the property (I'll make my own way)"
+  ],
+  "demoBanner": "Demo company and demo listings. Payments are simulated. Walk-through scans are licensed stand-ins, not Kenyan properties."
+}

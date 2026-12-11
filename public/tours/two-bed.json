@@ -1,0 +1,96 @@
+{
+  "id": "two-bed",
+  "kind": "splat",
+  "title": "2-bedroom show apartment",
+  "file": "/tours/apartment.sog",
+  "rotation": [
+    180,
+    0,
+    0
+  ],
+  "eyeHeight": 1.3,
+  "bounds": {
+    "min": [
+      -11,
+      0,
+      -2
+    ],
+    "max": [
+      2,
+      0,
+      9.5
+    ]
+  },
+  "stations": [
+    {
+      "name": "Private terrace",
+      "pos": [
+        -3.8,
+        1.3,
+        7.2
+      ],
+      "look": [
+        0,
+        0.9,
+        0
+      ]
+    },
+    {
+      "name": "Living room",
+      "pos": [
+        -6.5,
+        1.3,
+        4.5
+      ],
+      "look": [
+        -8.6,
+        1.15,
+        6.6
+      ]
+    },
+    {
+      "name": "Dining",
+      "pos": [
+        -6.5,
+        1.3,
+        4.5
+      ],
+      "look": [
+        -8.6,
+        1.0,
+        2.4
+      ]
+    },
+    {
+      "name": "Kitchen",
+      "pos": [
+        -8.3,
+        1.3,
+        2.8
+      ],
+      "look": [
+        -10.6,
+        1.0,
+        1.2
+      ]
+    },
+    {
+      "name": "Back to the terrace",
+      "pos": [
+        -8.0,
+        1.3,
+        2.6
+      ],
+      "look": [
+        -3.0,
+        1.1,
+        4.4
+      ]
+    }
+  ],
+  "capture": "Real 3D capture (gaussian splat), not a computer rendering",
+  "note": "Demo stand-in: a real apartment scanned in France, used here to show the format. A Kenyan listing would scan the actual unit for sale.",
+  "credit": "3D capture: Stéphane Agullo, sa3d.fr (SA3D_R&D_XP47), CC BY 4.0",
+  "creditUrl": "https://superspl.at/view?id=cdcec084",
+  "scope": "show"
+}

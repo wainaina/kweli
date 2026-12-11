@@ -1,0 +1,38 @@
+{
+  "id": "three-bed",
+  "kind": "pano",
+  "title": "3-bedroom show apartment",
+  "rooms": [
+    {
+      "name": "Lounge",
+      "file": "/tours/lythwood_lounge.jpg",
+      "startYaw": 0,
+      "hotspots": [
+        {
+          "to": "Bedroom",
+          "label": "Bedroom",
+          "yaw": 127,
+          "pitch": -8
+        }
+      ]
+    },
+    {
+      "name": "Bedroom",
+      "file": "/tours/lythwood_room.jpg",
+      "startYaw": -90,
+      "hotspots": [
+        {
+          "to": "Lounge",
+          "label": "Lounge",
+          "yaw": -156,
+          "pitch": -8
+        }
+      ]
+    }
+  ],
+  "capture": "Real 360° photographs, not a computer rendering",
+  "note": "Demo stand-in: 360° photos of a real lodge in South Africa, used here to show the format. A Kenyan listing would photograph the actual unit for sale.",
+  "credit": "360° photos: Lythwood Lounge and Lythwood Room by Greg Zaal, Poly Haven, CC0",
+  "creditUrl": "https://polyhaven.com/hdris",
+  "scope": "show"
+}

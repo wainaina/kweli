@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>3D walk-through</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/tour.css" />
+  <script type="importmap">
+    { "imports": { "three": "/vendor/three/three.module.js", "three/addons/": "/vendor/three-addons/", "@sparkjsdev/spark": "/vendor/spark/spark.module.js" } }
+  </script>
+</head>
+<body class="tour">
+  <canvas id="view" aria-label="3D walk-through of the apartment"></canvas>
+  <div class="t-hotspots" id="hotspots"></div>
+
+  <div class="t-top">
+    <button class="t-btn" id="close" aria-label="Close the walk-through">✕ Close</button>
+    <div class="t-title">
+      <div class="t-sub" id="sub"></div>
+      <h1 id="title">Loading…</h1>
+    </div>
+    <span class="t-real" id="real" hidden>● Real capture</span>
+    <button class="t-btn" id="fullscreen" aria-label="Full screen">⛶ Full screen</button>
+  </div>
+
+  <aside class="t-cta" id="cta" hidden></aside>
+
+  <div class="t-bottom">
+    <div class="t-stations" id="stations" role="group" aria-label="Rooms"></div>
+    <div class="t-help" id="help"></div>
+    <div class="t-pad" aria-hidden="true">
+      <button class="t-btn" data-move="1" tabindex="-1">▲</button>
+      <button class="t-btn" data-move="-1" tabindex="-1">▼</button>
+    </div>
+  </div>
+
+  <div class="t-note" id="note"></div>
+  <a class="t-credit" id="credit" target="_blank" rel="noopener"></a>
+  <div class="t-loading" id="loading"><div class="t-spinner"></div><div id="progress">Loading the 3D capture…</div></div>
+  <div class="t-fade" id="fade"></div>
+  <pre class="t-debug" id="debug" hidden></pre>
+
+  <script type="module" src="/tour.js"></script>
+</body>
+</html>

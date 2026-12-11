@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Homes and land for sale</title>
+  <link rel="stylesheet" href="/cesium/Widgets/widgets.css" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script>window.CESIUM_BASE_URL = '/cesium/';</script>
+  <script src="/cesium/Cesium.js"></script>
+</head>
+<body>
+  <div class="banner" data-brand="banner" hidden></div>
+  <header class="topbar">
+    <div class="logo" data-brand="logo"></div>
+    <div>
+      <div class="brandname" data-brand="name"></div>
+      <div class="tagline" data-brand="tagline"></div>
+    </div>
+    <nav>
+      <a class="btn btn-ghost btn-sm" href="/account.html">My account</a>
+      <a class="btn btn-ghost btn-sm" data-brand="whatsapp" target="_blank" rel="noopener">WhatsApp us</a>
+    </nav>
+  </header>
+
+  <main class="app">
+    <aside class="side" id="side" aria-live="polite"></aside>
+    <section class="mapwrap" aria-label="3D map of homes and plots">
+      <div id="map"></div>
+      <div class="maphint" id="maphint">Pick a project to explore it in 3D</div>
+      <div class="legend" id="legend" hidden>
+        <span><i style="background:#2fbf71"></i>Available</span>
+        <span><i style="background:#f2b632"></i>Reserved</span>
+        <span><i style="background:#e0533d"></i>Sold</span>
+        <span><i style="background:#9aa5a0"></i>Not for sale</span>
+      </div>
+      <div class="drawer" id="drawer" hidden></div>
+      <a class="poweredby" href="/" target="_blank" rel="noopener">Powered by Kweli · what you see is what you get</a>
+    </section>
+  </main>
+
+  <div class="tourlayer" id="tourlayer" hidden></div>
+  <div class="modal" id="modal" hidden><div class="card" id="modalcard"></div></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

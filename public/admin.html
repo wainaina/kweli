@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>Sales pipeline</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .6rem; margin-bottom: 1rem; }
+    .kpi b { display: block; font-size: 1.35rem; }
+    .kpi span { font-size: .78rem; color: var(--muted); }
+    .board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(230px, 1fr); gap: .6rem; overflow-x: auto; padding-bottom: .6rem; }
+    .col { background: #eef2f0; border-radius: 12px; padding: .5rem; min-height: 200px; }
+    .col h4 { margin: .2rem .2rem .5rem; font-size: .82rem; display: flex; justify-content: space-between; }
+    .deal { background: #fff; border-radius: 9px; padding: .55rem .6rem; margin-bottom: .45rem; cursor: pointer; border: 1px solid var(--line); font-size: .85rem; width: 100%; text-align: left; font: inherit; }
+    .deal:hover { border-color: var(--brand); }
+    .deal .who { font-weight: 650; }
+    .arrears { color: var(--bad); font-weight: 700; font-size: .75rem; }
+    .wide { max-width: 1400px; }
+    .tabs { display: flex; gap: .3rem; margin-bottom: .8rem; }
+    .tabs button[aria-selected="true"] { background: var(--brand); color: #fff; }
+    .events { font-size: .82rem; max-height: 220px; overflow-y: auto; }
+    .events div { padding: .25rem 0; border-bottom: 1px dashed var(--line); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo" data-brand="logo"></div>
+    <div><div class="brandname" data-brand="name"></div><div class="tagline">Sales pipeline</div></div>
+    <nav><a class="btn btn-ghost btn-sm" href="/" target="_blank">Public site</a><button class="btn btn-ghost btn-sm" id="logout" hidden>Sign out</button></nav>
+  </header>
+  <main class="page wide" id="page"></main>
+  <div class="modal" id="modal" hidden><div class="card" id="modalcard" style="width:min(640px,100%)"></div></div>
+  <script type="module" src="/admin.js"></script>
+</body>
+</html>
