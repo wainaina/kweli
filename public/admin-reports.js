@@ -95,7 +95,7 @@ function stockView(o) {
         <td>${esc(kes(p.unsoldValue))}</td><td>${p.salesPerMonth}</td>
         <td>${p.monthsLeft == null ? (p.available ? '<span class="xs muted">No sales lately</span>' : 'Sold out') : `${p.monthsLeft} months`}</td></tr>`).join(''),
       `<tfoot><tr><th>All</th><th></th><th>${t.available} of ${t.forSale}</th><th>${t.held}</th><th>${t.sold}</th><th></th><th>${esc(kes(t.value))}</th><th></th><th></th></tr></tfoot>`)}
-    <p class="xs muted">Units for sale only (units to let are under Lettings). Sales a month is the average of the last 3 months; stock left is how long the available units would last at that pace.</p></div>`;
+    <p class="xs muted">Units for sale, including units with a rent that aren't let now (those also appear under Lettings). Sales a month is the average of the last 3 months; stock left is how long the available units would last at that pace.</p></div>`;
 }
 
 function leadsView(o) {

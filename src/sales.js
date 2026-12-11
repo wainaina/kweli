@@ -87,6 +87,8 @@ export function buildSchedule({ price, deposit, bookingFee, titleFee, months, st
     }
   }
   schedule.push({ label: 'Title processing fee', amount: titleFee, due: schedule.at(-1).due });
+  // In date order: a long deposit window can fall due after the first installments.
+  schedule.sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
   let cumulative = 0;
   for (const row of schedule) row.cumulative = cumulative += row.amount;
   return { schedule, depositDue };
@@ -231,6 +233,29 @@ export async function paidTotal(q, t, dealId) {
   return (await q.get("SELECT COALESCE(SUM(amount),0) AS t FROM payments WHERE tenant_id = ? AND deal_id = ? AND status = 'success'", [t, dealId])).t;
 }
 
+/**
+ * A deal's payment schedule in date order, with approved late-payment charges (each joins on the day it
+ * was approved plus its own days to pay). Rows carry the cumulative total due by then. Pure, so reports
+ * can build many at once.
+ */
+export function dealSchedule(deal, project, charges = []) {
+  const s = buildSchedule({
+    price: deal.price, deposit: deal.deposit, bookingFee: deal.booking_fee, titleFee: deal.title_fee,
+    months: deal.plan_months, startIso: iso(deal.plan_start || deal.reserved_at || deal.created_at),
+    depositDays: deal.deposit_days ?? (deal.plan_months === 0 ? CASH_DAYS : project.reservation_days), depositPct: project.deposit_pct,
+  });
+  if (charges.length) {
+    for (const c of charges) {
+      const days = JSON.parse(c.detail || '{}').dueInDays ?? 0;
+      s.schedule.push({ label: 'Late-payment charge', amount: c.amount, due: iso(new Date(Date.parse(iso(c.decided_at)) + days * 864e5)) });
+    }
+    s.schedule.sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
+    let cum = 0;
+    for (const r of s.schedule) r.cumulative = cum += r.amount;
+  }
+  return s.schedule;
+}
+
 /** Full account view of a deal: plot, schedule with paid/arrears, payments, events. */
 export async function dealSummary(deal, q = db) {
   const t = deal.tenant_id;
@@ -242,22 +267,8 @@ export async function dealSummary(deal, q = db) {
   let arrears = 0;
   let nextDue = null;
   if (plot && deal.plan_months != null) {
-    const s = buildSchedule({
-      price: deal.price, deposit: deal.deposit, bookingFee: deal.booking_fee, titleFee: deal.title_fee,
-      months: deal.plan_months, startIso: iso(deal.plan_start || deal.reserved_at || deal.created_at),
-      depositDays: deal.deposit_days ?? (deal.plan_months === 0 ? CASH_DAYS : project.reservation_days), depositPct: project.deposit_pct,
-    });
-    // Approved late-payment charges join the schedule on the day they were approved.
     const charges = await q.all("SELECT amount, decided_at, detail FROM deal_changes WHERE tenant_id = ? AND deal_id = ? AND kind = 'charge' AND status = 'approved' ORDER BY decided_at", [t, deal.id]);
-    if (charges.length) {
-      for (const c of charges) {
-        const days = JSON.parse(c.detail || '{}').dueInDays ?? 0;
-        s.schedule.push({ label: 'Late-payment charge', amount: c.amount, due: iso(new Date(Date.parse(iso(c.decided_at)) + days * 864e5)) });
-      }
-      s.schedule.sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
-      let cum = 0;
-      for (const r of s.schedule) r.cumulative = cum += r.amount;
-    }
+    const s = { schedule: dealSchedule(deal, project, charges) };
     const now = Date.now();
     schedule = s.schedule.map((r) => {
       const status = paid >= r.cumulative ? 'paid' : paid > r.cumulative - r.amount ? 'part_paid' : Date.parse(r.due) < now ? 'overdue' : 'due';

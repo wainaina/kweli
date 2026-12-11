@@ -2,7 +2,7 @@
 // arrears and customers for Excel, auditors and banks. Figures come straight from the deals and payments
 // tables; arrears from each deal's payment schedule (sales.dealSummary), as the pipeline shows them.
 import { db } from './db.js';
-import { SalesError, dealSummary, STAGES } from './sales.js';
+import { SalesError, dealSummary, dealSchedule, getProject, STAGES } from './sales.js';
 import { toCsv } from './inventory.js';
 import { campaignLabel } from './campaign.js';
 import { page } from './documents.js';
@@ -49,6 +49,7 @@ export async function monthly(tenantId, months = 12) {
 const EARNED = ['deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
 export async function agents(tenantId, months = 12, { type = '', project = '' } = {}) {
   months = Math.min(36, Math.max(1, Number(months) || 12));
+  if (type && !TYPES[type]) throw new SalesError('Unknown property type');
   const since0 = `date_trunc('month', now()) - make_interval(months => ${months - 1})`;
   // One property type or project: only deals in those projects count (ids are from the database, quoted).
   let scope = '';
@@ -146,16 +147,11 @@ export const EXPORTS = ['deals', 'payments', 'arrears', 'customers', 'monthly', 
 export const TYPES = { land: 'Land', apartments: 'Apartments', houses: 'Houses', commercial: 'Commercial' };
 const typeOf = (kind) => (TYPES[kind] ? kind : 'land');
 const monthKey = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' }).slice(0, 7);
-const monthKeys = (n, from = 0) => { // n months ending `from` months before this one
-  const out = [];
-  const now = new Date();
-  for (let i = n - 1 + from; i >= from; i--) out.push(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)).toISOString().slice(0, 7));
-  return out;
-};
-const nextKeys = (n) => {
-  const now = new Date();
-  return Array.from({ length: n }, (_, i) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 1)).toISOString().slice(0, 7));
-};
+// Months are Nairobi months: at 01:00 on the 1st in Nairobi it is already the new month.
+const shift = (k) => { const [y, m] = monthKey(Date.now()).split('-').map(Number); return new Date(Date.UTC(y, m - 1 + k, 1)).toISOString().slice(0, 7); };
+const monthKeys = (n, from = 0) => Array.from({ length: n }, (_, i) => shift(-(n - 1 + from - i))); // n months ending `from` months back
+const nextKeys = (n) => Array.from({ length: n }, (_, i) => shift(i));
+const nairobiStart = "(?::date)::timestamp AT TIME ZONE 'Africa/Nairobi'";
 const AGE = [['1–30 days', 30], ['31–60 days', 60], ['61–90 days', 90], ['Over 90 days', Infinity]];
 const ageBucket = (days) => AGE.findIndex(([, max]) => days <= max);
 const sourceOf = (d) => {
@@ -187,14 +183,14 @@ export async function overview(tenantId, { months = 12, type = '', project = '',
   const first = `${prevKeys[0]}-01`;
 
   // Sales side
-  const deals = (await db.all(`SELECT * FROM deals WHERE tenant_id = ? AND (created_at >= ?::date OR reserved_at >= ?::date OR stage IN (${SOLD.map(() => '?').join(',')}))`,
+  const deals = (await db.all(`SELECT * FROM deals WHERE tenant_id = ? AND (created_at >= ${nairobiStart} OR reserved_at >= ${nairobiStart} OR stage IN (${SOLD.map(() => '?').join(',')}))`,
     [tenantId, first, first, ...SOLD])).filter((d) => inScope.has(d.project_id));
   const pays = (await db.all(`SELECT p.amount, p.completed_at, d.project_id FROM payments p JOIN deals d ON d.tenant_id = p.tenant_id AND d.id = p.deal_id
-    WHERE p.tenant_id = ? AND p.status = 'success' AND p.completed_at >= ?::date`, [tenantId, first])).filter((p) => inScope.has(p.project_id));
+    WHERE p.tenant_id = ? AND p.status = 'success' AND p.completed_at >= ${nairobiStart}`, [tenantId, first])).filter((p) => inScope.has(p.project_id));
   const visited = new Set((await db.all('SELECT DISTINCT deal_id FROM site_visits WHERE tenant_id = ? AND status <> \'cancelled\'', [tenantId])).map((v) => Number(v.deal_id)));
 
   // Lettings side
-  const tenancies = (await db.all(`SELECT x.id, x.rent, x.status, x.end_on, x.start_on, pl.project_id, c.name,
+  const tenancies = (await db.all(`SELECT x.id, x.rent, x.status, to_char(x.end_on, 'YYYY-MM') AS end_month, to_char(x.start_on, 'YYYY-MM') AS start_month, pl.project_id, c.name,
       COALESCE((SELECT sum(amount) FROM rent_payments p WHERE p.tenancy_id = x.id), 0)::bigint AS paid
     FROM tenancies x JOIN plots pl ON pl.tenant_id = x.tenant_id AND pl.id = x.plot_id JOIN customers c ON c.tenant_id = x.tenant_id AND c.id = x.customer_id
     WHERE x.tenant_id = ?`, [tenantId])).filter((x) => inScope.has(x.project_id));
@@ -236,12 +232,27 @@ export async function overview(tenantId, { months = 12, type = '', project = '',
   const aging = AGE.map(([label]) => ({ label, sales: 0, rent: 0, people: 0 }));
   const today = Date.now();
   const owing = [];
-  for (const d of deals.filter((x) => SOLD.includes(x.stage) || x.stage === 'checkout')) {
-    if (d.stage === 'checkout') continue;
-    const s = await dealSummary(d);
-    let left = s.paid;
+  // Each sale's schedule built here in bulk (dealSummary one by one is ~7 queries a sale).
+  const open = deals.filter((x) => SOLD.includes(x.stage) && x.plot_id && x.plan_months != null);
+  const projById = new Map();
+  for (const p of projects) projById.set(p.id, await getProject(db, tenantId, p.id));
+  const paidBy = new Map((await db.all("SELECT deal_id, COALESCE(sum(amount), 0)::bigint AS t FROM payments WHERE tenant_id = ? AND status = 'success' GROUP BY deal_id", [tenantId])).map((r) => [Number(r.deal_id), Number(r.t)]));
+  const chargesBy = new Map();
+  for (const c of await db.all("SELECT deal_id, amount, decided_at, detail FROM deal_changes WHERE tenant_id = ? AND kind = 'charge' AND status = 'approved' ORDER BY decided_at", [tenantId])) {
+    if (!chargesBy.has(Number(c.deal_id))) chargesBy.set(Number(c.deal_id), []);
+    chargesBy.get(Number(c.deal_id)).push(c);
+  }
+  const names = new Map((await db.all('SELECT id, name FROM customers WHERE tenant_id = ?', [tenantId])).map((c) => [Number(c.id), c.name]));
+  const unitNo = new Map((await db.all('SELECT id, number FROM plots WHERE tenant_id = ?', [tenantId])).map((u) => [u.id, u.number]));
+  const projName = new Map(projects.map((p) => [p.id, p.name]));
+  for (const d of open) {
+    const paid = paidBy.get(Number(d.id)) || 0;
+    const sched = dealSchedule(d, projById.get(d.project_id), chargesBy.get(Number(d.id)) || []);
+    if (paid >= (sched.at(-1)?.cumulative || 0)) continue; // paid up
+    let left = paid;
     let oldest = null;
-    for (const r of s.schedule) {
+    let owed = 0;
+    for (const r of sched) {
       const unpaid = Math.max(0, r.amount - Math.max(0, left));
       left -= r.amount;
       if (!unpaid) continue;
@@ -249,18 +260,21 @@ export async function overview(tenantId, { months = 12, type = '', project = '',
       if (due < today) {
         const days = Math.ceil((today - due) / 864e5);
         aging[ageBucket(days)].sales += unpaid;
+        owed += unpaid;
         oldest = Math.max(oldest ?? 0, days);
       } else if (expected[monthKey(due)]) expected[monthKey(due)].sales += unpaid;
     }
     if (oldest != null) aging[ageBucket(oldest)].people++;
-    if (s.arrears > 0) { byType[kindOf[d.project_id]].overdue += s.arrears; owing.push({ kind: 'sale', ref: d.ref, name: s.customer.name, project: s.project.name, unit: s.plot?.number || '', amount: s.arrears, days: oldest || 0 }); }
+    if (owed > 0) { byType[kindOf[d.project_id]].overdue += owed; owing.push({ kind: 'sale', ref: d.ref, name: names.get(Number(d.customer_id)) || '', project: projName.get(d.project_id) || '', unit: unitNo.get(d.plot_id) || '', amount: owed, days: oldest || 0 }); }
   }
+  const chargesOf = new Map();
+  for (const c of charges) { if (!chargesOf.has(c.tenancy_id)) chargesOf.set(c.tenancy_id, []); chargesOf.get(c.tenancy_id).push(c); }
   const todayIso = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' });
   for (const x of tenancies) {
     let left = Number(x.paid);
     let oldest = null;
     let owed = 0;
-    const own = charges.filter((c) => c.tenancy_id === x.id);
+    const own = chargesOf.get(x.id) || [];
     for (const c of own) {
       const unpaid = Math.max(0, c.amount - Math.max(0, left));
       left -= c.amount;
@@ -273,20 +287,30 @@ export async function overview(tenantId, { months = 12, type = '', project = '',
       } else if (expected[c.period]) expected[c.period].rent += unpaid;
     }
     // Months not charged yet: the rent, while the tenancy runs.
+    // Months not charged yet: the rent, while the tenancy runs, less anything paid in advance.
     if (x.status === 'active') {
-      const end = x.end_on ? monthKey(x.end_on) : '9999-12';
-      for (const m of ahead) if (m <= end && !own.some((c) => c.period === m)) expected[m].rent += x.rent;
+      const end = x.end_month || '9999-12';
+      let credit = Math.max(0, left);
+      for (const m of ahead) {
+        if (m < x.start_month || m > end || own.some((c) => c.period === m)) continue;
+        const use = Math.min(credit, x.rent);
+        credit -= use;
+        expected[m].rent += x.rent - use;
+      }
     }
     if (oldest != null) aging[ageBucket(oldest)].people++;
-    if (owed > 0) { byType[kindOf[x.project_id]].overdue += owed; owing.push({ kind: 'rent', ref: '', name: x.name, project: projects.find((p) => p.id === x.project_id)?.name || '', unit: '', amount: owed, days: oldest || 0 }); }
+    if (owed > 0) { byType[kindOf[x.project_id]].overdue += owed; owing.push({ kind: 'rent', ref: '', name: x.name, project: projName.get(x.project_id) || '', unit: '', amount: owed, days: oldest || 0 }); }
   }
 
   // Stock
   const plots = (await db.all('SELECT project_id, status, price, rent_monthly, nightly_rate FROM plots WHERE tenant_id = ?', [tenantId])).filter((u) => inScope.has(u.project_id));
-  const recentSales = (pid) => deals.filter((d) => d.project_id === pid && d.reserved_at && SOLD.includes(d.stage) && Date.parse(d.reserved_at) >= today - 91 * 864e5).length;
+  const recent = new Map();
+  for (const d of deals) if (d.reserved_at && SOLD.includes(d.stage) && Date.parse(d.reserved_at) >= today - 91 * 864e5) recent.set(d.project_id, (recent.get(d.project_id) || 0) + 1);
+  const recentSales = (pid) => recent.get(pid) || 0;
   const stock = projects.map((p) => {
     const units = plots.filter((u) => u.project_id === p.id);
-    const forSale = units.filter((u) => u.rent_monthly == null && u.nightly_rate == null);
+    // A unit with a rent can still be sold while it isn't let (Lettings shows it as to let too).
+    const forSale = units.filter((u) => u.nightly_rate == null && (u.rent_monthly == null || u.status !== 'let'));
     const toLet = units.filter((u) => u.rent_monthly != null);
     const count = (list, ...st) => list.filter((u) => st.includes(u.status)).length;
     const available = count(forSale, 'available');

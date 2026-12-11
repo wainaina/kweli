@@ -92,3 +92,34 @@ test('team and summary follow the type; viewers can read reports but not downloa
   assert.equal((await get('', view)).status, 200);
   assert.equal((await h.request(MLI, 'GET', '/api/admin/exports/deals.csv', { token: view })).status, 403);
 });
+
+test('review fixes: long deposit window, future tenancy, rent paid ahead, unknown type', async () => {
+  // A deposit due after the first installment: overdue figures all agree, nothing counted twice.
+  const land = projects.find((p) => p.kind === 'land');
+  const unit = (await h.request(MLI, 'GET', `/api/projects/${land.id}`)).body.plots.find((x) => x.status === 'available');
+  const r = await salesMod.startReservation('mlima', { plotId: unit.id, months: land.plans.at(-1), name: 'Long Window (test)', phone: '0712009580' });
+  const d = await h.db.get('SELECT * FROM deals WHERE ref = ?', [r.ref]);
+  await h.request(MLI, 'POST', `/api/admin/deals/${d.id}/payments`, { token: own, body: { amount: d.booking_fee, method: 'bank', receipt: 'TY-LW' } });
+  await h.db.run('UPDATE deals SET deposit_days = 60, plan_start = ?, reserved_at = ? WHERE id = ?', [ago(40).slice(0, 10), ago(40), d.id]);
+  const o = (await get()).body;
+  assert.equal(o.byType.reduce((s, x) => s + x.overdue, 0), o.expected.overdue, 'by-type overdue adds up to the headline');
+  const fresh = await h.db.get('SELECT * FROM deals WHERE id = ?', [d.id]);
+  const s = await salesMod.dealSummary(fresh);
+  assert.equal(o.owing.find((w) => w.ref === d.ref)?.amount || 0, s.arrears, 'the owing row matches the deal');
+  assert.ok(s.schedule.every((row, i) => i === 0 || Date.parse(row.due) >= Date.parse(s.schedule[i - 1].due)), 'schedule in date order');
+  // A tenancy starting in three months adds nothing before then; rent paid ahead is taken off.
+  const apt = projects.find((p) => p.kind === 'apartments');
+  const units = (await h.request(MLI, 'GET', `/api/projects/${apt.id}`)).body.plots.filter((x) => x.status === 'available');
+  for (const u of units.slice(0, 2)) await h.db.run("UPDATE plots SET rent_monthly = 10000 WHERE tenant_id = 'mlima' AND id = ?", [u.id]);
+  const before = (await get(`?type=apartments`)).body.expected.months.map((m) => m.rent);
+  const later = new Date(); later.setUTCDate(1); later.setUTCMonth(later.getUTCMonth() + 3);
+  await h.request(MLI, 'POST', '/api/admin/lettings', { token: sales, body: { plotId: units[0].id, name: 'Later Tenant (test)', phone: '0712009581', start: later.toISOString().slice(0, 10), dueDay: 1 } });
+  let after = (await get(`?type=apartments`)).body.expected.months.map((m) => m.rent);
+  assert.deepEqual(after.slice(0, 3), before.slice(0, 3), 'nothing before the tenancy starts');
+  assert.equal(after[3] - before[3], 10000);
+  const t = await h.request(MLI, 'POST', '/api/admin/lettings', { token: sales, body: { plotId: units[1].id, name: 'Paid Ahead (test)', phone: '0712009582', start: new Date().toISOString().slice(0, 10), dueDay: 28 } });
+  await h.request(MLI, 'POST', `/api/admin/lettings/${t.body.id}/payments`, { token: sales, body: { amount: 60000, method: 'bank', receipt: 'TY-AHEAD' } });
+  const ahead = (await get(`?type=apartments`)).body.expected.months.map((m) => m.rent);
+  assert.deepEqual(ahead, after, 'six months paid ahead: nothing more expected from them');
+  assert.equal((await h.request(MLI, 'GET', '/api/admin/reports/agents?type=castles', { token: own })).status, 400);
+});
