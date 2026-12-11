@@ -176,7 +176,7 @@ test('super-admin: only on the platform host, with the password; suspension clos
   const list = await h.request('kweli.localhost', 'GET', '/api/super/tenants', { token: SUPER });
   assert.equal(list.status, 200);
   const mlima = list.body.find((t) => t.id === 'mlima');
-  assert.equal(mlima.listings, 42);
+  assert.equal(mlima.listings, 56); // 18 plots, 24 apartments, 8 houses, 6 shops and offices
   assert.ok(mlima.deals >= 1 && mlima.staff === 3);
 
   assert.equal((await h.request('kweli.localhost', 'POST', '/api/super/tenants/mlima/status', { token: SUPER, body: { status: 'suspended' } })).status, 200);

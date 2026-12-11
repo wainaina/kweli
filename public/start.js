@@ -115,6 +115,10 @@ function brand() {
 
 // ---------- 3. first project ----------
 const LAND_CSV = 'number,size_label,area_m2,price,polygon\nBL001,1/8 acre,465,1450000,\nBL002,1/8 acre,465,1450000,\nBL003,1/4 acre,929,2700000,';
+const HOUSES_CSV = 'number,unit_type,property_type,area_m2,price,rent_monthly,nightly_rate,polygon\nH01,3 bedroom,house,165,12800000,,,\nH02,3 bedroom,house,165,12800000,75000,,\nH03,4 bedroom,house,210,16500000,,9500,';
+const COMMERCIAL_CSV = 'number,unit_type,property_type,area_m2,price,rent_monthly,polygon\nS01,Shop,shop,72,6800000,,\nS02,Shop,shop,72,6800000,85000,\nO01,Office suite,office,140,11500000,120000,';
+const sampleCsv = (kind) => ({ apartments: APT_CSV, houses: HOUSES_CSV, commercial: COMMERCIAL_CSV }[kind] || LAND_CSV);
+const UNIT_WORD = { land: 'plot', houses: 'house', commercial: 'unit' };
 const APT_CSV = 'floor,unit,type,area_m2,price,rent_monthly\n1,A,2 bedroom,95,9500000,\n1,B,3 bedroom,130,14000000,\n2,A,2 bedroom,95,9600000,\n2,B,3 bedroom,130,14100000,85000';
 
 function project() {
@@ -125,8 +129,8 @@ function project() {
     <h2>Your first project</h2>
     <form id="f">
       <div class="seg" role="radiogroup" aria-label="Kind">
-        <label><input type="radio" name="kind" value="land" ${!apt ? 'checked' : ''} /> Land (plots)</label>
-        <label><input type="radio" name="kind" value="apartments" ${apt ? 'checked' : ''} /> Apartments</label>
+        ${[['land', 'Land (plots)'], ['apartments', 'Apartments'], ['houses', 'Houses'], ['commercial', 'Shops and offices']].map(([k, l]) =>
+          `<label><input type="radio" name="kind" value="${k}" ${p.kind === k ? 'checked' : ''} /> ${l}</label>`).join('')}
       </div>
       <div class="grid2">
         <div><label>Project name</label><input name="name" required value="${esc(p.name)}" /></div>
@@ -138,7 +142,7 @@ function project() {
       </div>
       <p class="hint">Tip: in Google Maps, right-click the site to copy its latitude and longitude.</p>
       <div class="seg" role="radiogroup" aria-label="How">
-        <label><input type="radio" name="source" value="layout" ${!csv ? 'checked' : ''} /> ${apt ? 'Stacking plan' : 'Lay out plots'}</label>
+        <label><input type="radio" name="source" value="layout" ${!csv ? 'checked' : ''} /> ${apt ? 'Stacking plan' : `Lay out ${UNIT_WORD[p.kind]}s`}</label>
         <label><input type="radio" name="source" value="csv" ${csv ? 'checked' : ''} /> Import a CSV</label>
       </div>
       <div id="how"></div>
@@ -149,10 +153,12 @@ function project() {
     </form>`;
   const how = $('how');
   if (csv) {
-    how.innerHTML = `<label>${apt ? 'One row per unit: floor, unit, type, area_m2, price, rent_monthly (blank if for sale)' : 'One row per plot: number, size_label, area_m2, price, polygon ("lon lat; lon lat; …" from the surveyor, or blank for placeholders)'}</label>
-      <textarea name="csv" rows="8">${esc(p.csv || (apt ? APT_CSV : LAND_CSV))}</textarea>
+    how.innerHTML = `<label>${apt ? 'One row per unit: floor, unit, type, area_m2, price, rent_monthly (blank if for sale)'
+      : p.kind === 'land' ? 'One row per plot: number, size_label, area_m2, price, polygon ("lon lat; lon lat; …" from the surveyor, or blank for placeholders)'
+      : `One row per ${UNIT_WORD[p.kind]}: number, unit_type, property_type (house, shop, office, warehouse), area_m2, price, rent_monthly (to let), nightly_rate (by the night), polygon (the lot outline, or blank)`}</label>
+      <textarea name="csv" rows="8">${esc(p.csv || sampleCsv(p.kind))}</textarea>
       <input type="file" id="csvfile" accept=".csv,text/csv" />`;
-    if (!p.csv) p.csv = apt ? APT_CSV : LAND_CSV;
+    if (!p.csv) p.csv = sampleCsv(p.kind);
   } else if (apt) {
     how.innerHTML = `<div class="grid2"><div><label>Floors</label><input name="floors" type="number" min="1" max="60" value="${p.floors}" /></div></div>
       <label>Units on a typical floor (higher floors are priced a little higher)</label>
@@ -166,14 +172,14 @@ function project() {
   } else {
     how.innerHTML = `<div class="grid2">
       <div class="row"><div style="flex:1"><label>Rows</label><input name="rows" type="number" min="1" max="20" value="${p.rows}" /></div>
-        <div style="flex:1"><label>Plots per row</label><input name="perRow" type="number" min="1" max="60" value="${p.perRow}" /></div></div>
-      <div class="row"><div style="flex:1"><label>Plot width (ft)</label><input name="plotWidthFt" type="number" value="${p.plotWidthFt}" /></div>
-        <div style="flex:1"><label>Plot depth (ft)</label><input name="plotDepthFt" type="number" value="${p.plotDepthFt}" /></div></div>
-      <div><label>Cash price per plot (KES)</label><input name="price" type="number" value="${p.price}" /></div>
+        <div style="flex:1"><label>${UNIT_WORD[p.kind][0].toUpperCase() + UNIT_WORD[p.kind].slice(1)}s per row</label><input name="perRow" type="number" min="1" max="60" value="${p.perRow}" /></div></div>
+      <div class="row"><div style="flex:1"><label>Lot width (ft)</label><input name="plotWidthFt" type="number" value="${p.plotWidthFt}" /></div>
+        <div style="flex:1"><label>Lot depth (ft)</label><input name="plotDepthFt" type="number" value="${p.plotDepthFt}" /></div></div>
+      <div><label>Cash price per ${UNIT_WORD[p.kind]} (KES)</label><input name="price" type="number" value="${p.price}" /></div>
       <div class="row"><div style="flex:1"><label>Deposit %</label><input name="deposit_pct" type="number" value="${p.deposit_pct}" /></div>
         <div style="flex:1"><label>Booking fee</label><input name="booking_fee" type="number" value="${p.booking_fee}" /></div>
         <div style="flex:1"><label>Title fee</label><input name="title_fee" type="number" value="${p.title_fee}" /></div></div>
-    </div><p class="hint">This makes a starting layout. Replace it with the surveyor's plot outlines (CSV) before you sell.</p>`;
+    </div><p class="hint">This makes a starting layout. Replace it with the surveyor's outlines (CSV), or draw them on the map, before you sell.${p.kind === 'land' ? '' : ' To let some of them, or let one by the night, use a CSV with rent_monthly or nightly_rate.'}</p>`;
   }
   const f = $('f');
   bind(f, p);
@@ -238,7 +244,8 @@ async function preview() {
     ${groundFloor.map((p) => `<path d="${path(p.polygon)}" fill="${esc(color)}" fill-opacity=".25" stroke="${esc(color)}" stroke-width=".5"><title>${esc(p.number)} · ${esc(kes(p.price))}</title></path>`).join('')}`;
   const apt = r.project.kind === 'apartments';
   const prices = r.plots.map((p) => p.price);
-  $('summary').textContent = `${r.plots.length} ${apt ? `units on ${r.project.building?.floors} floors (floor plan shown)` : 'plots'} · ${kes(Math.min(...prices))} to ${kes(Math.max(...prices))}`;
+  const toLet = r.plots.filter((p) => p.rent_monthly || p.nightly_rate).length;
+  $('summary').textContent = `${r.plots.length} ${apt ? `units on ${r.project.building?.floors} floors (floor plan shown)` : `${UNIT_WORD[r.project.kind] || 'plot'}s`} · ${kes(Math.min(...prices))} to ${kes(Math.max(...prices))}${toLet ? ` · ${toLet} to let` : ''}`;
 }
 
 // ---------- 4. create ----------

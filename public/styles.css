@@ -54,6 +54,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid color-mix(in srgb
 .b-available { background: #dcf5e6; color: #106b37; }
 .b-reserved { background: #fff1cc; color: #7a5500; }
 .b-sold { background: #fde1dc; color: #8f2a1b; }
+.b-let { background: #e3e6fb; color: #2d3a8c; }
 .b-not_for_sale { background: #e6e9e7; color: #4d5852; }
 .b-for_sale { background: #dcf5e6; color: #106b37; }
 .b-sold_out { background: #fde1dc; color: #8f2a1b; }

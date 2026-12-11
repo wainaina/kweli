@@ -154,8 +154,8 @@ CREATE TABLE IF NOT EXISTS projects (
   reservation_days INTEGER NOT NULL DEFAULT 14,
   title_days TEXT NOT NULL DEFAULT '30 working days',
   status TEXT NOT NULL DEFAULT 'for_sale',       -- for_sale | sold_out | coming_soon
-  kind TEXT NOT NULL DEFAULT 'land',             -- land | apartments
-  building TEXT NOT NULL DEFAULT 'null',         -- JSON: blocks, floors, floor height (apartments only)
+  kind TEXT NOT NULL DEFAULT 'land',             -- land | apartments | houses | commercial
+  building TEXT NOT NULL DEFAULT 'null',         -- JSON: apartments: floors, floor height; houses/commercial: { height }
   completion TEXT NOT NULL DEFAULT '',
   elevation DOUBLE PRECISION NOT NULL DEFAULT 0, -- approx. ground height above the WGS84 ellipsoid, m
   PRIMARY KEY (tenant_id, id)
@@ -171,7 +171,7 @@ CREATE TABLE IF NOT EXISTS plots (
   price INTEGER NOT NULL,                        -- cash price, KES
   polygon TEXT NOT NULL,                         -- JSON [[lon,lat],...]
   frontage TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'available',      -- available | held | reserved | sold | not_for_sale
+  status TEXT NOT NULL DEFAULT 'available',      -- available | held | reserved | sold | let | not_for_sale
   title_no TEXT NOT NULL DEFAULT '',
   floor INTEGER,                                 -- apartments: 0 = ground
   unit_type TEXT NOT NULL DEFAULT '',

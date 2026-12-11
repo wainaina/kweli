@@ -6,6 +6,8 @@
 //   land, csv         one row per plot: number, size_label, area_m2, price[, polygon "lon lat; lon lat; …"]
 //   apartments, stack a stacking plan: floors × the units on a typical floor (type, size, price, rent)
 //   apartments, csv   one row per unit: floor, unit, type, area_m2, price[, rent_monthly]
+//   houses|commercial the same two sources as land, one lot per house or unit; a CSV may add
+//                     property_type (house | shop | office | warehouse), unit_type, rent_monthly, nightly_rate
 import { db } from './db.js';
 import { FT, toLonLat, rect } from './geo.js';
 import { SalesError } from './sales.js';
@@ -21,6 +23,8 @@ const num = (v, { min = -Infinity, max = Infinity, label = 'value', int = false 
 };
 const projectSlug = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'project';
 const MAX_UNITS = 2000;
+const PROPERTY_TYPES = ['house', 'shop', 'office', 'warehouse'];
+const KINDS = ['land', 'apartments', 'houses', 'commercial'];
 
 /** Parse simple CSV (header row, commas, optional double quotes). */
 export function parseCsv(text) {
@@ -119,8 +123,12 @@ function landCsv(s, csv) {
       polygon = rect(s.origin, s.rot, x, 0, w, area / w);
       x += w;
     }
+    const opt = (k, label) => (r[k] ? num(r[k], { min: 100, max: 1e8, int: true, label: `${label} on ${at}` }) : null);
+    const type = str(r.property_type, 20).toLowerCase();
+    if (type && !PROPERTY_TYPES.includes(type)) throw new SalesError(`Check the property_type on ${at} (${PROPERTY_TYPES.join(', ')})`);
     plots.push({ number, size_label: str(r.size_label, 60) || `${Math.round(area)} m²`, area_m2: area, price: num(r.price, { min: 1000, max: 1e10, label: `price on ${at}` }),
-      polygon, frontage: str(r.frontage, 120), title_no: str(r.title_no, 60) });
+      polygon, frontage: str(r.frontage, 120), title_no: str(r.title_no, 60), unit_type: str(r.unit_type, 40),
+      property_type: type, rent_monthly: opt('rent_monthly', 'rent_monthly'), nightly_rate: opt('nightly_rate', 'nightly_rate') });
   }
   const all = plots.flatMap((p) => p.polygon);
   const lons = all.map((p) => p[0]);
@@ -194,8 +202,26 @@ export function buildProject(input = {}) {
       plots: units,
     };
   }
+  const kind = KINDS.includes(input.kind) ? input.kind : 'land';
   const l = input.source === 'csv' ? landCsv(s, input.csv) : landLayout(s, input);
   if (l.plots.length > MAX_UNITS) throw new SalesError(`Up to ${MAX_UNITS} plots per project`);
+  if (kind === 'houses' || kind === 'commercial') {
+    const fallback = kind === 'houses' ? 'house' : 'shop';
+    for (const p of l.plots) {
+      p.property_type ||= fallback;
+      p.unit_type ||= fallback[0].toUpperCase() + fallback.slice(1);
+    }
+    return {
+      project: { id, ...s, kind, center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, building: { height: kind === 'houses' ? 6.5 : 4.5 },
+        ...landTerms(input), deposit_pct: num(input.deposit_pct ?? 10, { min: 0, max: 100, int: true, label: 'deposit %' }), plans: [0, 12],
+        title_days: '60 days', completion: str(input.completion, 60) || 'Ready to move in' },
+      plots: l.plots,
+    };
+  }
+  for (const p of l.plots) {
+    p.property_type = '';
+    p.rent_monthly = p.nightly_rate = null; // land is sold, not let
+  }
   return { project: { id, ...s, kind: 'land', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, ...landTerms(input) }, plots: l.plots };
 }
 

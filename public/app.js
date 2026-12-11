@@ -5,6 +5,7 @@ const STATUS_COLOR = {
   available: Cesium.Color.fromCssColorString('#2fbf71'),
   reserved: Cesium.Color.fromCssColorString('#f2b632'),
   sold: Cesium.Color.fromCssColorString('#e0533d'),
+  let: Cesium.Color.fromCssColorString('#6c7bd9'),
   not_for_sale: Cesium.Color.fromCssColorString('#9aa5a0'),
 };
 const $ = (id) => document.getElementById(id);
@@ -18,8 +19,26 @@ const isApt = (p = state.project) => p?.kind === 'apartments';
 const H = (h) => h + (state.ground || 0);
 // Draped shapes follow the real ground (the 3D city mesh, or the globe) instead of sitting at one flat height.
 const DRAPE = Cesium.ClassificationType.BOTH;
-const noun = (p = state.project) => (isApt(p) ? 'Apartment' : 'Plot');
-const visitWord = (p = state.project) => (isApt(p) ? 'viewing' : 'site visit');
+// Houses and commercial units stand as simple blocks on their lots (one row along a road).
+const isRow = (p = state.project) => p?.kind === 'houses' || p?.kind === 'commercial';
+const UNIT_NOUN = { house: 'House', shop: 'Shop', office: 'Office', warehouse: 'Warehouse', apartment: 'Apartment' };
+const noun = (p = state.project, plot = state.plot) =>
+  UNIT_NOUN[plot?.property_type] || (isApt(p) ? 'Apartment' : p?.kind === 'houses' ? 'House' : p?.kind === 'commercial' ? 'Unit' : 'Plot');
+const visitWord = (p = state.project) => (p?.kind && p.kind !== 'land' ? 'viewing' : 'site visit');
+// Which Clik button a listing gets: Commit (buy land or a property), Rent (long let) or Book (by the night).
+const CLIK_BUTTON = {
+  commit: ['Commit with Clik', 'Make it a deal on Clik: the price, deposit and instalments, the official search and every step to the title, in one place.'],
+  rent: ['Rent with Clik', 'Make it a lease on Clik: the rent, the deposit and how you get it back, and the notice terms, in one place.'],
+  book: ['Book with Clik', 'Book your nights on Clik and pay there; the house is ready when you arrive.'],
+};
+function clikButton(plot) {
+  const link = state.brand.clik?.[plot.id];
+  if (!link?.url) return '';
+  const [label, blurb] = CLIK_BUTTON[link.action] || CLIK_BUTTON.commit;
+  return `<div class="clik-commit">
+        <a class="btn btn-block btn-clik" id="clikbtn" href="${esc(link.url)}" target="_blank" rel="noopener">${esc(label)}</a>
+        <p class="small muted">${esc(blurb)}</p></div>`;
+}
 
 // ---------- map ----------
 const viewer = new Cesium.Viewer('map', {
@@ -60,7 +79,7 @@ function drawOverview() {
         position: Cesium.Cartesian3.fromDegrees(p.center_lon, p.center_lat),
         point: { pixelSize: 14, color: Cesium.Color.fromCssColorString(state.brand.primaryColor), outlineColor: Cesium.Color.WHITE, outlineWidth: 3 },
         label: {
-          text: `${p.name} · ${p.kind === 'apartments' ? 'apartments ' : ''}from ${kes(p.from_price)}`, font: '600 13px system-ui', fillColor: Cesium.Color.WHITE,
+          text: `${p.name} · ${{ apartments: 'apartments ', houses: 'houses ', commercial: 'shops and offices ' }[p.kind] || ''}from ${kes(p.from_price)}`, font: '600 13px system-ui', fillColor: Cesium.Color.WHITE,
           showBackground: true, backgroundColor: Cesium.Color.fromCssColorString('#17201bcc'), pixelOffset: new Cesium.Cartesian2(14, 0), horizontalOrigin: Cesium.HorizontalOrigin.LEFT,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
@@ -196,6 +215,17 @@ function drawEstate(project, fly = true) {
       properties: { plotId: plot.id },
     });
     state.entities.push(plot.entity, plot.label);
+    if (isRow(project)) {
+      // A plain block on the lot, set back from the edges: houses and shop units read as buildings, not open plots.
+      const c = centroid(plot.polygon);
+      const inset = plot.polygon.map(([lon, lat]) => [c[0] + (lon - c[0]) * 0.72, c[1] + (lat - c[1]) * 0.72]);
+      plot.block = viewer.entities.add({
+        polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(inset)), height: H(0), extrudedHeight: H(project.building?.height || 6),
+          material: Cesium.Color.fromCssColorString('#f3efe6').withAlpha(0.95), outline: true, outlineColor: Cesium.Color.BLACK.withAlpha(0.3) },
+        properties: { plotId: plot.id },
+      });
+      state.entities.push(plot.block);
+    }
   }
   const pts = project.boundary.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat, H(0)));
   const bs = Cesium.BoundingSphere.fromPoints(pts);
@@ -239,8 +269,8 @@ function renderProjects() {
       <article class="card project" tabindex="0" data-project="${esc(p.id)}">
         <div class="spread"><h3>${esc(p.name)}</h3><span class="badge b-${esc(p.status)}">${p.status === 'for_sale' ? 'For sale' : 'Sold out'}</span></div>
         <div class="muted small">${esc(p.location)} · ${esc(p.county)} County</div>
-        <div class="chips">${p.kind === 'apartments'
-          ? `<span class="chip chip-3d">Walk-through</span>${p.unit_types.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}`
+        <div class="chips">${p.kind === 'apartments' || p.kind === 'houses' || p.kind === 'commercial'
+          ? `${p.kind === 'apartments' ? '<span class="chip chip-3d">Walk-through</span>' : ''}${p.unit_types.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}`
           : p.sizes.map((s) => `<span class="chip">${esc(s.split(' (')[0])}</span>`).join('')}</div>
         <div class="spread"><span>From <span class="price">${esc(kes(p.from_price))}</span></span>
           <span class="small"><b>${p.available}</b> of ${p.total} available</span></div>
@@ -342,7 +372,7 @@ async function openProject(id) {
   state.floorCut = null;
   $('drawer').hidden = true;
   $('legend').hidden = false;
-  $('maphint').textContent = isApt() ? 'Click an apartment, or pick one from the floor grid' : 'Click a plot to see its price and payment plan';
+  $('maphint').textContent = isApt() ? 'Click an apartment, or pick one from the floor grid' : isRow() ? `Click a ${state.project.kind === 'houses' ? 'house' : 'unit'} to see its price or rent` : 'Click a plot to see its price and payment plan';
   $('maphint').hidden = false;
   renderProjectSide(state.project);
   // Last measured [lowest, highest] ground around the site in this browser, else the stored site level.
@@ -390,8 +420,10 @@ async function renderDrawer() {
   const d = $('drawer');
   d.hidden = false;
   const open = plot.status === 'available';
-  const toLet = open && plot.rent_monthly > 0;
-  if (open && !toLet) {
+  const nightly = open && plot.nightly_rate > 0;
+  const toLet = open && !nightly && plot.rent_monthly > 0;
+  const commercial = ['shop', 'office', 'warehouse'].includes(plot.property_type);
+  if (open && !toLet && !nightly) {
     try {
       state.quote = await api(`/api/quote?plotId=${encodeURIComponent(plot.id)}&months=${state.months}`);
     } catch (e) {
@@ -404,21 +436,26 @@ async function renderDrawer() {
     <div class="muted small">${esc(project.name)}</div>
     <h2>${noun()} ${esc(plot.number)}</h2>
     <div class="row" style="margin-bottom:.6rem"><span class="badge b-${esc(plot.status)}">${esc(plot.status.replace(/_/g, ' '))}</span>
-      <span class="small muted">${esc(plot.size_label)}${isApt() ? '' : ` · ${Math.round(plot.area_m2)} m²`}</span></div>
+      <span class="small muted">${esc(plot.size_label)}${isApt() || isRow() ? '' : ` · ${Math.round(plot.area_m2)} m²`}</span></div>
     <p class="small">${esc(plot.frontage)}</p>
     ${isApt() ? `<div class="row" style="gap:.4rem;margin-bottom:.6rem">
       ${plot.tour ? `<button class="btn btn-sm" id="walkbtn">▶ Walk through it</button>` : ''}
       <button class="btn btn-ghost btn-sm" id="viewbtn">See the view from floor ${plot.floor}</button></div>` : ''}
-    ${toLet ? `
+    ${nightly ? `
+      <div class="figures">
+        <div class="figure"><b>${esc(kes(plot.nightly_rate))}</b><span>A night</span></div>
+        <div class="figure"><b>1 night</b><span>Shortest stay</span></div>
+      </div>
+      ${clikButton(plot) || `<p class="small muted">Call or WhatsApp us to book your dates.</p>`}
+    ` : toLet ? `
       <div class="figures">
         <div class="figure"><b>${esc(kes(plot.rent_monthly))}</b><span>Rent a month</span></div>
         <div class="figure"><b>${esc(kes(plot.rent_monthly * 2))}</b><span>Deposit (two months)</span></div>
-        <div class="figure"><b>12 months</b><span>Shortest lease</span></div>
+        <div class="figure"><b>${commercial ? '3 years' : '12 months'}</b><span>Shortest lease</span></div>
+        ${commercial ? `<div class="figure"><b>90 days</b><span>Notice</span></div>` : ''}
       </div>
       <button class="btn btn-ghost btn-block" id="visitplot">Book a free ${visitWord()} first</button>
-      ${state.brand.clik?.[plot.id] ? `<div class="clik-commit">
-        <a class="btn btn-block btn-clik" id="clikbtn" href="${esc(state.brand.clik[plot.id])}" target="_blank" rel="noopener">Rent with Clik</a>
-        <p class="small muted">Make it a lease on Clik: the rent, the deposit and how you get it back, and the notice terms, in one place.</p></div>` : ''}
+      ${clikButton(plot)}
     ` : open ? `
       <label>Payment plan</label>
       <div class="plans" role="group" aria-label="Payment plan">
@@ -428,7 +465,7 @@ async function renderDrawer() {
         <div class="figure"><b>${esc(kes(q.price))}</b><span>${q.months ? 'Instalment price' : 'Cash price'}</span></div>
         <div class="figure"><b>${esc(kes(q.months ? q.deposit : q.price))}</b><span>${q.months ? `${project.deposit_pct}% deposit` : `Pay within 30 days`}</span></div>
         ${q.months ? `<div class="figure"><b>${esc(kes(q.monthly))}</b><span>per month × ${q.months}</span></div>` : ''}
-        <div class="figure"><b>${esc(kes(q.titleFee))}</b><span>${isApt() ? 'Legal and sectional-title fees' : 'Title processing fee'}</span></div>
+        <div class="figure"><b>${esc(kes(q.titleFee))}</b><span>${isApt() ? 'Legal and sectional-title fees' : isRow() ? 'Legal and title fees' : 'Title processing fee'}</span></div>
       </div>
       <details><summary>Full payment schedule</summary>
         <table><tbody>${q.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td></tr>`).join('')}
@@ -437,10 +474,8 @@ async function renderDrawer() {
       <button class="btn btn-block" id="reservebtn" style="margin-top:.8rem">Reserve now · pay ${esc(kes(q.bookingFee))} booking fee</button>
       <p class="small muted" style="margin-top:.4rem">The booking fee counts toward your deposit and holds this ${noun().toLowerCase()} for ${project.reservation_days} days.</p>
       <button class="btn btn-ghost btn-block" id="visitplot">Book a free ${visitWord()} first</button>
-      ${state.brand.clik?.[plot.id] ? `<div class="clik-commit">
-        <a class="btn btn-block btn-clik" id="clikbtn" href="${esc(state.brand.clik[plot.id])}" target="_blank" rel="noopener">Commit with Clik</a>
-        <p class="small muted">Make it a deal on Clik: the price, deposit and installments, the official search and every step to the title, in one place.</p></div>` : ''}
-    ` : `<p class="muted">This ${noun().toLowerCase()} is no longer available. Pick a green one ${isApt() ? 'from the floor grid' : 'on the map'}.</p>`}`;
+      ${clikButton(plot)}
+    ` : `<p class="muted">This ${noun().toLowerCase()} is ${plot.status === 'let' ? 'let' : 'no longer available'}. Pick a green one ${isApt() ? 'from the floor grid' : 'on the map'}.</p>`}`;
   $('closedrawer').onclick = () => {
     d.hidden = true;
     state.plot = null;

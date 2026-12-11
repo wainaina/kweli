@@ -159,6 +159,88 @@ const MLIMA_APARTMENTS = [
   },
 ];
 
+// ---------- houses and commercial units ----------
+// A row of units along one access road. Each unit is its lot's footprint; the 3D view stands a simple
+// block on it (height by property type). Some are for sale (Commit with Clik), some to let (Rent), and
+// a furnished house is let by the night (Book with Clik).
+const MLIMA_ESTATES = [
+  {
+    id: 'lanet-gardens',
+    kind: 'houses',
+    name: 'Lanet Gardens',
+    location: 'Lanet, 8 km from Nakuru town',
+    county: 'Nakuru',
+    description: 'Eight finished 3 and 4-bedroom houses in a gated close. Some for sale with a title, some to let, and one furnished house by the night.',
+    amenities: ['Gated close with a night guard', 'Borehole and mains water', 'Paved road to every gate', 'Ten minutes to Nakuru town'],
+    directions: 'From Nakuru take the Nairobi highway east to Lanet; turn left after the barracks and follow the signs for 1 km.',
+    origin: { lat: -0.2896, lon: 36.1478 }, rot: -6, prefix: 'LG', depth: 30, road: 7, height: 6.5,
+    units: [
+      { n: 'H01', w: 20, type: '4 bedroom', area: 210, price: 16500000, property_type: 'house' },
+      { n: 'H02', w: 18, type: '3 bedroom', area: 165, price: 12800000, property_type: 'house', status: 'sold' },
+      { n: 'H03', w: 18, type: '3 bedroom', area: 165, price: 12800000, property_type: 'house' },
+      { n: 'H04', w: 18, type: '3 bedroom', area: 165, price: 12800000, property_type: 'house', rent_monthly: 75000 },
+      { n: 'H05', w: 18, type: '3 bedroom', area: 165, price: 12800000, property_type: 'house', rent_monthly: 75000 },
+      { n: 'H06', w: 18, type: '3 bedroom', area: 165, price: 12800000, property_type: 'house' },
+      { n: 'H07', w: 20, type: '4 bedroom', area: 210, price: 16500000, property_type: 'house', nightly_rate: 9500 },
+      { n: 'H08', w: 20, type: '4 bedroom', area: 210, price: 16900000, property_type: 'house' },
+    ],
+    deposit_pct: 10, booking_fee: 100000, title_fee: 120000, instalment_markup_pct: 0, plans: [0, 12], reservation_days: 14,
+    title_days: '60 days (individual title)', completion: 'Ready to move in', status: 'for_sale',
+  },
+  {
+    id: 'kenyatta-avenue-plaza',
+    kind: 'commercial',
+    name: 'Kenyatta Avenue Plaza',
+    location: 'Kenyatta Avenue, Nakuru CBD',
+    county: 'Nakuru',
+    description: 'Ground-floor shops on the avenue and offices behind them. Buy a unit outright or take a lease.',
+    amenities: ['Street frontage on Kenyatta Avenue', 'Backup generator', 'Customer parking', '24-hour security'],
+    directions: 'On Kenyatta Avenue, opposite the main post office.',
+    origin: { lat: -0.2846, lon: 36.0703 }, rot: 14, prefix: 'KP', depth: 14, road: 8, height: 4.5,
+    units: [
+      { n: 'S01', w: 6, type: 'Shop', area: 72, price: 6800000, property_type: 'shop' },
+      { n: 'S02', w: 6, type: 'Shop', area: 72, price: 6800000, property_type: 'shop', rent_monthly: 85000 },
+      { n: 'S03', w: 6, type: 'Shop', area: 72, price: 6800000, property_type: 'shop', status: 'sold' },
+      { n: 'S04', w: 6, type: 'Shop', area: 72, price: 6800000, property_type: 'shop', rent_monthly: 85000 },
+      { n: 'O01', w: 10, type: 'Office suite', area: 140, price: 11500000, property_type: 'office' },
+      { n: 'O02', w: 10, type: 'Office suite', area: 140, price: 11500000, property_type: 'office', rent_monthly: 120000 },
+    ],
+    deposit_pct: 20, booking_fee: 100000, title_fee: 150000, instalment_markup_pct: 0, plans: [0, 6, 12], reservation_days: 14,
+    title_days: '90 days (sectional title)', completion: 'Ready to occupy', status: 'for_sale',
+  },
+];
+
+/** A row of houses or commercial units facing one road. */
+export function rowLayout(e) {
+  const { origin: o, rot, depth, road } = e;
+  let x = 0;
+  const units = e.units.map((u) => {
+    const out = { ...u, polygon: rect(o, rot, x, 0, u.w, depth) };
+    x += u.w;
+    return out;
+  });
+  return {
+    units,
+    roads: [rect(o, rot, -road, depth, x + 2 * road, road)],
+    boundary: rect(o, rot, -road - 2, -2, x + 2 * road + 4, depth + road + 4),
+    center: toLonLat(o, rot, x / 2, (depth + road) / 2),
+    building: { height: e.height },
+  };
+}
+
+async function insertRow(q, t, e) {
+  const l = rowLayout(e);
+  await insertProject(q, t, { ...e, center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, building: l.building });
+  for (const u of l.units) {
+    await insertPlot(q, t, e.id, {
+      number: u.n, size_label: `${u.type} · ${u.area} m²`, area_m2: u.area, price: u.price, polygon: u.polygon,
+      frontage: e.kind === 'commercial' ? (u.property_type === 'shop' ? 'Frontage on Kenyatta Avenue' : 'Behind the shops, own entrance') : 'Own gate onto the paved close',
+      status: u.status || 'available', title_no: `DEMO/${e.prefix}/${u.n}`, unit_type: u.type, property_type: u.property_type,
+      rent_monthly: u.rent_monthly ?? null, nightly_rate: u.nightly_rate ?? null,
+    });
+  }
+}
+
 const ROOT = path.resolve(import.meta.dirname, '..');
 const savannaBrand = () => {
   const b = JSON.parse(fs.readFileSync(path.join(ROOT, 'brand.json'), 'utf8'));
@@ -184,8 +266,8 @@ export const DEMO_TENANTS = [
       siteVisitDays: [1, 3, 5, 6], siteVisitPickupPoints: ['Nakuru town, Kenyatta Avenue', 'Naivasha Total station', "At the property (I'll make my own way)"],
       demoBanner: 'Demo company and demo listings. Payments are simulated.',
     }),
-    land: MLIMA_PROJECTS, apartments: MLIMA_APARTMENTS,
-    elevation: { 'menengai-view': 1880, 'milimani-terraces': 1840 },
+    land: MLIMA_PROJECTS, apartments: MLIMA_APARTMENTS, rows: MLIMA_ESTATES,
+    elevation: { 'menengai-view': 1880, 'milimani-terraces': 1840, 'lanet-gardens': 1880, 'kenyatta-avenue-plaza': 1850 },
   },
 ];
 
@@ -231,10 +313,12 @@ export async function insertProject(q, t, p) {
 /** Insert one plot or unit row. */
 export async function insertPlot(q, t, projectId, u) {
   await q.run(
-    `INSERT INTO plots (tenant_id, id, project_id, number, size_label, area_m2, price, polygon, frontage, status, title_no, floor, unit_type, aspect, tour, rent_monthly)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO plots (tenant_id, id, project_id, number, size_label, area_m2, price, polygon, frontage, status, title_no, floor, unit_type, aspect, tour, rent_monthly,
+      property_type, nightly_rate)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [t, `${projectId}-${u.number}`, projectId, u.number, u.size_label, u.area_m2, Math.round(u.price), JSON.stringify(u.polygon), u.frontage || '',
-      u.status || 'available', u.title_no || '', u.floor ?? null, u.unit_type || '', u.aspect || '', u.tour || '', u.rent_monthly ?? null],
+      u.status || 'available', u.title_no || '', u.floor ?? null, u.unit_type || '', u.aspect || '', u.tour || '', u.rent_monthly ?? null,
+      u.property_type || '', u.nightly_rate ?? null],
   );
 }
 
@@ -308,6 +392,7 @@ export async function seed({ reset = false } = {}) {
       const has = async (id) => q.get('SELECT 1 FROM projects WHERE tenant_id = ? AND id = ?', [t, id]);
       for (const p of spec.land) if (!(await has(p.id))) await insertLand(q, t, p);
       for (const a of spec.apartments) if (!(await has(a.id))) await insertApartments(q, t, a);
+      for (const e of spec.rows || []) if (!(await has(e.id))) await insertRow(q, t, e);
       await syncGeometry(q, t, spec);
       // Demo staff: one per role. Emails end in .test; the password comes from DEMO_STAFF_PASSWORD (or ADMIN_PASSWORD), if 10+ characters.
       for (const role of ['owner', 'sales', 'viewer']) {

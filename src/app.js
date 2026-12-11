@@ -100,7 +100,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }));
   app.post('/api/platform/preview', limit('preview', 60, 60000), wrap((req) => {
     const b = buildProject(req.body || {});
-    return { project: b.project, plots: b.plots.map((p) => ({ number: p.number, polygon: p.polygon, price: p.price, floor: p.floor ?? null, unit_type: p.unit_type || '' })) };
+    return { project: b.project, plots: b.plots.map((p) => ({ number: p.number, polygon: p.polygon, price: p.price, floor: p.floor ?? null, unit_type: p.unit_type || '',
+      property_type: p.property_type || '', rent_monthly: p.rent_monthly ?? null, nightly_rate: p.nightly_rate ?? null })) };
   }));
   app.post('/api/platform/signup', limit('signup', 5, 10 * 60000), wrap(async (req) => {
     const r = await signUp(req.body || {});
@@ -202,7 +203,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.get('/api/projects/:id', wrap(async (req) => {
     const p = await sales.getProject(db, req.tenant.id, req.params.id);
     const plots = (await db.all(
-      'SELECT id, number, size_label, area_m2, price, rent_monthly, polygon, frontage, status, floor, unit_type, aspect, tour FROM plots WHERE tenant_id = ? AND project_id = ? ORDER BY number',
+      'SELECT id, number, size_label, area_m2, price, rent_monthly, nightly_rate, property_type, polygon, frontage, status, floor, unit_type, aspect, tour FROM plots WHERE tenant_id = ? AND project_id = ? ORDER BY number',
       [req.tenant.id, p.id],
     )).map((x) => ({ ...x, polygon: JSON.parse(x.polygon), status: x.status === 'held' ? 'reserved' : x.status }));
     return { ...p, plots };
