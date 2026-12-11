@@ -237,3 +237,15 @@ test('the owner disconnects on Clik: Kweli notices and drops the dead key', asyn
   assert.match(s.words, /Disconnected by the owner/);
   assert.equal((await tenant()).clik_key_enc, '');
 });
+
+test('permissions: viewers only look; another company cannot reach this deal; offer options list connected buyers', async () => {
+  for (const [m, p, body] of [['POST', `/api/admin/deals/${kdeal}/clik/messages`, { text: 'hi (test)' }], ['POST', `/api/admin/deals/${kdeal}/clik/withdraw`], ['POST', '/api/admin/clik/signin', {}]]) {
+    assert.equal((await h.request(MLI, m, p, { token: view, body })).status, 403, `${m} ${p}`);
+  }
+  assert.equal((await h.request(MLI, 'GET', `/api/admin/deals/${kdeal}/clik`, { token: view })).status, 200, 'viewers can read');
+  const sav = await h.login('savanna.localhost', 'owner@savanna.test');
+  assert.equal((await h.request('savanna.localhost', 'GET', `/api/admin/deals/${kdeal}/clik`, { token: sav })).status, 404);
+  const o = (await h.request(MLI, 'GET', '/api/admin/clik/offer-options', { token: sales })).body;
+  assert.ok(o.customers.some((c) => c.name === 'Wanjiru Kamau (test)' && /^cus_/.test(c.id)));
+  assert.ok(o.plots.every((p) => p.clik_action));
+});
