@@ -56,7 +56,7 @@ const PAY_WORDS = {
 };
 const PAID = ['held', 'released', 'paid_through', 'confirmed'];
 const STAGE_WORDS = { not_started: 'Not started', locked: 'Waiting', open: 'In progress', complete: 'Done', failed: 'Failed' };
-export const MONEY_NOTE = 'Payments for this deal run in Clik, not here. Kweli shows them as Clik reports them; it takes no payment for it.';
+export const MONEY_NOTE = 'Payments for this deal run in Clik, not on this site. They show here as Clik reports them.';
 
 const parse = (s) => {
   try {
@@ -121,7 +121,10 @@ export function nextStep(deal, t = TEMPLATES[deal.template] || { sides: {}, stag
   const [label, about, who] = t.stages[open.key] || [open.key, '', ''];
   const due = (deal.payments || []).filter((p) => p.status === 'due');
   const mine = side === 'customer' ? ['buyer', 'tenant', 'guest'].includes(who) : ['seller', 'landlord', 'host'].includes(who);
-  return `${label}: ${about}${due.length ? ` Due now: ${due.map((p) => `${p.label || p.key} (KES ${Number(p.amount).toLocaleString('en-KE')})`).join(', ')}.` : ''}${mine || who === 'both' ? ' This step is yours, in Clik.' : ''}`;
+  if (side === 'customer' && (mine || who === 'both')) {
+    return `${label}. ${about}${due.length ? ` Due now: ${due.map((p) => `${p.label || p.key}, KES ${Number(p.amount).toLocaleString('en-KE')}`).join('; ')}.` : ''} It's your step: do it in Clik.`;
+  }
+  return `${label}. ${about}${due.length ? ` Due now: ${due.map((p) => `${p.label || p.key} (KES ${Number(p.amount).toLocaleString('en-KE')})`).join(', ')}.` : ''}${mine || who === 'both' ? ' This step is yours, in Clik.' : ''}`;
 }
 
 /** Kweli pipeline stage for a Clik deal: sales move on once the deposit is paid; leases and stays once they run. */
@@ -156,7 +159,7 @@ export async function notifyChanges(q, { tenantId, kweliDeal, customerId, label,
     await notify(q, { ...base, audience: 'staff', ...n, title: `${label}: ${n.title}`, dedupe: n.dedupe && `${kweliDeal}:${n.dedupe}` });
     if (customerId) {
       const c = { ...n, ...(n.forCustomer || {}) };
-      await notify(q, { ...base, audience: 'customer', ...c, title: `${label}: ${c.title}`, dedupe: n.dedupe && `${kweliDeal}:${n.dedupe}` });
+      await notify(q, { ...base, audience: 'customer', ...c, title: `${label.replace(/ \(.*\)$/, '')}: ${c.title}`, dedupe: n.dedupe && `${kweliDeal}:${n.dedupe}` });
     }
   };
   const state = next.withdrawn_at ? 'withdrawn' : next.state;

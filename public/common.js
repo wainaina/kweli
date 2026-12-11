@@ -3,6 +3,7 @@ export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export const kes = (n) => (n == null ? '—' : 'KES ' + Math.round(n).toLocaleString('en-KE'));
 export const date = (iso) => (iso ? new Date(iso).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+export const dateTime = (iso) => (iso ? new Date(iso).toLocaleString('en-KE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
 export const planLabel = (m) => (m === 0 ? 'Cash' : `${m} months`);
 
 export async function api(path, { method = 'GET', body, token } = {}) {
@@ -99,4 +100,20 @@ export function paymentPrompt(container, { checkoutId, simulated, amount, ref, c
     }),
   );
   return waitForPayment(checkoutId);
+}
+
+// Every label names its field: a <label> followed by its input gets for/id, as pages are drawn.
+let labelSeq = 0;
+function wireLabels(root) {
+  root.querySelectorAll?.('label:not([for])').forEach((l) => {
+    if (l.querySelector('input, select, textarea')) return;
+    const n = l.nextElementSibling;
+    if (!n || !n.matches('input, select, textarea')) return;
+    if (!n.id) n.id = `f${++labelSeq}`;
+    l.htmlFor = n.id;
+  });
+}
+if (typeof document !== 'undefined') {
+  new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((x) => x.nodeType === 1 && wireLabels(x.parentElement || x)))).observe(document.documentElement, { childList: true, subtree: true });
+  wireLabels(document);
 }

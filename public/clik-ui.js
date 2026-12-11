@@ -15,10 +15,11 @@ export function timelineHtml(t, { side = 'business' } = {}) {
   return `
   <div class="deal-head">
     <div><div class="eyebrow">${esc(t.templateLabel)} on Clik</div>
-      <div class="row" style="margin-top:.2rem">${stateBadge(t)}${t.terms.version ? `<span class="pill">Terms v${esc(t.terms.version)}</span>` : ''}${t.price ? `<span class="pill">${esc(kes(t.price.amount ?? t.price))}</span>` : ''}</div></div>
+      <div class="row" style="margin-top:.2rem">${stateBadge(t)}${t.terms.version && side === 'business' ? `<span class="pill">Terms v${esc(t.terms.version)}</span>` : ''}${t.price ? `<span class="pill">${esc(kes(t.price.amount ?? t.price))}</span>` : ''}</div></div>
     <div style="min-width:140px;flex:0 1 200px"><div class="small muted">${esc(t.progress)}% done</div><div class="progress" role="progressbar" aria-valuenow="${esc(t.progress)}" aria-valuemin="0" aria-valuemax="100"><div style="width:${Number(t.progress) || 0}%"></div></div></div>
   </div>
-  ${t.next ? `<div class="next"><div class="icon" aria-hidden="true">→</div><p><b>Next:</b> ${esc(t.next)}</p></div>` : ''}
+  ${t.next ? `<div class="next"><div class="icon" aria-hidden="true">→</div><div style="flex:1"><p><b>Next:</b> ${esc(t.next)}</p>
+    ${side === 'customer' && t.clikUrl && /your step/i.test(t.next) ? `<a class="btn btn-clik btn-sm" style="margin-top:.5rem" href="${esc(t.clikUrl)}" target="_blank" rel="noopener">Continue in Clik ↗</a>` : ''}</div></div>` : ''}
   ${t.terms.parties.length ? `<div class="section-title"><h4>Agreement</h4><span class="small muted">${esc(t.terms.approvals.replace(/_/g, ' '))}</span></div>
     <div class="parties">${t.terms.parties.map((p) => `<span class="party ${p.approved ? 'yes' : ''}">${p.approved ? '✓' : '○'} ${esc(p.role)}${(side === 'business' ? p.side === 'business' : p.side === 'customer') ? ` <span class="xs">(${me.toLowerCase()})</span>` : ''}${p.at ? ` <span class="xs muted">${esc(date(p.at))}</span>` : ''}</span>`).join('')}</div>` : ''}
   ${t.stages.length ? `<div class="section-title"><h4>Stages</h4></div>
@@ -39,11 +40,11 @@ export function timelineHtml(t, { side = 'business' } = {}) {
 }
 
 /** The deal chat. mine: which `from` is the viewer ('business' for staff, 'customer' for buyers). */
-export function chatHtml(messages, { mine = 'business', empty = 'No messages yet.' } = {}) {
+export function chatHtml(messages, { mine = 'business', empty = 'No messages yet.', company = 'Company' } = {}) {
   if (!messages.length) return `<div class="chat" aria-live="polite"><p class="bubble system">${esc(empty)}</p></div>`;
   return `<div class="chat" aria-live="polite">${messages.map((m) => {
     const who = m.from === mine ? 'mine' : m.from === 'system' ? 'system' : 'theirs';
-    const name = m.from === 'business' ? (m.via ? `Company · via ${m.via}` : 'Company') : m.from === 'customer' ? 'Buyer' : '';
+    const name = m.from === 'business' ? (m.via && mine === 'business' ? `${company} · via ${m.via}` : company) : m.from === 'customer' ? (mine === 'customer' ? 'You' : 'Buyer') : '';
     return `<div class="bubble ${who}">${esc(m.text)}${m.attachment && /^https:\/\//.test(m.attachment.url || '') ? ` <a href="${esc(m.attachment.url)}" target="_blank" rel="noopener">${esc(m.attachment.name || 'attachment')}</a>` : ''}
       <div class="meta">${esc(name)}${name ? ' · ' : ''}${esc(when(m.createdAt || m.created_at))}</div></div>`;
   }).join('')}</div>`;

@@ -62,7 +62,9 @@ p { margin: 0 0 .6em; line-height: 1.5; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
 [hidden] { display: none !important; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 6px; }
+:focus-visible { outline: 3px solid var(--brand-600); outline-offset: 2px; }
+.btn:focus-visible, .tabs button:focus-visible, .cell:focus-visible, .note:focus-visible, .deal:focus-visible, .seg button:focus-visible, .plans button:focus-visible, a.card:focus-visible { outline: 3px solid var(--brand-600); outline-offset: 2px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; }
 .skip { position: absolute; left: -999px; top: 8px; background: var(--ink); color: #fff; padding: .5rem .8rem; border-radius: 8px; z-index: 100; }
 .skip:focus { left: 8px; }
 
@@ -298,6 +300,8 @@ details summary { cursor: pointer; font-weight: 620; margin: .4rem 0; }
   h1 { font-size: var(--fs-xl); }
   .money { grid-template-columns: 1fr auto; }
   .money .st { grid-column: 1 / -1; }
+  .cell { min-height: 36px; }
+  .kpis { grid-template-columns: 1fr 1fr !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
@@ -324,11 +328,11 @@ table.stack { width: 100%; border-collapse: separate; border-spacing: 3px; margi
 table.stack th { font-size: .72rem; color: var(--muted); font-weight: 600; text-transform: none; letter-spacing: 0; }
 table.stack td { padding: 0; border: 0; }
 .cell { width: 100%; border: 0; border-radius: 6px; padding: .3rem 0; font: 650 .72rem var(--font); cursor: pointer; color: #fff; transition: filter var(--t-fast), transform var(--t-fast); }
-.cell.s-available { background: #22a862; }
+.cell.s-available { background: #157a43; }
 .cell.s-reserved { background: #f2b632; color: var(--ink); }
 .cell.s-sold { background: #d6452e; }
 .cell.s-let { background: #4a5bd0; }
-.cell.s-not_for_sale { background: #8d9893; }
+.cell.s-not_for_sale { background: #5f6a65; }
 .cell.sel { outline: 3px solid var(--ink); outline-offset: 1px; }
 .cell:hover { filter: brightness(1.1); transform: translateY(-1px); }
 .tourlayer { position: fixed; inset: 0; z-index: 50; background: #000; }

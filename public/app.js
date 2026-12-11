@@ -72,16 +72,28 @@ function clearSite(boundary) {
   tiles.clippingPolygons.add(new Cesium.ClippingPolygon({ positions: Cesium.Cartesian3.fromDegreesArray(flat(boundary)) }));
 }
 
+/** Frame every project, so their names don't pile up on one spot. */
+function homeView(duration = 2) {
+  const pts = state.projects.map((p) => Cesium.Cartesian3.fromDegrees(p.center_lon, p.center_lat));
+  if (!pts.length) return viewer.camera.flyTo({ destination: HOME, duration });
+  const bs = Cesium.BoundingSphere.fromPoints(pts);
+  bs.radius = Math.max(bs.radius, 2500);
+  viewer.camera.flyToBoundingSphere(bs, { offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-62), bs.radius * 4.2), duration });
+}
+
 function drawOverview() {
   clearEstate();
+  // West of the middle: label to the left; east: to the right. Neighbours then point away from each other.
+  const mid = state.projects.reduce((s, p) => s + p.center_lon, 0) / (state.projects.length || 1);
   for (const p of state.projects) {
+    const left = p.center_lon < mid;
     state.entities.push(
       viewer.entities.add({
         position: Cesium.Cartesian3.fromDegrees(p.center_lon, p.center_lat),
         point: { pixelSize: 14, color: Cesium.Color.fromCssColorString(state.brand.primaryColor), outlineColor: Cesium.Color.WHITE, outlineWidth: 3 },
         label: {
           text: `${p.name} · ${{ apartments: 'apartments ', houses: 'houses ', commercial: 'shops and offices ' }[p.kind] || ''}from ${kes(p.from_price)}`, font: '600 13px system-ui', fillColor: Cesium.Color.WHITE,
-          showBackground: true, backgroundColor: Cesium.Color.fromCssColorString('#17201bcc'), pixelOffset: new Cesium.Cartesian2(14, 0), horizontalOrigin: Cesium.HorizontalOrigin.LEFT,
+          showBackground: true, backgroundColor: Cesium.Color.fromCssColorString('#17201bcc'), pixelOffset: new Cesium.Cartesian2(left ? -14 : 14, 0), horizontalOrigin: left ? Cesium.HorizontalOrigin.RIGHT : Cesium.HorizontalOrigin.LEFT,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
         properties: { projectId: p.id },
@@ -293,7 +305,7 @@ function backToAll() {
   $('maphint').hidden = false;
   renderProjects();
   drawOverview();
-  viewer.camera.flyTo({ destination: HOME, duration: 2 });
+  homeView();
 }
 
 /** Stacking plan: one row per floor, one cell per unit, coloured by availability. */
@@ -422,6 +434,7 @@ async function selectPlot(id, fly = false) {
 async function renderDrawer() {
   const { plot, project } = state;
   const d = $('drawer');
+  const wasHidden = d.hidden;
   d.hidden = false;
   const open = plot.status === 'available';
   const nightly = open && plot.nightly_rate > 0;
@@ -438,7 +451,7 @@ async function renderDrawer() {
   d.innerHTML = `
     <button class="btn btn-ghost btn-sm close" id="closedrawer" aria-label="Close">✕</button>
     <div class="muted small">${esc(project.name)}</div>
-    <h2>${noun()} ${esc(plot.number)}</h2>
+    <h2 id="drawertitle">${noun()} ${esc(plot.number)}</h2>
     <div class="row" style="margin-bottom:.6rem"><span class="badge b-${esc(plot.status)}">${esc(plot.status.replace(/_/g, ' '))}</span>
       <span class="small muted">${esc(plot.size_label)}${isApt() || isRow() ? '' : ` · ${Math.round(plot.area_m2)} m²`}</span></div>
     <p class="small">${esc(plot.frontage)}</p>
@@ -475,11 +488,13 @@ async function renderDrawer() {
         <table><tbody>${q.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td></tr>`).join('')}
         <tr><th colspan="2">Total</th><th class="num">${esc(kes(q.total))}</th></tr></tbody></table>
       </details>
-      <button class="btn btn-block" id="reservebtn" style="margin-top:.8rem">Reserve now · pay ${esc(kes(q.bookingFee))} booking fee</button>
+      ${clikButton(plot) ? `${clikButton(plot)}
+      <button class="btn btn-ghost btn-block" id="reservebtn" style="margin-top:.6rem">Or hold it with M-Pesa · ${esc(kes(q.bookingFee))} booking fee</button>`
+      : `<button class="btn btn-block" id="reservebtn" style="margin-top:.8rem">Reserve now · pay ${esc(kes(q.bookingFee))} booking fee</button>`}
       <p class="small muted" style="margin-top:.4rem">The booking fee counts toward your deposit and holds this ${noun().toLowerCase()} for ${project.reservation_days} days.</p>
       <button class="btn btn-ghost btn-block" id="visitplot">Book a free ${visitWord()} first</button>
-      ${clikButton(plot)}
     ` : `<p class="muted">This ${noun().toLowerCase()} is ${plot.status === 'let' ? 'let' : 'no longer available'}. Pick a green one ${isApt() ? 'from the floor grid' : 'on the map'}.</p>`}`;
+  if (wasHidden) $('closedrawer').focus({ preventScroll: true });
   $('closedrawer').onclick = () => {
     d.hidden = true;
     state.plot = null;
@@ -496,6 +511,12 @@ async function renderDrawer() {
     $('visitplot').onclick = () => openVisitForm(plot);
   }
 }
+
+// Escape closes the unit panel (when no dialog is open over it).
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || $('drawer').hidden || document.querySelector('.modal:not([hidden]), .tourlayer:not([hidden])')) return;
+  $('closedrawer')?.click();
+});
 
 // ---------- modals ----------
 function modal(html) {
@@ -684,6 +705,7 @@ window.__kweli = { viewer, state };
   state.projects = await api('/api/projects');
   renderProjects();
   drawOverview();
+  homeView(0);
   const wanted = params.get('project') || location.hash.slice(1);
   if (wanted && state.projects.some((p) => p.id === wanted)) {
     await openProject(wanted);

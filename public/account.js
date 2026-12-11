@@ -181,14 +181,14 @@ async function renderDeal(ref) {
     <a href="#" class="small">← All my deals</a>
     <div class="page-head" style="margin-top:.6rem"><div><div class="eyebrow">${esc(d.project)}${d.location ? ` · ${esc(d.location)}` : ''}</div>
       <h1>${esc(d.plot ? `${d.unitType || d.propertyType || 'Unit'} ${d.plot}`.replace(/^(\w)/, (c) => c.toUpperCase()) : d.project)}</h1></div>
-      <div class="row">${d.tour ? `<a class="btn btn-ghost btn-sm" href="/tour.html?unit=${encodeURIComponent(d.tour)}">▶ Walk through it</a>` : ''}<span class="refbox" style="font-size:1rem">${esc(d.ref)}</span></div></div>
+      <div class="row">${d.tour ? `<a class="btn btn-ghost btn-sm" href="/tour.html?unit=${encodeURIComponent(d.tour)}">▶ Walk through it</a>` : ''}<span class="xs muted">Ref ${esc(d.ref)}</span></div></div>
     <div class="deal-layout">
       <section class="card">${t ? timelineHtml(t, { side: 'customer' }) : '<p class="muted">Waiting for the details from Clik.</p>'}</section>
       <div class="vstack">
         <section class="card">
           <div class="spread"><h4 style="margin:0">Messages</h4>${t?.clikUrl ? `<a class="btn btn-clik btn-sm" href="${esc(t.clikUrl)}" target="_blank" rel="noopener">Reply in Clik ↗</a>` : ''}</div>
           <p class="xs muted" style="margin:.3rem 0 .5rem">Your chat with ${esc(brand.companyName)} on Clik. Reply in Clik, where it stays with the deal.</p>
-          ${chatHtml(d.messages, { mine: 'customer', empty: 'No messages yet.' })}
+          ${chatHtml(d.messages, { mine: 'customer', empty: 'No messages yet.', company: brand.companyName })}
         </section>
         <section class="card">
           <h4>Need help with this deal?</h4>
@@ -200,7 +200,7 @@ async function renderDeal(ref) {
             <button class="btn btn-block">Send to ${esc(brand.companyName)}</button>
           </form>
           ${d.help.length ? `<details style="margin-top:.6rem"><summary class="small">Questions you've sent (${d.help.length})</summary>${d.help.map((h) => `<div class="small" style="padding:.3rem 0;border-bottom:1px solid var(--line)">${esc(h.note.replace(/^\[\w+\] /, ''))} <span class="xs muted">${esc(date(h.created_at))}</span></div>`).join('')}</details>` : ''}
-          <p class="hint">They answer in the chat on Clik, and you'll see it here.</p>
+          <p class="hint">Your question goes straight to the ${esc(brand.companyName)} team. They reply in the Messages on this deal.</p>
         </section>
         ${contact()}
       </div>

@@ -1,4 +1,4 @@
-import { api, esc, kes, date, toast } from './common.js';
+import { api, esc, kes, date, dateTime, toast } from './common.js';
 
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem('kweli-super') || '';
@@ -166,7 +166,7 @@ async function clik() {
       </tbody></table>` : ''}
     <h3>Recent webhook events</h3>
     <table><thead><tr><th>Received</th><th>Event</th><th>Company</th><th>Status</th><th></th></tr></thead><tbody>
-    ${c.events.map((e) => `<tr><td class="small">${esc(new Date(e.received_at).toLocaleString())}</td><td><code>${esc(e.type)}</code></td><td>${esc(e.tenant_id || e.business)}</td>
+    ${c.events.map((e) => `<tr><td class="small">${esc(dateTime(e.received_at))}</td><td><code>${esc(e.type)}</code></td><td>${esc(e.tenant_id || e.business)}</td>
       <td>${esc(e.status)}${e.attempts > 1 ? ` (${e.attempts} tries)` : ''}</td><td class="small bad">${esc(e.error || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">None yet.</td></tr>'}
     </tbody></table></div>`;
 }
@@ -210,7 +210,7 @@ async function usage() {
 // ---------- audit ----------
 async function audit(_rows, before = null) {
   const rows = await call(`/api/super/audit${before ? `?before=${before}` : ''}`);
-  const html = rows.map((e) => `<tr><td class="small">${esc(new Date(e.created_at).toLocaleString())}</td><td>${esc(e.tenant_id || '—')}</td>
+  const html = rows.map((e) => `<tr><td class="small">${esc(dateTime(e.created_at))}</td><td>${esc(e.tenant_id || '—')}</td>
     <td>${esc(e.actor || e.actor_kind)} <span class="small muted">${esc(e.actor_kind)}</span></td><td><code>${esc(e.action)}</code></td><td>${esc(e.target)}</td>
     <td class="small muted">${esc(Object.entries(e.detail).map(([k, v]) => `${k}: ${v}`).join(', '))}</td><td class="small muted">${esc(e.ip)}</td></tr>`).join('');
   if (!before) {

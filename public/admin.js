@@ -1,4 +1,4 @@
-import { api, esc, kes, date, planLabel, loadBrand, toast } from './common.js';
+import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast } from './common.js';
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,7 +13,7 @@ const call = (path, opts = {}) =>
     if (e.status === 401) {
       sessionStorage.removeItem('kweli-staff');
       token = '';
-      login('Please sign in again');
+      login('Your session ended. Please sign in.');
     }
     throw e;
   });
@@ -172,7 +172,8 @@ const NEXT_ACTIONS = {
 };
 
 async function openDeal(id) {
-  const opener = document.activeElement;
+  const opener = $('modal').hidden ? document.activeElement : lastOpener;
+  lastOpener = opener;
   const d = await call(`/api/admin/deals/${id}`);
   const onClik = Boolean(d.clikDeal);
   const actions = canEdit() && !onClik ? NEXT_ACTIONS[d.stage] || [] : [];
@@ -205,7 +206,7 @@ async function openDeal(id) {
     ${d.schedule.length && !onClik ? `<details><summary>Payment schedule</summary><table>${d.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td><td class="st-${esc(r.status)}">${esc(r.status)}</td></tr>`).join('')}</table></details>` : ''}
     ${onClik && !d.payments.length ? '' : `<details ${d.payments.length ? 'open' : ''}><summary>Payments in Kweli (${d.payments.length})</summary><table>${d.payments.map((p) => `<tr><td>${esc(date(p.completed_at || p.created_at))}</td><td>${esc(p.method)}</td><td>${esc(p.receipt || '')}</td><td class="num">${esc(kes(p.amount))}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>'}</table></details>`}
     <h4 style="margin-top:.8rem">Activity</h4>
-    ${canEdit() ? `<form id="note" class="row"><input name="note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>` : ''}
+    ${canEdit() ? `<form id="note" class="row"><input name="note" aria-label="Add a note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>` : ''}
     <div class="events">${d.events.map((e) => `<div><span class="muted small">${esc(date(e.created_at))}</span> <b>${esc(e.kind)}</b> ${esc(e.note)}</div>`).join('')}</div>`;
   $('modal').hidden = false;
   $('mclose').onclick = () => closeModal(opener);
@@ -250,9 +251,11 @@ async function openDeal(id) {
   };
 }
 
-function closeModal(opener) {
+let lastOpener = null;
+function closeModal(opener = lastOpener) {
   $('modal').hidden = true;
   if (opener && document.contains(opener)) opener.focus();
+  else if (opener?.dataset?.deal) document.querySelector(`[data-deal="${opener.dataset.deal}"]`)?.focus();
 }
 $('modal').addEventListener('click', (e) => e.target === $('modal') && closeModal());
 document.addEventListener('keydown', (e) => e.key === 'Escape' && !$('modal').hidden && closeModal());
@@ -320,6 +323,7 @@ async function renderClikPart(id) {
 // ---------------- Clik: an offer to a connected customer ----------------
 async function newOffer() {
   const opener = document.activeElement;
+  lastOpener = opener;
   $('modalcard').innerHTML = '<div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div>';
   $('modal').hidden = false;
   let o;
@@ -338,7 +342,7 @@ async function newOffer() {
     : !o.plots.length ? '<div class="empty"><div class="icon">🏠</div><h3>Nothing free on Clik</h3><p class="small">Available listings appear here once they have synced to Clik.</p></div>'
     : `<form id="offer">
       <label for="oc">Buyer</label><select id="oc" name="customer" required>${o.customers.map((c) => `<option value="${esc(c.id)}">${esc(c.name || c.id)}${c.email ? ` · ${esc(c.email)}` : ''}</option>`).join('')}</select>
-      <label for="op">Listing</label><select id="op" name="plotId" required>${o.plots.map((p) => `<option value="${esc(p.id)}" data-kind="${kind(p)}">${esc(p.project)} · ${esc(p.number)} · ${esc(p.clik_action === 'book' ? `${kes(p.nightly_rate)} a night` : p.clik_action === 'rent' ? `${kes(p.rent_monthly)} a month` : kes(p.price))}</option>`).join('')}</select>
+      <label for="op">Listing</label><select id="op" name="plotId" required>${[...new Set(o.plots.map((p) => p.project))].map((g) => `<optgroup label="${esc(g)}">${o.plots.filter((p) => p.project === g).map((p) => `<option value="${esc(p.id)}" data-kind="${kind(p)}">${esc(p.number)} · ${esc(p.clik_action === 'book' ? `${kes(p.nightly_rate)} a night` : p.clik_action === 'rent' ? `${kes(p.rent_monthly)} a month` : kes(p.price))}</option>`).join('')}</optgroup>`).join('')}</select>
       <div id="opts"></div>
       <label for="om">How the buyer can respond</label>
       <select id="om" name="drafting_mode"><option value="propose">They can propose changes</option><option value="review">They review and accept</option><option value="fixed">Fixed terms</option><option value="codraft">We draft it together</option></select>
@@ -423,10 +427,10 @@ async function renderClik() {
   $('tabbody').innerHTML = `
   <div class="settings-grid">
     <section class="card" style="grid-column:1/-1">
-      <div class="spread"><div><div class="eyebrow">Your business on Clik</div><h3 style="margin:.2rem 0 0">Connect your business to Clik</h3></div>
+      <div class="spread"><div><div class="eyebrow">Your business on Clik</div><h3 style="margin:.2rem 0 0">${on ? 'Connected to Clik' : 'Connect your business to Clik'}</h3></div>
         <span class="badge b-${esc(s.state)}"><span class="dot"></span> ${esc(LINK_BADGE[s.state])}</span></div>
       <p class="small muted" style="margin-top:.5rem">Clik runs identity, consent, deals and chat for your buyers. Once connected, every listing syncs to Clik by itself, buyers can commit, rent or book with Clik, and their deals show here live.</p>
-      <ol class="row" style="list-style:none;padding:0;margin:.8rem 0;gap:.4rem" aria-label="Connection steps">${steps.map(([k, l], i) => `<li class="pill" ${i === at ? 'aria-current="step" style="background:var(--brand);color:var(--on-brand);border-color:var(--brand)"' : i < at ? 'style="background:var(--ok-bg);color:var(--ok)"' : ''}>${i < at ? '✓' : i + 1}. ${l}</li>`).join('')}</ol>
+      <ol class="row" style="list-style:none;padding:0;margin:.8rem 0;gap:.4rem" aria-label="Connection steps">${steps.map(([k, l], i) => `<li class="pill" ${i === at ? 'aria-current="step" style="background:var(--brand);color:var(--on-brand);border-color:var(--brand)"' : i < at ? 'style="background:var(--ok-bg);color:var(--ok)"' : ''}>${i < at ? '✓' : `${i + 1}.`} ${l}</li>`).join('')}</ol>
       <div class="alert ${{ connected: 'alert-ok', waiting: 'alert-info', suspended: 'alert-warn', revoked: 'alert-bad', not_connected: 'alert-info' }[s.state]}">${esc(s.words)}</div>
       <div class="row" style="margin-top:.8rem">
         ${!on && s.state !== 'suspended' ? `<button class="btn btn-clik" id="cliklink" ${s.platformAvailable ? '' : 'disabled'}>${s.state === 'waiting' ? 'Open the approval page again' : s.state === 'revoked' ? 'Connect again' : 'Connect your business to Clik'}</button>` : ''}
@@ -452,7 +456,7 @@ async function renderClik() {
         ${s.sync.projects.map((p) => `<tr><td>${esc(p.name)}${p.errors ? ` <span class="badge b-bad">${p.errors} failed</span>` : ''}</td><td class="num">${p.synced}/${p.total}</td><td class="num">${p.commit}</td><td class="num">${p.rent}</td><td class="num">${p.book}</td></tr>`).join('')}
       </tbody></table></div>
       ${s.sync.failed.length ? `<details open><summary class="small">What failed</summary>${s.sync.failed.map((f) => `<div class="small"><b>${esc(f.project)} ${esc(f.number)}</b>: ${esc(f.error)}</div>`).join('')}</details>` : ''}
-      <p class="hint">Last sync ${esc(s.sync.lastSyncedAt ? new Date(s.sync.lastSyncedAt).toLocaleString() : 'not yet')}. Changes go to Clik within a minute.</p>`}
+      <p class="hint">Last sync ${esc(s.sync.lastSyncedAt ? dateTime(s.sync.lastSyncedAt) : 'not yet')}. Changes go to Clik within a minute.</p>`}
     </section>
     <section class="card">
       <h3>Sign in with Clik</h3>
@@ -727,10 +731,20 @@ async function renderPlan() {
 }
 
 // ---------- activity ----------
+const ACTION_WORDS = {
+  'staff.login': 'Signed in', 'staff.login_failed': 'Failed sign-in', 'staff.add': 'Added a team member', 'staff.remove': 'Removed a team member',
+  'brand.update': 'Changed the brand', 'media.upload': 'Uploaded a file', 'media.delete': 'Deleted a file',
+  'domain.add': 'Added a domain', 'domain.remove': 'Removed a domain', 'domain.verified': 'Domain went live', 'domain.force_verify': 'Domain marked live by Kweli', 'domain.force_remove': 'Domain removed by Kweli',
+  'deal.stage': 'Moved a deal', 'deal.payment': 'Recorded a payment',
+  'clik.link_start': 'Started connecting to Clik', 'clik.linked': 'Connected to Clik', 'clik.offer': 'Made an offer on Clik', 'clik.signin_setup': 'Turned on Sign in with Clik',
+  'clik.deal_send': 'Sent an offer on Clik', 'clik.deal_withdraw': 'Withdrew an offer on Clik',
+  'billing.invoice': 'Invoice issued', 'billing.paid': 'Invoice paid', 'billing.plan': 'Changed plan', 'billing.state': 'Billing status changed', 'billing.void': 'Invoice cancelled',
+  'tenant.create': 'Company created', 'tenant.suspend': 'Site paused', 'tenant.resume': 'Site resumed',
+};
 async function renderActivity(before = null) {
   const rows = await call(`/api/admin/audit${before ? `?before=${before}` : ''}`);
-  const html = rows.map((e) => `<tr><td class="small">${esc(new Date(e.created_at).toLocaleString())}</td><td>${esc(e.actor || e.actor_kind)}</td>
-    <td><code>${esc(e.action)}</code></td><td>${esc(e.target)}</td><td class="small muted">${esc(Object.entries(e.detail).map(([k, v]) => `${k}: ${v}`).join(', '))}</td></tr>`).join('');
+  const html = rows.map((e) => `<tr><td class="small">${esc(dateTime(e.created_at))}</td><td>${esc(e.actor || e.actor_kind)}</td>
+    <td>${ACTION_WORDS[e.action] ? esc(ACTION_WORDS[e.action]) : `<code>${esc(e.action)}</code>`}</td><td>${esc(e.target)}</td><td class="small muted">${esc(Object.entries(e.detail).map(([k, v]) => `${k}: ${v}`).join(', '))}</td></tr>`).join('');
   if (!before) {
     $('tabbody').innerHTML = `<section class="card"><h3>Activity</h3><p class="small muted">Who did what in your staff area, and what Kweli did for you (billing, Clik).</p>
       <table><thead><tr><th>When</th><th>Who</th><th>What</th><th>On</th><th>Details</th></tr></thead><tbody id="auditrows"></tbody></table>
