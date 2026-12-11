@@ -293,7 +293,7 @@ function renderApartmentSide(p) {
     <ul class="amenities small">${p.amenities.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>
     <div class="card small"><b>Payment terms</b>
       <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds an apartment for ${p.reservation_days} days. ${p.deposit_pct}% deposit, then cash or ${p.plans.filter(Boolean).join(' or ')} monthly instalments. Legal and sectional-title fees ${esc(kes(p.title_fee))}.</p></div>
-    <p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>
+    ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
     <button class="btn btn-accent btn-block" id="visitbtn" style="margin-top:.6rem">Book an in-person viewing</button>`;
   $('back').onclick = backToAll;
   $('visitbtn').onclick = () => openVisitForm();
@@ -325,7 +325,7 @@ function renderProjectSide(p) {
     </div>
     <h3 style="margin-top:1rem">${avail.length} plots available</h3>
     <div class="chips">${p.plots.map((x) => `<button class="chip" style="border:0;cursor:pointer;opacity:${x.status === 'available' ? 1 : 0.45}" data-plot="${esc(x.id)}">${esc(x.number)}</button>`).join('')}</div>
-    <p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>
+    ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
     <button class="btn btn-accent btn-block" id="visitbtn" style="margin-top:.6rem">Book a free site visit</button>`;
   $('back').onclick = backToAll;
   $('visitbtn').onclick = () => openVisitForm();

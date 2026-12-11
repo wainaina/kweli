@@ -223,7 +223,7 @@ export function usage() {
       (SELECT COALESCE(SUM(amount), 0) FROM payments p WHERE p.tenant_id = t.id AND p.status = 'success') AS collected,
       (SELECT COUNT(*) FROM staff_users s WHERE s.tenant_id = t.id) AS staff,
       (SELECT MAX(d.updated_at) FROM deals d WHERE d.tenant_id = t.id) AS last_activity
-    FROM tenants t ORDER BY t.created_at`);
+    FROM tenants t ORDER BY t.created_at, t.name`);
 }
 
 export async function setStatus(id, status) {

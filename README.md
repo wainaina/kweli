@@ -1,6 +1,7 @@
 # Kweli: what you see is what you get
 
-A white-label sales site for land companies and apartment developers. Buyers explore
+A white-label sales site for land companies and apartment developers, hosted for many companies at
+once (one tenant per company, each on its own address and brand). Buyers explore
 projects in 3D, walk through real 3D captures of apartments, see exactly what is still
 free, book a free viewing or site visit, and reserve by paying the booking fee with
 M-Pesa. Staff run the pipeline from lead to title deed. ("Kweli" is a working name.)
@@ -9,11 +10,36 @@ M-Pesa. Staff run the pipeline from lead to title deed. ("Kweli" is a working na
 
 ```sh
 npm install
-npm start            # http://localhost:4300   staff: /admin.html
-npm run seed         # wipe and reload the demo estates
+npm start            # see the addresses it prints
+npm test             # includes the tenant-isolation tests
+npm run seed         # wipe and reload the two demo companies (other tenants are untouched)
 ```
 
-Settings live in `.env` (see `.env.example`); branding lives in `brand.json`.
+| Address | What |
+|---|---|
+| `http://savanna.localhost:4300` (and plain `localhost:4300`) | Savanna Homes (test): the original demo |
+| `http://mlima.localhost:4300` | Mlima Estates (test): a second demo company |
+| `<site>/admin.html` | Staff area. Demo staff: `owner@<tenant>.test`, `sales@…`, `viewer@…` with `DEMO_STAFF_PASSWORD` |
+| `http://kweli.localhost:4300/start.html` | Onboarding: a new company signs up and gets `<slug>.localhost` |
+| `http://kweli.localhost:4300/super.html` | Super-admin: tenants, usage, suspend (`SUPERADMIN_PASSWORD`) |
+
+Browsers send `*.localhost` to your own machine, so nothing needs setting up. Settings live in `.env`
+(see `.env.example`).
+
+## Tenants
+
+- **Which tenant:** from the hostname. A custom domain or `<slug>.<KWELI_BASE_DOMAIN>` (table
+  `tenant_hosts`), else `<slug>.<KWELI_BASE_DOMAIN>` by slug, else `localhost` → `KWELI_DEFAULT_TENANT`.
+  `KWELI_PLATFORM_HOST` is Kweli's own site (onboarding, super-admin), never a tenant.
+- **Isolation:** every table has `tenant_id`; every query filters on it; composite foreign keys
+  `(tenant_id, id)` stop a row pointing at another tenant's row even if a query were wrong.
+  `test/tenants.test.js` tries cross-tenant reads and writes through every route and expects them to fail.
+- **Branding:** per tenant in `tenants.brand` (name, logo, colours, contacts, Paybill, legal footer,
+  site-visit days and pickup points). Owners edit it under Settings. `brand.json` only seeds Savanna.
+- **Staff:** per tenant, roles `owner` (settings, team, Clik), `sales` (works the pipeline), `viewer`
+  (read-only). Passwords are scrypt hashes; sessions are server-side and end on suspension.
+- **Storage:** Postgres. With no `DATABASE_URL`, Kweli runs an embedded Postgres (PGlite) in `data/pg`,
+  and tests use one in memory. Set `DATABASE_URL` for a real Postgres server.
 
 ## Apartments and walk-throughs
 
@@ -74,13 +100,16 @@ staff record by hand. Expired holds and reservations are released every 30 secon
 
 ## Clik (deals, consent and chat)
 
-Kweli can hand buyers and tenants over to [Clik](https://clik.money) through Clik's partner API
-(`src/clik.js`). It is off unless both are set in `.env`:
+Kweli hands buyers and tenants over to [Clik](https://clik.money) through Clik's partner API
+(`src/clik.js`). Every tenant is its own business on Clik with its own key, stored encrypted
+(AES-256-GCM, `KWELI_SECRET_KEY`; in development a key is made once in `data/secret.key`). All tenants
+use the one Clik host in `CLIK_URL`.
 
-```
-CLIK_URL=https://<your Clik host>
-CLIK_API_KEY=clik_test_…        # from your business's Developers page on Clik; use a test key while building
-```
+- **Today:** an owner pastes a Clik key under Settings → Clik. On first start, `CLIK_API_KEY` from
+  `.env` (the single-site setup) becomes Savanna's key.
+- **Next:** "Connect your business to Clik" links the business through Clik's platform-partner API,
+  so nobody copies keys. That API is being built in Clik; everything that depends on it is in
+  `src/clik-platform.js` and switches on with `CLIK_PLATFORM_KEY`.
 
 - **Listings.** On start (and on `POST /api/admin/clik/sync`) every plot and unit is sent to
   `POST /api/v1/listings`: plots as land sales, units with a `rent_monthly` as long rentals, other units
@@ -90,7 +119,7 @@ CLIK_API_KEY=clik_test_…        # from your business's Developers page on Clik
 - **Connect with Clik.** `/clik/connect` starts a consent request (`POST /api/v1/connect-sessions`) and
   sends the customer to Clik, who chooses what to share. Clik only returns to an https site, so set
   `PUBLIC_BASE_URL` in production; staff read the outcome from `GET /api/admin/clik/customers`.
-- **Offers and chat (staff).** `POST /api/admin/clik/offers` `{ plotId, customer, options, drafting_mode }`
+- **Offers and chat (staff, owner or sales).** `POST /api/admin/clik/offers` `{ plotId, customer, options, drafting_mode }`
   offers a connected customer a deal (`POST /api/v1/deals`); it lands in their Clik as a draft and
   nothing is paid. `GET|POST /api/admin/clik/deals/:id/messages` reads and posts on the deal's chat;
   `GET /api/admin/clik/plots/:id/deals` and `GET /api/admin/clik/deals/:id` read deals back.
@@ -99,9 +128,10 @@ A test key only reaches Clik test accounts and test listings, and no money moves
 
 ## Data
 
-`src/seed.js` creates three fictional estates. For a real client, replace it with their
-subdivision: one polygon per plot (from the survey / mutation plan), plus price, size
-and title number. Plot outlines must come from the surveyor, not be drawn by eye.
+`src/seed.js` creates two fictional companies. A real company signs up at `/start.html` and adds a first
+project: plots laid out from a few numbers or imported from CSV (with the surveyor's outlines), or an
+apartment stacking plan or CSV. Plot outlines must come from the surveyor, not be drawn by eye; the
+generated layout is a placeholder.
 
 ## Going live checklist
 
@@ -109,7 +139,11 @@ and title number. Plot outlines must come from the surveyor, not be drawn by eye
   then apply for production with the client's own Paybill. Register C2B URLs
   (`/api/mpesa/c2b/validation/<secret>` and `/confirmation/<secret>`). Confirm the
   current per-transaction limit.
-- **Hosting:** HTTPS is required for Daraja callbacks. Back up `data/plotview.db`.
+- **Hosting:** HTTPS is required for Daraja callbacks. Use a managed Postgres (`DATABASE_URL`) with
+  backups, set `KWELI_SECRET_KEY` (keep a copy: without it the stored Clik keys can't be read),
+  `SUPERADMIN_PASSWORD`, `KWELI_BASE_DOMAIN` and `KWELI_PLATFORM_HOST`, and point a wildcard DNS
+  record at the app. M-Pesa is still one platform-wide Daraja account in Phase 1.
+- **Google 3D tiles:** the browser key's referrer list must include every tenant's address.
 - **Map imagery:** the demo uses Esri World Imagery without a key. Commercial use needs
   an ArcGIS account (or another licensed imagery source, or the client's drone survey).
 - **Law and compliance:** the client should have their advocate approve the booking-fee
@@ -117,3 +151,5 @@ and title number. Plot outlines must come from the surveyor, not be drawn by eye
   Protection Act 2019 (ODPC) for storing buyer data; and confirm estate-agent licensing
   for whoever sells.
 - **Branding:** only load a company's name, logo and listings with their permission.
+- **Old SQLite data:** `data/plotview.db` from the single-site version is not imported; the demo is
+  re-seeded. Real data would need a one-off import.
