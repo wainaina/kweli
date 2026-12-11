@@ -39,7 +39,7 @@ function company() {
     <form id="f">
       <div class="grid2">
         <div><label>Company name</label><input name="name" required value="${esc(c.name)}" placeholder="e.g. Baraka Land (test)" /></div>
-        <div><label>Web address</label><input name="slug" required value="${esc(c.slug)}" pattern="[a-z][a-z0-9-]{1,28}[a-z0-9]" />
+        <div><label>Web address</label><input name="slug" required value="${esc(c.slug)}" pattern="[a-z][a-z0-9\\-]{1,28}[a-z0-9]" />
           <p class="hint" id="slughint"></p></div>
         <div><label>Phone for buyers</label><input name="phone" value="${esc(c.phone)}" placeholder="+254 7…" /></div>
         <div><label>Sales email</label><input name="email" type="email" value="${esc(c.email)}" /></div>

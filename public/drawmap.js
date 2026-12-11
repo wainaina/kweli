@@ -70,14 +70,14 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
     }
     value.roads.forEach((r, i) => {
       for (const piece of bufferLine(r.line.map(p.toXY), r.width)) {
-        add({ polygon: { hierarchy: piece.map(p.toLL).map(C), material: Cesium.Color.fromCssColorString('#d9c9a6').withAlpha(st.selected?.kind === 'road' && st.selected.i === i ? 0.95 : 0.75) },
+        add({ polygon: { hierarchy: piece.map(p.toLL).map(C), height: 0, material: Cesium.Color.fromCssColorString('#d9c9a6').withAlpha(st.selected?.kind === 'road' && st.selected.i === i ? 0.95 : 0.75) },
           properties: { kind: 'road', i } });
       }
     });
     value.plots.forEach((pl, i) => {
       const sel = st.selected?.kind === 'plot' && st.selected.i === i;
       const col = bad.has(i) ? Cesium.Color.RED : fill;
-      add({ polygon: { hierarchy: pl.polygon.map(C), material: col.withAlpha(sel ? 0.6 : 0.35) }, properties: { kind: 'plot', i } });
+      add({ polygon: { hierarchy: pl.polygon.map(C), height: 0.2, material: col.withAlpha(sel ? 0.6 : 0.4) }, properties: { kind: 'plot', i } });
       add({ polyline: { positions: [...pl.polygon, pl.polygon[0]].map(C), width: sel ? 3 : 1.5, material: sel ? Cesium.Color.YELLOW : Cesium.Color.WHITE }, properties: { kind: 'plot', i } });
       const c = pl.polygon.reduce((s, q) => [s[0] + q[0] / pl.polygon.length, s[1] + q[1] / pl.polygon.length], [0, 0]);
       add({ position: C(c), label: { text: pl.number, font: '600 12px system-ui', fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 3,
@@ -174,6 +174,7 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
     const s = screen(st.pts[0]);
     return s && Math.hypot(s.x - pos.x, s.y - pos.y) < SNAP_PX;
   };
+  mapEl.addEventListener('pointerdown', () => mapEl.focus({ preventScroll: true }));
   h.setInputAction((e) => {
     if (st.mode === 'select') {
       const hit = scene.pick(e.position);

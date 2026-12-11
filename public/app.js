@@ -341,6 +341,8 @@ function renderApartmentSide(p) {
 function renderProjectSide(p) {
   if (isApt(p)) return renderApartmentSide(p);
   const avail = p.plots.filter((x) => x.status === 'available');
+  const word = { houses: 'house', commercial: 'unit' }[p.kind] || 'plot';
+  const toLet = avail.filter((x) => x.rent_monthly || x.nightly_rate).length;
   $('side').innerHTML = `
     <button class="btn btn-ghost btn-sm" id="back">← All estates</button>
     <h2 style="margin-top:.8rem">${esc(p.name)}</h2>
@@ -349,14 +351,15 @@ function renderProjectSide(p) {
     <ul class="amenities small">${p.amenities.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>
     <div class="card small">
       <b>Payment terms</b>
-      <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds a plot for ${p.reservation_days} days.
+      <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds a ${word} for ${p.reservation_days} days.
       ${p.deposit_pct}% deposit, then the balance over ${p.plans.filter(Boolean).join(', ')} months${p.instalment_markup_pct ? ` (instalment price +${p.instalment_markup_pct}%)` : ', no interest'}.
-      Title processing fee ${esc(kes(p.title_fee))}; title processed within ${esc(p.title_days)} of full payment.</p>
+      Title processing fee ${esc(kes(p.title_fee))}; title processed within ${esc(p.title_days)} of full payment.
+      ${toLet ? `<br>Some are to let instead: the rent and terms show when you pick one.` : ''}</p>
     </div>
-    <h3 style="margin-top:1rem">${avail.length} plots available</h3>
+    <h3 style="margin-top:1rem">${avail.length} ${word}${avail.length === 1 ? '' : 's'} available${toLet ? ` (${toLet} to let)` : ''}</h3>
     <div class="chips">${p.plots.map((x) => `<button class="chip" style="border:0;cursor:pointer;opacity:${x.status === 'available' ? 1 : 0.45}" data-plot="${esc(x.id)}">${esc(x.number)}</button>`).join('')}</div>
     ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
-    <button class="btn btn-accent btn-block" id="visitbtn" style="margin-top:.6rem">Book a free site visit</button>`;
+    <button class="btn btn-accent btn-block" id="visitbtn" style="margin-top:.6rem">Book a free ${visitWord(p)}</button>`;
   $('back').onclick = backToAll;
   $('visitbtn').onclick = () => openVisitForm();
   document.querySelectorAll('[data-plot]').forEach((b) => (b.onclick = () => selectPlot(b.dataset.plot, true)));
