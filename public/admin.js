@@ -1,6 +1,7 @@
 import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast, icon } from './common.js';
 import { renderCaptures } from './admin-captures.js';
 import { renderShare } from './admin-share.js';
+import { renderStock } from './admin-stock.js';
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -103,6 +104,7 @@ const SECTIONS = [
   { id: 'pipeline', label: 'Pipeline', icon: 'board' },
   { id: 'visits', label: 'Site visits', icon: 'calendar' },
   { id: 'arrears', label: 'Arrears', icon: 'alert' },
+  { id: 'stock', label: 'Projects and prices', icon: 'home' },
   { id: 'captures', label: 'Walk-throughs', icon: 'camera' },
   { id: 'share', label: 'Share and ads', icon: 'megaphone' },
   { id: 'clik', label: 'Clik', icon: 'link', owner: true },
@@ -191,6 +193,7 @@ function render() {
   else if (tab === 'plan') renderPlan();
   else if (tab === 'activity') renderActivity();
   else if (tab === 'clik') renderClik();
+  else if (tab === 'stock') renderStock({ token: () => token, canEdit, isOwner: () => me?.role === 'owner', body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else if (tab === 'share') renderShare({ token: () => token, canEdit, body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else if (tab === 'captures') renderCaptures({ token: () => token, canEdit, body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else renderArrears();

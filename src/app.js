@@ -21,6 +21,7 @@ import * as captures from './captures.js';
 import * as captureJobs from './capture-jobs.js';
 import * as compute from './compute.js';
 import * as listings from './listing-pages.js';
+import * as inventory from './inventory.js';
 import { campaignLabel } from './campaign.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -33,7 +34,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Bigger bodies only where a logo or a CSV is uploaded.
   // Clik webhooks are verified against the exact bytes Clik signed, so keep them raw.
   app.use('/api/clik/webhooks', express.raw({ type: '*/*', limit: '256kb' }));
-  app.use(['/api/platform/signup', '/api/platform/preview', '/api/admin/settings'], express.json({ limit: '1mb' }));
+  app.use(['/api/platform/signup', '/api/platform/preview', '/api/admin/settings', '/api/admin/projects'], express.json({ limit: '1mb' }));
   app.use(express.json({ limit: '64kb' }));
 
   // Which websites may embed the buyer pages. Staff and platform pages can never be framed.
@@ -627,6 +628,49 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     const collected = (await db.get("SELECT COALESCE(SUM(amount),0) AS t FROM payments WHERE tenant_id = ? AND status = 'success'", [t])).t;
     const collected30 = (await db.get("SELECT COALESCE(SUM(amount),0) AS t FROM payments WHERE tenant_id = ? AND status = 'success' AND completed_at > now() - interval '30 days'", [t])).t;
     return { stages: sales.STAGES, deals, plots, collected, collected30, mpesaMode: mpesa.MODE, role: req.user.role };
+  }));
+
+  // Projects and prices. Everyone signed in can look; owners change prices, terms and what is on sale.
+  const ownerOnly = (req) => { if (req.user.role !== 'owner') throw new sales.SalesError('Only an owner can change prices and terms', 403); };
+  app.get('/api/admin/stock', wrap((req) => inventory.list(req.tenant.id)));
+  app.post('/api/admin/projects', wrap(async (req) => {
+    ownerOnly(req);
+    const preview = req.body?.preview === true;
+    const r = await inventory.addProject(req.tenant.id, req.body || {}, { preview });
+    if (!preview) await audit.fromReq(req, 'project.add', r.id, { units: r.units });
+    return r;
+  }));
+  app.patch('/api/admin/projects/:id', wrap(async (req) => {
+    ownerOnly(req);
+    const r = await inventory.updateProject(req.tenant.id, req.params.id, req.body || {});
+    if (Object.keys(r.changed).length) await audit.fromReq(req, 'project.update', req.params.id, r.changed);
+    return r;
+  }));
+  app.patch('/api/admin/units/:id', wrap(async (req) => {
+    ownerOnly(req);
+    const r = await inventory.updateUnit(req.tenant.id, req.params.id, req.body || {});
+    if (Object.keys(r.changed).length) await audit.fromReq(req, 'unit.update', req.params.id, r.changed);
+    return r;
+  }));
+  app.post('/api/admin/projects/:id/prices', wrap(async (req) => {
+    ownerOnly(req);
+    const r = await inventory.bulkPrice(req.tenant.id, req.params.id, req.body || {});
+    if (r.applied) await audit.fromReq(req, 'prices.bulk', req.params.id, { field: r.field, units: r.rows.length, change: req.body?.change, sample: r.rows.slice(0, 20) });
+    return r;
+  }));
+  app.get('/api/admin/projects/:id/price-list.csv', async (req, res) => {
+    try {
+      const r = await inventory.priceList(req.tenant.id, req.params.id);
+      res.set('Content-Disposition', `attachment; filename="${r.name}"`).type('text/csv').send(r.csv);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
+  app.post('/api/admin/projects/:id/price-list', wrap(async (req) => {
+    ownerOnly(req);
+    const r = await inventory.importPriceList(req.tenant.id, req.params.id, String(req.body?.csv || ''), { apply: req.body?.apply === true });
+    if (r.applied) await audit.fromReq(req, 'prices.import', req.params.id, { units: r.changes.length, sample: r.changes.slice(0, 20) });
+    return r;
   }));
 
   // Share and ads: every listing page, its preview and where leads came from.

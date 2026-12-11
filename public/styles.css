@@ -451,3 +451,14 @@ body.has-nav .topbar nav a[href="/"] { display: none; }
 .ad-sizes{display:flex;gap:1rem;flex-wrap:wrap;align-items:flex-start}
 .ad-sizes figure{margin:0;width:13rem}
 .ad-sizes canvas{width:100%;height:auto;border-radius:.4rem;border:1px solid var(--line,#e2e6e1);display:block;margin-bottom:.35rem}
+
+/* Projects and prices (staff) */
+.stk-proj{cursor:pointer;display:block;width:100%;font:inherit;color:inherit}
+.stk-proj:hover{border-color:var(--brand,#1f7a4d)}
+.stk-bulk{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin:.8rem 0;padding:.6rem;background:#f4f6f3;border-radius:.6rem}
+.stk-bulk select,.stk-bulk input{width:auto}
+.stk-units input{padding:.3rem .45rem;font-size:var(--fs-sm)}
+.stk-num{width:8.5rem}
+.stk-saved{outline:2px solid var(--ok,#1f7a4d);transition:outline .3s}
+.stk-box{display:block}
+.stk-box table td{padding:.2rem .8rem .2rem 0}
