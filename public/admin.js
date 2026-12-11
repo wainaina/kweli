@@ -478,7 +478,13 @@ async function renderClik() {
     }
     el.disabled = false;
   });
-  act($('cliklink'), async () => (location.href = (await call('/api/admin/clik/link', { method: 'POST' })).url));
+  act($('cliklink'), async () => {
+    const r = await call('/api/admin/clik/link', { method: 'POST' });
+    if (r.url) return (location.href = r.url);
+    // Clik says this business is already connected to Kweli: show it, don't open another approval.
+    toast(r.recovered ? 'Already connected on Clik. Kweli reconnected to it, and your listings are syncing.' : 'Already connected to Clik.', 'ok');
+    renderClik();
+  });
   act($('clikcheck'), async () => {
     const r = await call('/api/admin/clik/link/check', { method: 'POST' });
     toast(r.status === 'completed' ? 'Connected to Clik. Your listings are syncing.' : r.status === 'open' ? 'Not approved on Clik yet.' : `The link was ${r.status}. Start again.`, r.status === 'completed' ? 'ok' : 'error');

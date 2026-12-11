@@ -430,12 +430,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.put('/api/admin/clik/key', wrap(async (req) => {
     // Leaving a platform link (disconnecting, or switching to a pasted key) revokes it on Clik as well:
     // otherwise Clik keeps the business linked and refuses a later "Connect" as already_connected.
-    const revoke = req.tenant.clik_link === 'platform' && clikPlatform.available();
-    if (revoke) {
-      await clikPlatform.setBusinessStatus(req.tenant, 'revoke').catch((e) => {
-        if (!['revoked', 'key_revoked', 'not_found'].includes(e.clikType) && e.status !== 404) throw e; // already gone on Clik
-      });
-    }
+    const revoke = await clikPlatform.leavePlatformLink(req.tenant);
     const r = await clik.setManualKey(req.tenant, req.body?.key);
     await audit.fromReq(req, req.body?.key ? 'clik.key_set' : 'clik.disconnect', '', { revokedOnClik: revoke });
     return r;
@@ -443,6 +438,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // "Connect your business to Clik" (platform provisioning; see src/clik-platform.js).
   app.post('/api/admin/clik/link', wrap(async (req) => {
     const r = await clikPlatform.startLink(req.tenant, { returnUrl: `${origin(req)}/clik/platform/return`, contactEmail: req.user.email });
+    if (r.connected) {
+      // Already linked on Clik: no new session. If Kweli had lost the key, it now holds a fresh one.
+      await audit.fromReq(req, r.recovered ? 'clik.linked' : 'clik.link_start', r.business, { alreadyConnected: true });
+      if (r.recovered) clik.syncChanged(req.tenant.id, { all: true });
+      return { connected: true, business: r.business, recovered: Boolean(r.recovered) };
+    }
     await audit.fromReq(req, 'clik.link_start', r.id || '');
     return { url: r.url, expiresAt: r.expiresAt };
   }));

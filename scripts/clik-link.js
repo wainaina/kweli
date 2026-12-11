@@ -26,6 +26,17 @@ await init();
 const t = await getTenant(id);
 if (!t) { console.error(`No company "${id}"`); process.exit(1); }
 if (!platform.available()) { console.error('No platform key (CLIK_PLATFORM_KEY) or CLIK_URL: nothing to link with.'); process.exit(1); }
+if (rest.includes('--disconnect')) {
+  // The same as the owner's Disconnect button: revoke the platform link on Clik, then drop the key here.
+  const clik = await import('../src/clik.js');
+  const audit = await import('../src/audit.js');
+  const revoked = await platform.leavePlatformLink(t);
+  await clik.setManualKey(t, '');
+  await audit.record({ tenantId: id, actor: { kind: 'system', name: 'kweli-support' }, action: 'clik.disconnect', target: t.clik_business || '', detail: { revokedOnClik: revoked } });
+  const now = await getTenant(id);
+  console.log(`${t.name}: disconnected${revoked ? ` (revoked ${t.clik_business} on Clik)` : ''} · link ${now.clik_link} · key ${now.clik_key_enc ? 'kept' : 'dropped'}`);
+  process.exit(0);
+}
 if (rest.includes('--check')) {
   const r = await platform.completeLink(t);
   const now = await getTenant(id);
@@ -35,5 +46,9 @@ if (rest.includes('--check')) {
 const origin = opt('--origin') || `http://${id}.localhost:${process.env.PORT || 4300}`;
 const owner = await db.db.get("SELECT email FROM staff_users WHERE tenant_id = ? AND role = 'owner' ORDER BY id LIMIT 1", [id]);
 const r = await platform.startLink(t, { returnUrl: `${origin}/clik/platform/return`, contactEmail: owner?.email });
+if (r.connected) {
+  console.log(`${t.name}: already connected on Clik (${r.business}, ${r.status})${r.recovered ? '; Kweli held no key for it, so it asked Clik for a new one' : ''}. No new session.`);
+  process.exit(0);
+}
 console.log(`${t.name}: the owner approves the link on Clik here (expires ${r.expiresAt || 'in an hour'}):\n${r.url}\nThen Kweli finishes the link by itself while it runs (return to ${origin}).`);
 process.exit(0);
