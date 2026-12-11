@@ -284,7 +284,26 @@ ALTER TABLE deals ADD COLUMN IF NOT EXISTS assigned_to BIGINT;                  
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS follow_up_on DATE;                         -- next call or task
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS follow_up_note TEXT NOT NULL DEFAULT '';
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS sold_by BIGINT;                            -- staff_users.id credited with the sale (commission), set at reservation
-ALTER TABLE deals ADD COLUMN IF NOT EXISTS deposit_days INTEGER;                      -- days to pay the deposit, fixed at reservation
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS deposit_days INTEGER;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS messaging TEXT NOT NULL DEFAULT '{}';    -- JSON: channels, automatic messages, SMS and email templates
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS no_messages BOOLEAN NOT NULL DEFAULT false; -- asked not to get SMS or email
+CREATE TABLE IF NOT EXISTS outbox (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  deal_id BIGINT NOT NULL,
+  channel TEXT NOT NULL,                         -- sms | whatsapp | email
+  to_addr TEXT NOT NULL,
+  kind TEXT NOT NULL,                            -- payment_received | due_soon | overdue | visit_tomorrow | enquiry | custom
+  subject TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  status TEXT NOT NULL,                          -- simulated (no provider) | queued | sent | failed
+  dedupe TEXT,                                   -- automatic messages: one per event and channel
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (tenant_id, deal_id) REFERENCES deals(tenant_id, id),
+  UNIQUE (tenant_id, dedupe)
+);
+CREATE INDEX IF NOT EXISTS outbox_tenant ON outbox (tenant_id, id DESC);                      -- days to pay the deposit, fixed at reservation
 ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS commission_pct NUMERIC(5,2) NOT NULL DEFAULT 0;  -- % of the price on sales they look after         -- JSON utm tags of the ad or link that brought the lead (campaign.js)
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS share TEXT NOT NULL DEFAULT '{}';       -- JSON listing page: headline, summary, photo, card, cardKey
 CREATE UNIQUE INDEX IF NOT EXISTS deals_clik_deal ON deals (tenant_id, clik_deal) WHERE clik_deal <> '';

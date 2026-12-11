@@ -24,6 +24,7 @@ import * as listings from './listing-pages.js';
 import * as inventory from './inventory.js';
 import * as reports from './reports.js';
 import * as documents from './documents.js';
+import * as messages from './messages.js';
 import { campaignLabel } from './campaign.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -704,6 +705,20 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
     }
   });
+
+  // Messages to buyers (simulated until an SMS and email provider is connected).
+  app.get('/api/admin/messages', wrap(async (req) => ({ settings: await messages.settings(req.tenant.id), sample: messages.sample({ company: req.tenant.name, ...req.tenant.brand }), outbox: await messages.outbox(req.tenant.id, { dealId: req.query.deal, limit: req.query.limit }) })));
+  app.put('/api/admin/messages/settings', wrap(async (req) => {
+    ownerOnly(req, 'change messages');
+    const r = await messages.saveSettings(req.tenant.id, req.body || {});
+    await audit.fromReq(req, 'messages.settings', '', { channels: r.channels, textVia: r.textVia, auto: r.auto });
+    return r;
+  }));
+  app.post('/api/admin/deals/:id/messages', wrap(async (req) => {
+    const r = await messages.sendOne(req.tenant.id, req.params.id, req.body || {}, req.user.name || req.user.email);
+    await audit.fromReq(req, 'message.send', String(req.params.id), { kind: req.body?.kind || 'custom', channel: req.body?.channel });
+    return r;
+  }));
 
   // Reports for everyone signed in; CSV downloads (customers' contacts) for owners.
   app.get('/api/admin/reports', wrap((req) => reports.monthly(req.tenant.id, req.query.months)));

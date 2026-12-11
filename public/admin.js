@@ -3,6 +3,7 @@ import { renderCaptures } from './admin-captures.js';
 import { renderShare } from './admin-share.js';
 import { renderStock } from './admin-stock.js';
 import { renderReports } from './admin-reports.js';
+import { renderMessages, messageBox } from './admin-messages.js';
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -110,6 +111,7 @@ const SECTIONS = [
   { id: 'captures', label: 'Walk-throughs', icon: 'camera' },
   { id: 'share', label: 'Share and ads', icon: 'megaphone' },
   { id: 'reports', label: 'Reports', icon: 'chart' },
+  { id: 'messages', label: 'Messages', icon: 'mail' },
   { id: 'clik', label: 'Clik', icon: 'link', owner: true },
   { id: 'settings', label: 'Settings', icon: 'gear', owner: true },
   { id: 'plan', label: 'Plan and invoices', icon: 'card', owner: true },
@@ -197,6 +199,7 @@ function render() {
   else if (tab === 'plan') renderPlan();
   else if (tab === 'activity') renderActivity();
   else if (tab === 'clik') renderClik();
+  else if (tab === 'messages') renderMessages({ token: () => token, isOwner: () => me?.role === 'owner', canEdit, body: $('tabbody'), note: (t) => ($('tabnote').textContent = t), openDeal: (id) => openDeal(id) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else if (tab === 'reports') renderReports({ token: () => token, isOwner: () => me?.role === 'owner', body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else if (tab === 'stock') renderStock({ token: () => token, canEdit, isOwner: () => me?.role === 'owner', body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else if (tab === 'share') renderShare({ token: () => token, canEdit, body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
@@ -321,6 +324,7 @@ async function openDeal(id) {
     ${d.schedule.length && !onClik ? `<details><summary>Payment schedule</summary><table>${d.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td><td class="st-${esc(r.status)}">${esc(r.status)}</td></tr>`).join('')}</table></details>` : ''}
     ${onClik && !d.payments.length ? '' : `<details ${d.payments.length ? 'open' : ''}><summary>Payments in Kweli (${d.payments.length})</summary><table>${d.payments.map((p) => `<tr><td>${esc(date(p.completed_at || p.created_at))}</td><td>${esc(p.method)}</td><td>${esc(p.receipt || '')}</td><td class="num">${esc(kes(p.amount))}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>'}</table></details>`}
     <div id="docs" class="row" style="flex-wrap:wrap;gap:.4rem;margin:.6rem 0"></div>
+    ${canEdit() && !onClik ? '<div id="msgbox"></div>' : ''}
     <h4 style="margin-top:.8rem">Activity</h4>
     ${canEdit() ? `<form id="note" class="row"><input name="note" aria-label="Add a note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>` : ''}
     <div class="events">${d.events.map((e) => `<div><span class="muted small">${esc(date(e.created_at))}</span> <b>${esc(e.kind)}</b> ${esc(e.note)}</div>`).join('')}</div>`;
@@ -337,6 +341,7 @@ async function openDeal(id) {
   $('mclose').onclick = () => closeModal(opener);
   $('mclose').focus();
   if (d.clikDeal) renderClikPart(id);
+  if ($('msgbox')) messageBox($('msgbox'), { token: () => token, dealId: id, hasPhone: realPhone, hasEmail: Boolean(d.customer.email), after: () => openDeal(id) });
   call(`/api/admin/deals/${id}/documents`).then((docs) => {
     const items = [
       docs.statement && ['statement', '', 'Statement'],
