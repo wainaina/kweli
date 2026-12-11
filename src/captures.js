@@ -8,16 +8,24 @@
 // Uploads come in parts (Content-Range), so a phone on a weak connection can resume. The browser
 // shrinks each photo first; here it is checked to be a real JPEG, 2:1 like every 360° photo, then
 // stored with the company's other media.
+//
+// Phase 3, 3D scans: staff upload a phone video the same way; it is kept privately and a processing
+// job is queued (capture-jobs.js). status: uploading -> queued -> processing -> ready_for_review | failed.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db } from './db.js';
 import { SalesError } from './sales.js';
 import * as media from './media.js';
+import * as jobs from './capture-jobs.js';
+import * as billing from './billing.js';
 
 export const KINDS = ['pano', 'splat', 'drone_site'];
 export const PANO_MAX_BYTES = 25 * 1024 * 1024;
 export const PART_MAX_BYTES = 4 * 1024 * 1024;
+export const VIDEO_MAX_BYTES = 3 * 1024 * 1024 * 1024;   // a phone video of a home: 1 to 4 minutes
+const MAX_OPEN_VIDEOS = 5;   // scans with a stored video not yet published, per company
+const VIDEO_TYPES = { 'video/mp4': 'mp4', 'video/quicktime': 'mov' };
 const MAX_ROOMS = 30;
 const MAX_HOTSPOTS = 12;
 const MAX_OPEN_UPLOADS = 20;   // unfinished uploads per company at a time
@@ -102,7 +110,8 @@ export async function get(tenantId, id) {
   const used = await usage(tenantId, [c.id]);
   const units = await db.all(`SELECT id, number, unit_type, floor, status, tour FROM plots WHERE tenant_id = ? ${c.project_id ? 'AND project_id = ?' : ''} ORDER BY floor NULLS FIRST, number`,
     c.project_id ? [tenantId, c.project_id] : [tenantId]);
-  return { capture: shape(c, used[c.id] || []), manifest: manifestOf(c), units: c.project_id ? units : [] };
+  return { capture: shape(c, used[c.id] || []), manifest: manifestOf(c), units: c.project_id ? units : [],
+    job: c.kind === 'splat' && c.source !== 'builtin' ? await jobs.latest(tenantId, c.id) : null };
 }
 
 /** What tour.html plays. Uploaded captures are put together here from the record. */
@@ -112,7 +121,7 @@ function manifestOf(c) {
   return {
     ...m, id: c.id, kind: c.kind, title: c.title || 'Walk-through', scope: c.scope,
     capture: c.kind === 'pano' ? 'Real 360° photographs, not a computer rendering' : 'Real 3D capture',
-    credit: c.captured_by ? `Photos: ${c.captured_by}${c.captured_on ? `, ${new Date(c.captured_on).toISOString().slice(0, 10)}` : ''}` : '',
+    credit: c.captured_by ? `${c.kind === 'pano' ? 'Photos' : 'Filmed by'}: ${c.captured_by}${c.captured_on ? `, ${new Date(c.captured_on).toISOString().slice(0, 10)}` : ''}` : '',
   };
 }
 
@@ -135,14 +144,14 @@ async function projectOf(tenantId, projectId) {
 
 export async function create(tenantId, body, actor) {
   const kind = text(body?.kind, 20) || 'pano';
-  if (kind !== 'pano') throw new SalesError('3D scans and drone captures are not open yet: start with 360° photos');
+  if (kind !== 'pano' && kind !== 'splat') throw new SalesError('Drone captures are not open yet: start with 360° photos or a 3D scan');
   const title = text(body?.title, 120);
   if (!title) throw new SalesError('Give the walk-through a name, for example "3-bedroom show flat"');
   const id = 'cap_' + crypto.randomBytes(8).toString('hex');
   await db.run(`INSERT INTO captures (tenant_id, id, project_id, kind, status, title, scope, captured_by, manifest, created_by)
     VALUES (?, ?, ?, ?, 'uploading', ?, ?, ?, ?, ?)`,
   [tenantId, id, await projectOf(tenantId, body?.projectId), kind, title, body?.scope === 'unit' ? 'unit' : 'show', text(body?.capturedBy, 120),
-    JSON.stringify({ rooms: [] }), text(actor, 200)]);
+    JSON.stringify(kind === 'pano' ? { rooms: [] } : {}), text(actor, 200)]);
   return get(tenantId, id);
 }
 
@@ -199,7 +208,13 @@ export async function update(tenantId, id, body) {
     if (used[c.id]?.length) throw new SalesError('Take it off its listings before moving it to another project');
     set.project_id = await projectOf(tenantId, body.projectId);
   }
+  if (body?.stations !== undefined) {
+    if (c.kind !== 'splat' || !m.file) throw new SalesError('Spots can be set once the 3D scan is ready');
+    Object.assign(m, jobs.checkScanManifest({ ...m, stations: body.stations }, { forStaff: true }));
+    set.manifest = JSON.stringify(m);
+  }
   if (body?.rooms !== undefined) {
+    if (c.kind !== 'pano') throw new SalesError('Rooms are for 360° photo tours');
     m.rooms = checkRooms(tenantId, body.rooms);
     if (c.status === 'published' && !m.rooms.length) throw new SalesError('A published walk-through needs at least one room');
     set.manifest = JSON.stringify(m);
@@ -218,12 +233,16 @@ export async function publish(tenantId, id, body, actor) {
   const c = await row(tenantId, id);
   editable(c);
   const m = JSON.parse(c.manifest || '{}');
-  if (!m.rooms?.length) throw new SalesError('Add at least one 360° photo first');
+  if (c.kind === 'pano' && !m.rooms?.length) throw new SalesError('Add at least one 360° photo first');
+  if (c.kind === 'splat' && (!m.file || !['ready_for_review', 'published'].includes(c.status))) throw new SalesError('Wait for the 3D scan to be ready');
   if (body?.noFacesOrPlates !== true) throw new SalesError('Confirm that no faces or number plates can be seen');
   if (body?.occupantsAgreed !== true) throw new SalesError('Confirm that anyone living there agreed to the photos (or that it is empty)');
   const checks = { noFacesOrPlates: true, occupantsAgreed: true, by: text(actor, 200), at: new Date().toISOString() };
-  await db.run("UPDATE captures SET status = 'published', checks = ?, published_at = now(), published_by = ?, updated_at = now() WHERE tenant_id = ? AND id = ?",
-    [JSON.stringify(checks), text(actor, 200), tenantId, c.id]);
+  if (c.kind === 'splat') delete m.video;
+  await db.run("UPDATE captures SET status = 'published', checks = ?, manifest = ?, published_at = now(), published_by = ?, updated_at = now() WHERE tenant_id = ? AND id = ?",
+    [JSON.stringify(checks), JSON.stringify(m), text(actor, 200), tenantId, c.id]);
+  // The scan is what buyers see; the raw video isn't needed any more.
+  if (c.kind === 'splat') await fs.promises.rm(jobs.rawVideo(tenantId, c.id), { force: true });
   return get(tenantId, c.id);
 }
 
@@ -242,8 +261,21 @@ export async function archive(tenantId, id) {
   editable(c);
   const used = (await usage(tenantId, [c.id]))[c.id] || [];
   if (used.length) throw new SalesError('Take it off its listings first');
+  await jobs.cancelOpen(tenantId, c.id);
   await db.run("UPDATE captures SET status = 'archived', updated_at = now() WHERE tenant_id = ? AND id = ?", [tenantId, c.id]);
+  await fs.promises.rm(jobs.rawVideo(tenantId, c.id), { force: true });
   return { ok: true };
+}
+
+/** Process the uploaded video again (after a failure). */
+export async function retry(tenantId, id) {
+  const c = await row(tenantId, id);
+  editable(c);
+  if (c.kind !== 'splat') throw new SalesError('Only 3D scans are processed');
+  if (c.status !== 'failed') throw new SalesError(['queued', 'processing'].includes(c.status) ? 'It is already being processed' : 'There is nothing to try again');
+  if (!fs.existsSync(jobs.rawVideo(tenantId, c.id))) throw new SalesError('Upload the video again');
+  await jobs.enqueue(tenantId, c.id, 'splat');
+  return get(tenantId, c.id);
 }
 
 /** Show it on exactly these units of its project (and take it off the others that showed it). */
@@ -296,11 +328,24 @@ export async function putPart(tenantId, captureId, uploadId, buf, range, content
   checkIds(captureId, uploadId);
   const c = await row(tenantId, captureId);
   editable(c);
-  if (c.kind !== 'pano') throw new SalesError('Only 360° photos can be uploaded here for now');
-  if (String(contentType || '').split(';')[0].trim().toLowerCase() !== 'image/jpeg') throw new SalesError('Upload 360° photos as JPEG');
+  const type = String(contentType || '').split(';')[0].trim().toLowerCase();
+  const video = c.kind === 'splat';
+  if (c.kind !== 'pano' && !video) throw new SalesError('This kind of walk-through is set up by Kweli for now');
+  if (video && !VIDEO_TYPES[type]) throw new SalesError('Upload the video as MP4 or MOV, straight from the phone');
+  if (!video && type !== 'image/jpeg') throw new SalesError('Upload 360° photos as JPEG');
   const { start, end, total } = range || {};
   if (![start, end, total].every(Number.isInteger) || start < 0 || end < start || end >= total) throw new SalesError('Send a Content-Range header: bytes start-end/total');
-  if (total > PANO_MAX_BYTES) throw new SalesError(`A 360° photo can be up to ${PANO_MAX_BYTES / 1048576} MB`);
+  if (!video && total > PANO_MAX_BYTES) throw new SalesError(`A 360° photo can be up to ${PANO_MAX_BYTES / 1048576} MB`);
+  if (video && ['queued', 'processing'].includes(c.status) && start === 0) throw new SalesError('This video is being processed: wait for it, or archive this scan and start again');
+  if (video && c.status === 'published') throw new SalesError('This scan is published: take it off its listings and back to review before filming it again');
+  if (video && start === 0) {
+    // Raw videos are big: a few waiting per company at a time, and they count against the plan's storage.
+    const open = (await db.get(`SELECT count(*)::int AS n FROM captures WHERE tenant_id = ? AND kind = 'splat' AND id <> ?
+      AND status IN ('queued', 'processing', 'failed', 'ready_for_review') AND manifest LIKE '%"video"%'`, [tenantId, c.id])).n;
+    if (open >= MAX_OPEN_VIDEOS) throw new SalesError(`${open} scans are waiting to be processed or reviewed: publish or archive some first`, 429);
+    await billing.check(tenantId, 'media_mb', total / 1048576);
+  }
+  if (video && total > VIDEO_MAX_BYTES) throw new SalesError(`A video can be up to ${VIDEO_MAX_BYTES / 1073741824} GB: 1 to 4 minutes is plenty`);
   if (!Buffer.isBuffer(buf) || buf.length !== end - start + 1) throw new SalesError('The part is not the size its range says');
   const file = partFile(tenantId, captureId, uploadId);
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -309,6 +354,7 @@ export async function putPart(tenantId, captureId, uploadId, buf, range, content
   if (start !== have) throw Object.assign(new SalesError(`Expected the part starting at byte ${have}`, 409), { received: have });
   await fs.promises.appendFile(file, buf);
   if (end + 1 < total) return { done: false, received: end + 1 };
+  if (video) return finishVideo(tenantId, c, file, total);
 
   const whole = await fs.promises.readFile(file);
   await fs.promises.rm(file, { force: true });
@@ -319,6 +365,27 @@ export async function putPart(tenantId, captureId, uploadId, buf, range, content
   if (size.width < 2000) throw new SalesError('That 360° photo is too small: use one at least 2000 pixels wide');
   const stored = await media.put(tenantId, whole, 'image/jpeg', actor, { maxBytes: PANO_MAX_BYTES });
   return { done: true, url: stored.url, key: stored.key, width: size.width, height: size.height };
+}
+
+/** A whole video arrived: check it is one, keep it privately, queue the processing. */
+async function finishVideo(tenantId, c, file, total) {
+  const fh = await fs.promises.open(file, 'r');
+  const head = Buffer.alloc(12);
+  await fh.read(head, 0, 12, 0);
+  await fh.close();
+  const st = await fs.promises.stat(file);
+  if (st.size !== total || head.subarray(4, 8).toString('latin1') !== 'ftyp') {
+    await fs.promises.rm(file, { force: true });
+    throw new SalesError(st.size !== total ? 'The upload came out the wrong size: try again' : "That file isn't an MP4 or MOV video");
+  }
+  const raw = jobs.rawVideo(tenantId, c.id);
+  await fs.promises.mkdir(path.dirname(raw), { recursive: true });
+  await fs.promises.rename(file, raw);
+  const m = JSON.parse(c.manifest || '{}');
+  m.video = { bytes: total, at: new Date().toISOString() };
+  await db.run('UPDATE captures SET manifest = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [JSON.stringify(m), tenantId, c.id]);
+  const job = await jobs.enqueue(tenantId, c.id, 'splat');
+  return { done: true, queued: true, job, bytes: total };
 }
 
 /** Before a new upload: drop unfinished ones older than a day, and cap how many a company can have open. */

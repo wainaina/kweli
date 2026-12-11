@@ -57,6 +57,7 @@ function goTo(station, ms = 1300) {
   dy = Math.atan2(Math.sin(dy), Math.cos(dy));
   glide = { t0: performance.now(), ms, from: view.pos.clone(), to, yaw0: view.yaw, yaw1: view.yaw + dy, p0: view.pitch, p1: ang.pitch };
   markStation(station.name);
+  if (EDIT) parent.postMessage({ type: 'tour-room', room: station.name }, location.origin);
 }
 
 function markStation(name) {
@@ -141,6 +142,7 @@ async function loadSplat(t) {
   view.pos.set(...s.pos);
   Object.assign(view, lookAtYawPitch(view.pos, new THREE.Vector3(...s.look)));
   markStation(s.name);
+  if (EDIT) parent.postMessage({ type: 'tour-room', room: s.name }, location.origin);
   $('help').textContent = 'Drag to look around · W A S D or arrow keys to walk · double-click a spot to walk there';
 }
 
@@ -194,6 +196,22 @@ if (EDIT) {
   addEventListener('message', async (e) => {
     if (e.origin !== location.origin || e.source !== parent || !tour) return;
     const m = e.data || {};
+    if (tour.kind === 'splat') {
+      // 3D scan: the editor names spots; "add a spot here" asks where the camera is and where it looks.
+      if (m.type === 'tour-update' && Array.isArray(m.stations)) {
+        tour.stations = m.stations;
+        renderChrome(lastBrand);
+      } else if (m.type === 'tour-show') {
+        const st = tour.stations.find((x) => x.name === m.room);
+        if (st) goTo(st);
+      } else if (m.type === 'tour-ask-view') {
+        const r2 = (v) => Math.round(v * 100) / 100;
+        const dir = new THREE.Vector3(-Math.sin(view.yaw) * Math.cos(view.pitch), Math.sin(view.pitch), -Math.cos(view.yaw) * Math.cos(view.pitch));
+        const pos = view.pos.toArray().map(r2);
+        parent.postMessage({ type: 'tour-view', pos, look: view.pos.clone().addScaledVector(dir, 2).toArray().map(r2) }, location.origin);
+      }
+      return;
+    }
     if (m.type === 'tour-update' && Array.isArray(m.rooms)) {
       const was = room;
       tour.rooms = m.rooms;
@@ -337,6 +355,7 @@ renderer.setAnimationLoop(() => {
     ? (await api(`/api/admin/captures/${id}`, { token: sessionStorage.getItem('kweli-staff') || '' })).manifest
     : await api(`/api/tours/${id}`);
   if (tour.kind === 'pano' && !tour.rooms?.length) throw new Error('Upload a 360° photo to see it here');
+  if (tour.kind === 'splat' && !tour.file) throw new Error('The 3D scan is not ready yet');
   document.title = `${tour.title} · walk-through`;
   renderChrome(brand);
   if (tour.kind === 'pano') $('progress').textContent = 'Loading the 360° photos…';

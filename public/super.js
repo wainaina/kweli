@@ -18,7 +18,7 @@ function login(error = '') {
   };
 }
 
-const TABS = { companies: 'Companies', invoices: 'Invoices', domains: 'Domains', usage: 'Clik usage', clik: 'Clik platform', audit: 'Audit log' };
+const TABS = { companies: 'Companies', invoices: 'Invoices', domains: 'Domains', processing: '3D processing', usage: 'Clik usage', clik: 'Clik platform', audit: 'Audit log' };
 
 async function load() {
   let rows;
@@ -44,7 +44,7 @@ async function load() {
   document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => ((tab = b.dataset.tab), load())));
   restoreTabFocus();
   $('tabbody').innerHTML = '<div class="card"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></div>';
-  ({ companies, invoices, domains, usage, clik, audit })[tab](rows).catch((e) => {
+  ({ companies, invoices, domains, processing, usage, clik, audit })[tab](rows).catch((e) => {
     $('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`;
   });
 }
@@ -153,6 +153,54 @@ async function domains() {
   }));
   document.querySelectorAll('[data-force]').forEach((b) => (b.onclick = () => {
     if (confirm(`Route ${b.dataset.force} without the DNS check? Only if you confirmed the company owns it.`)) act(() => call('/api/super/domains/verify', { method: 'POST', body: { host: b.dataset.force } }), 'Verified');
+  }));
+}
+
+// ---------- 3D processing: where scans are made ----------
+async function processing() {
+  const s = await call('/api/super/compute');
+  const q = s.queue || {};
+  const live = (w) => (w.online ? '<span class="pill ok">Online</span>' : w.state === 'starting' ? '<span class="pill warn">Starting</span>' : '<span class="pill muted">Offline</span>');
+  $('tabbody').innerHTML = `<div class="card"><h3>Where 3D scans are processed</h3>
+    <p class="small muted">Phone videos become 3D scans on a computer with a GPU, never on this server. Your own computers always take scans when they are on.</p>
+    <form id="cmode" class="vstack" style="gap:.5rem">
+      <label class="row"><input type="radio" name="mode" value="own" ${s.mode === 'own' ? 'checked' : ''} style="width:auto"> <span><b>Own computers only</b> · free; scans wait until one of your computers is on</span></label>
+      <label class="row"><input type="radio" name="mode" value="cloud" ${s.mode === 'cloud' ? 'checked' : ''} ${s.cloudReady ? '' : 'disabled'} style="width:auto"> <span><b>Also rent cloud GPUs when scans are waiting</b> · RunPod, billed by the hour, stopped when idle</span></label>
+      ${s.cloudReady ? '' : `<div class="alert alert-info small">Cloud GPUs aren't set up yet:<ul style="margin:.3rem 0 0">${s.cloudProblems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`}
+      <fieldset class="grid2" style="border:0;padding:0;margin:0">
+        <label>GPU <input name="gpu" value="${esc(s.cloud.gpu)}"></label>
+        <label>Worker image <input name="image" value="${esc(s.cloud.image)}" placeholder="ghcr.io/you/kweli-worker:1"></label>
+        <label>Machines at once <input name="maxMachines" type="number" min="1" max="4" value="${s.cloud.maxMachines}"></label>
+        <label>Hard stop after (hours) <input name="maxHours" type="number" min="1" max="12" value="${s.cloud.maxHours}"></label>
+        <label>Stop when idle for (minutes) <input name="idleMinutes" type="number" min="1" max="60" value="${s.cloud.idleMinutes}"></label>
+      </fieldset>
+      <div><button class="btn btn-sm">Save</button></div>
+    </form></div>
+  <div class="card" style="margin-top:1rem"><div class="spread"><h3 style="margin:0">Computers</h3><button class="btn btn-sm" id="addw">Add a computer</button></div>
+    <div id="newkey"></div>
+    <table><thead><tr><th>Name</th><th>Kind</th><th>State</th><th>Last seen</th><th>Doing</th><th></th></tr></thead><tbody>
+    ${s.workers.map((w) => `<tr><td>${esc(w.name)}${w.info?.os ? `<br><span class="xs muted">${esc(w.info.os)} · ${esc(String(w.info.memGb || ''))} GB</span>` : ''}</td>
+      <td>${w.kind === 'cloud' ? `Rented${w.hourlyUsd ? ` · $${w.hourlyUsd.toFixed(2)}/h` : ''}` : 'Own'}</td><td>${w.state === 'stopped' ? '<span class="pill muted">Stopped</span>' : live(w)}</td>
+      <td class="small">${w.lastSeenAt ? esc(dateTime(w.lastSeenAt)) : 'never'}</td><td class="small">${w.currentJob ? 'Making a scan' : '—'}</td>
+      <td>${w.state === 'stopped' ? '' : `<button class="btn btn-ghost btn-sm" data-revoke="${esc(w.id)}">${w.kind === 'cloud' ? 'Stop' : 'Remove'}</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No computers yet. Add one, then run the worker on it (worker/README.md).</td></tr>'}
+    </tbody></table>
+    <p class="small muted">Scans: ${q.queued || 0} waiting · ${q.running || 0} being made · ${q.done || 0} done and ${q.failed || 0} failed in the last 7 days.</p></div>`;
+  $('cmode').onsubmit = (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    act(() => call('/api/super/compute', { method: 'POST', body: { mode: f.mode, cloud: { gpu: f.gpu, image: f.image, maxMachines: Number(f.maxMachines), maxHours: Number(f.maxHours), idleMinutes: Number(f.idleMinutes) } } }), 'Saved');
+  };
+  $('addw').onclick = async () => {
+    const name = prompt('Name this computer, for example "Office Mac"');
+    if (!name) return;
+    try {
+      const r = await call('/api/super/compute/workers', { method: 'POST', body: { name } });
+      $('newkey').innerHTML = `<div class="alert alert-ok small" style="margin:.6rem 0">Key for <b>${esc(name)}</b>, shown only now. On that computer, in the Kweli folder, run:
+        <pre style="white-space:pre-wrap;margin:.4rem 0 0">KWELI_URL=${esc(location.origin)} KWELI_WORKER_KEY=${esc(r.key)} node worker/capture-worker.mjs</pre></div>`;
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  document.querySelectorAll('[data-revoke]').forEach((b) => (b.onclick = () => {
+    if (confirm('Remove this computer? Its key stops working and any scan it was making goes back to the queue.')) act(() => call(`/api/super/compute/workers/${b.dataset.revoke}`, { method: 'DELETE' }), 'Removed');
   }));
 }
 

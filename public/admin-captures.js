@@ -1,10 +1,12 @@
 // Staff portal: Walk-throughs (captures). List them; make a 360° photo tour: upload photos in parts
 // (resumable), name rooms, set where each room starts, link rooms by clicking in the preview,
 // publish after the checks only a person can make, and show it on listings.
+// 3D scans: upload a phone video the same way; a processing computer turns it into a scan (the page
+// follows its progress), then staff name the spots buyers jump between, check and publish.
 import { api, esc, toast } from './common.js';
 
 const LABEL = { pano: '360° photos', splat: '3D scan', drone_site: 'Drone site' };
-const STATUS = { uploading: ['Add photos', 'b-muted'], ready_for_review: ['In review', 'b-warn'], published: ['Published', 'b-ok'], archived: ['Archived', 'b-muted'] };
+const STATUS = { uploading: ['Add photos', 'b-muted'], queued: ['Waiting', 'b-info'], processing: ['Processing', 'b-info'], failed: ['Failed', 'b-warn'], ready_for_review: ['In review', 'b-warn'], published: ['Published', 'b-ok'], archived: ['Archived', 'b-muted'] };
 const PART = 2 * 1024 * 1024;
 const MAX_WIDTH = 5760; // 5760 × 2880 stays under the iPhone canvas limit and is plenty for a phone or laptop screen
 
@@ -13,6 +15,10 @@ let cur = null;          // the capture open in the editor: { capture, manifest,
 let pick = null;         // waiting for a click in the preview: { kind: 'link' }
 let frameRoom = '';      // the room the preview shows
 let projects = null;
+let poll = null;         // refreshes a scan while it is processed
+const STAGES = [['frames', 'Pulling frames from the video', 0.03], ['cameras', 'Working out where the camera was', 0.15],
+  ['train', 'Building the 3D scan', 0.74], ['compress', 'Compressing it for phones', 0.04], ['upload', 'Saving it', 0.04]];
+const VIDEO_TYPES = ['video/mp4', 'video/quicktime'];
 
 const $ = (id) => document.getElementById(id);
 const call = (path, opts = {}) => api(path, { ...opts, token: ctx.token() });
@@ -20,48 +26,51 @@ const statusBadge = (s) => `<span class="badge ${STATUS[s]?.[1] || 'b-muted'}">$
 
 export async function renderCaptures(c, openId = '') {
   ctx = c;
+  clearTimeout(poll);
   window.removeEventListener('message', onFrame);
   window.addEventListener('message', onFrame);
   if (openId) return openEditor(openId);
   ctx.body.innerHTML = '<div class="skeleton sk-block"></div>';
   const list = await call('/api/admin/captures');
-  ctx.note('Walk-throughs buyers open from a listing. Upload 360° photos, link the rooms, check them, then publish.');
+  ctx.note('Walk-throughs buyers open from a listing: 360° photos of each room, or a 3D scan made from a phone video.');
   ctx.body.innerHTML = `
-    ${ctx.canEdit() ? `<div class="row" style="margin-bottom:1rem"><button class="btn btn-sm" id="cap-new">New 360° photo tour</button>
-      <span class="xs muted">3D scans and drone sites come next.</span></div>` : ''}
+    ${ctx.canEdit() ? `<div class="row" style="margin-bottom:1rem;flex-wrap:wrap"><button class="btn btn-sm" id="cap-new">New 360° photo tour</button>
+      <button class="btn btn-sm" id="cap-new-scan">New 3D scan from a video</button></div>` : ''}
     ${list.length ? `<div class="cap-grid">${list.map((x) => `
       <button class="cap-card" data-cap="${esc(x.id)}">
         <span class="cap-thumb"${x.preview ? ` style="background-image:url('${esc(x.preview)}')"` : ''}>${x.preview ? '' : `<span class="xs muted">${x.kind === 'pano' ? 'No photos yet' : esc(LABEL[x.kind] || '')}</span>`}</span>
         <span class="cap-body">
           <span class="spread"><b>${esc(x.title)}</b>${statusBadge(x.status)}</span>
-          <span class="small muted">${esc(LABEL[x.kind] || x.kind)} · ${x.kind === 'splat' ? `${x.stations} viewpoints` : `${x.rooms} room${x.rooms === 1 ? '' : 's'}`}${x.source === 'builtin' ? ' · Kweli demo' : ''}</span>
+          <span class="small muted">${esc(LABEL[x.kind] || x.kind)} · ${x.kind === 'splat' ? (x.stations ? `${x.stations} spots` : 'from a phone video') : `${x.rooms} room${x.rooms === 1 ? '' : 's'}`}${x.source === 'builtin' ? ' · Kweli demo' : ''}</span>
           <span class="small">${x.usedBy.length ? `On ${x.usedBy.length} listing${x.usedBy.length === 1 ? '' : 's'}: ${esc(x.usedBy.slice(0, 6).map((u) => u.number).join(', '))}${x.usedBy.length > 6 ? '…' : ''}` : '<span class="muted">Not on any listing</span>'}</span>
         </span>
       </button>`).join('')}</div>`
     : '<div class="card"><h3 style="margin-top:0">Show buyers inside your homes</h3><p class="muted">Take 360° photos of each room with a 360° camera, upload them here, and link the rooms. Buyers then walk through from the listing.</p></div>'}`;
   ctx.body.querySelectorAll('[data-cap]').forEach((b) => (b.onclick = () => openEditor(b.dataset.cap)));
-  if ($('cap-new')) $('cap-new').onclick = newCapture;
+  if ($('cap-new')) $('cap-new').onclick = () => newCapture('pano');
+  if ($('cap-new-scan')) $('cap-new-scan').onclick = () => newCapture('splat');
 }
 
-async function newCapture() {
+async function newCapture(kind) {
   projects ||= await api('/api/projects');
+  const scan = kind === 'splat';
   ctx.body.innerHTML = `<div class="card" style="max-width:560px">
-    <h3 style="margin-top:0">New 360° photo tour</h3>
+    <h3 style="margin-top:0">${scan ? 'New 3D scan from a video' : 'New 360° photo tour'}</h3>
     <form id="cap-form" class="vstack" style="gap:.8rem">
       <label>Name <input name="title" required maxlength="120" placeholder="3-bedroom show flat"></label>
       <label>Project <select name="projectId">${projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
-      <fieldset class="vstack" style="gap:.3rem;border:0;padding:0;margin:0"><legend class="small" style="margin-bottom:.3rem">What was photographed</legend>
+      <fieldset class="vstack" style="gap:.3rem;border:0;padding:0;margin:0"><legend class="small" style="margin-bottom:.3rem">What was ${scan ? 'filmed' : 'photographed'}</legend>
         <label class="row"><input type="radio" name="scope" value="show" checked style="width:auto"> A show unit; buyers see it on every unit of the same type</label>
         <label class="row"><input type="radio" name="scope" value="unit" style="width:auto"> One exact unit; buyers see exactly what they would buy</label></fieldset>
-      <label>Photos taken by <input name="capturedBy" maxlength="120" placeholder="Name of the photographer or company"></label>
-      <div class="row"><button class="btn">Create and add photos</button><button type="button" class="btn btn-ghost" id="cap-cancel">Cancel</button></div>
+      <label>${scan ? 'Filmed by' : 'Photos taken by'} <input name="capturedBy" maxlength="120" placeholder="Name of the ${scan ? 'person' : 'photographer'} or company"></label>
+      <div class="row"><button class="btn">${scan ? 'Create and add the video' : 'Create and add photos'}</button><button type="button" class="btn btn-ghost" id="cap-cancel">Cancel</button></div>
     </form></div>`;
   $('cap-cancel').onclick = () => renderCaptures(ctx);
   $('cap-form').onsubmit = async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
     try {
-      const r = await call('/api/admin/captures', { method: 'POST', body: { kind: 'pano', ...f } });
+      const r = await call('/api/admin/captures', { method: 'POST', body: { kind, ...f } });
       openEditor(r.capture.id);
     } catch (err) { toast(err.message, 'error'); }
   };
@@ -69,6 +78,7 @@ async function newCapture() {
 
 // ---------------- the editor ----------------
 async function openEditor(id) {
+  clearTimeout(poll);
   ctx.body.innerHTML = '<div class="skeleton sk-block"></div>';
   try {
     cur = await call(`/api/admin/captures/${encodeURIComponent(id)}`);
@@ -81,39 +91,44 @@ async function openEditor(id) {
 }
 
 const rooms = () => cur.manifest.rooms || [];
+const spots = () => cur.manifest.stations || [];
+const isScan = () => cur.capture.kind === 'splat';
+const hasView = () => (isScan() ? Boolean(cur.manifest.file) : rooms().length > 0);
 const locked = () => cur.capture.source === 'builtin' || !ctx.canEdit();
 
 function drawEditor(reloadFrame = false) {
   const c = cur.capture;
-  const kindOk = c.kind === 'pano';
+  const kindOk = c.kind === 'pano' || c.kind === 'splat';
   ctx.note(c.source === 'builtin' ? 'A demo walk-through that comes with Kweli: you can show it on listings but not change it.' : '');
   // The preview frame survives redraws (reloading it would lose the room shown); only the panels around it change.
-  if (reloadFrame || !$('cap-prev') || (kindOk && !rooms().length && $('cap-frame'))) {
+  if (reloadFrame || !$('cap-prev') || (kindOk && !hasView() === Boolean($('cap-frame')))) {
     ctx.body.innerHTML = `<div id="cap-head" class="row" style="margin-bottom:.8rem"></div>
       <div class="cap-editor"><div id="cap-left" class="vstack" style="gap:.8rem;min-width:0"></div>
         <div class="vstack" style="gap:.8rem;min-width:0"><div class="card cap-preview" id="cap-prev"></div><div id="cap-side" class="vstack" style="gap:.8rem"></div></div></div>`;
     frameRoom = '';
     $('cap-prev').innerHTML = `<div class="spread" style="margin-bottom:.5rem"><b>Preview</b><span class="small muted" id="cap-pickhint"></span></div>
-      ${rooms().length || !kindOk ? `<iframe id="cap-frame" title="Walk-through preview" src="/tour.html?tour=${encodeURIComponent(c.id)}&preview=1&edit=1"></iframe>` : '<div class="cap-empty muted">Upload a 360° photo to see it here</div>'}`;
+      ${hasView() || !kindOk ? `<iframe id="cap-frame" title="Walk-through preview" src="/tour.html?tour=${encodeURIComponent(c.id)}&preview=1&edit=1"></iframe>` : `<div class="cap-empty muted">${isScan() ? 'The scan shows here when it is ready' : 'Upload a 360° photo to see it here'}</div>`}`;
   }
   $('cap-head').innerHTML = `<button class="btn btn-ghost btn-sm" id="cap-back">← All walk-throughs</button>${statusBadge(c.status)}
     <span class="small muted">${esc(LABEL[c.kind] || c.kind)}${c.publishedAt ? ` · published ${esc(new Date(c.publishedAt).toLocaleDateString())}` : ''}</span>`;
   $('cap-left').innerHTML = `<div class="card">
       <label>Name <input id="cap-title" value="${esc(c.title)}" maxlength="120" ${locked() ? 'disabled' : ''}></label>
       <div class="grid2" style="margin-top:.6rem">
-        <label>Photos taken by <input id="cap-by" value="${esc(c.capturedBy)}" maxlength="120" ${locked() ? 'disabled' : ''}></label>
+        <label>${isScan() ? 'Filmed by' : 'Photos taken by'} <input id="cap-by" value="${esc(c.capturedBy)}" maxlength="120" ${locked() ? 'disabled' : ''}></label>
         <label>On <input id="cap-on" type="date" value="${esc(c.capturedOn)}" ${locked() ? 'disabled' : ''}></label>
       </div></div>
-    ${kindOk ? roomsCard() : '<div class="card small muted">This kind of walk-through is set up by Kweli for now.</div>'}`;
+    ${isScan() ? scanCard() : kindOk ? roomsCard() : '<div class="card small muted">This kind of walk-through is set up by Kweli for now.</div>'}`;
   $('cap-side').innerHTML = publishCard() + unitsCard();
   setHint();
   wireEditor();
+  if (isScan()) wireScan();
 }
 
 function setHint() {
   const h = $('cap-pickhint');
   if (!h) return;
-  h.textContent = pick?.kind === 'link' ? `Click the doorway to ${pick.to} in the photo` : 'Drag to look around';
+  h.textContent = pick?.kind === 'link' ? `Click the doorway to ${pick.to} in the photo`
+    : isScan() ? 'Drag to look · W A S D to walk · double-click to go somewhere' : 'Drag to look around';
   h.classList.toggle('cap-picking', pick?.kind === 'link');
 }
 
@@ -149,9 +164,9 @@ function publishCard() {
       <button class="btn btn-ghost btn-sm" id="cap-unpub">Take back to review</button></div>`;
   }
   return `<div class="card"><h3 style="margin-top:0">Check and publish</h3>
-    <label class="row small"><input type="checkbox" id="chk-faces" style="width:auto"> I looked at every photo: no faces or number plates can be seen</label>
-    <label class="row small" style="margin-top:.3rem"><input type="checkbox" id="chk-occ" style="width:auto"> Anyone living there agreed to these photos, or the home is empty</label>
-    <div class="row" style="margin-top:.7rem"><button class="btn btn-sm" id="cap-pub" ${rooms().length ? '' : 'disabled'}>Publish</button>
+    <label class="row small"><input type="checkbox" id="chk-faces" style="width:auto"> I looked ${isScan() ? 'all through the scan' : 'at every photo'}: no faces or number plates can be seen</label>
+    <label class="row small" style="margin-top:.3rem"><input type="checkbox" id="chk-occ" style="width:auto"> Anyone living there agreed to ${isScan() ? 'the filming' : 'these photos'}, or the home is empty</label>
+    <div class="row" style="margin-top:.7rem"><button class="btn btn-sm" id="cap-pub" ${hasView() && ['ready_for_review', 'uploading'].includes(c.status) ? '' : 'disabled'}>Publish</button>
       <button class="btn btn-ghost btn-sm" id="cap-archive">Archive</button></div></div>`;
 }
 
@@ -281,7 +296,15 @@ async function onFrame(e) {
   const m = e.data || {};
   if (m.type === 'tour-room') {
     frameRoom = m.room;
+    ctx.body.querySelectorAll('.cap-spot').forEach((el) => el.classList.toggle('on', spots()[Number(el.dataset.spot)]?.name === m.room));
     ctx.body.querySelectorAll('.cap-room').forEach((el) => el.classList.toggle('on', rooms()[Number(el.dataset.room)]?.name === m.room));
+  } else if (m.type === 'tour-view' && pick?.kind === 'spot') {
+    const ss = structuredClone(spots());
+    let n = ss.length + 1;
+    while (ss.some((x) => x.name === `Spot ${n}`)) n++;
+    ss.push({ name: `Spot ${n}`, pos: m.pos, look: m.look });
+    pick = null;
+    if (await saveSpots(ss)) toast(`Added "Spot ${n}": give it a name like "Kitchen"`);
   } else if (m.type === 'tour-view' && pick?.kind === 'start') {
     const rs = structuredClone(rooms());
     rs[pick.i].startYaw = m.yaw;
@@ -322,7 +345,7 @@ async function shrink(file) {
 }
 
 /** Send a blob in parts; after a failure, ask the server how much arrived and carry on from there. */
-async function sendInParts(captureId, blob, onProgress) {
+async function sendInParts(captureId, blob, onProgress, type = 'image/jpeg') {
   const id = crypto.randomUUID().replace(/-/g, '');
   const url = `/api/admin/captures/${captureId}/uploads/${id}`;
   let at = 0, tries = 0;
@@ -330,7 +353,7 @@ async function sendInParts(captureId, blob, onProgress) {
     const end = Math.min(at + PART, blob.size) - 1;
     try {
       const res = await fetch(url, { method: 'PUT', body: blob.slice(at, end + 1), headers: {
-        'Content-Type': 'image/jpeg', 'Content-Range': `bytes ${at}-${end}/${blob.size}`, Authorization: `Bearer ${ctx.token()}` } });
+        'Content-Type': type, 'Content-Range': `bytes ${at}-${end}/${blob.size}`, Authorization: `Bearer ${ctx.token()}` } });
       const out = await res.json().catch(() => ({}));
       if (res.status === 409) throw Object.assign(new Error(out.error), { resync: true });
       if (!res.ok) throw Object.assign(new Error(out.error || `Upload failed (${res.status})`), { fatal: res.status < 500 });
@@ -386,5 +409,144 @@ async function uploadAll(files) {
     toast(`${added.length} photo${added.length === 1 ? '' : 's'} added`);
     drawEditor(hadNone);
     if (!hadNone) frame({ type: 'tour-update', rooms: rooms() });
+  }
+}
+
+// ---------------- 3D scans ----------------
+const ago = (t) => {
+  const m = Math.round((Date.now() - new Date(t).getTime()) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`;
+};
+
+function scanCard() {
+  const c = cur.capture, j = cur.job;
+  const tips = `<ul class="small muted cap-tips">
+      <li>Film in landscape, at chest height, walking slowly through every room: 1 to 4 minutes.</li>
+      <li>Turn on the lights, open the curtains and inside doors. Nobody in shot.</li>
+      <li>Turn gently; point at furniture and corners rather than blank walls.</li></ul>`;
+  const drop = locked() ? '' : `<label class="cap-drop" id="cap-vdrop">
+      <input type="file" id="cap-video" accept="video/mp4,video/quicktime" hidden>
+      <b>${c.status === 'uploading' ? 'Add the video' : 'Upload a new video instead'}</b><span class="small muted">MP4 or MOV straight from the phone, up to 3 GB</span>
+    </label><div id="cap-vup" style="margin-top:.5rem"></div>`;
+  if (c.status === 'uploading') return `<div class="card"><h3 style="margin-top:0">The video</h3>${tips}${drop}</div>`;
+  if (c.status === 'queued' || c.status === 'processing') {
+    const at = STAGES.findIndex(([k]) => k === j?.stage);
+    const done = STAGES.slice(0, Math.max(0, at)).reduce((a, s) => a + s[2], 0) + (at >= 0 ? STAGES[at][2] * (j.progress || 0) : 0);
+    const waiting = c.status === 'queued';
+    return `<div class="card"><div class="spread"><h3 style="margin:0">${waiting ? 'Waiting for the processing computer' : 'Making the 3D scan'}</h3>
+        <span class="small muted">${j?.startedAt && !waiting ? `started ${ago(j.startedAt)}` : j ? `sent ${ago(j.createdAt)}` : ''}</span></div>
+      ${waiting && j?.ahead ? `<p class="small muted">${j.ahead} scan${j.ahead === 1 ? '' : 's'} ahead of this one.</p>` : ''}
+      ${waiting && j && !j.workersOnline ? '<div class="alert alert-info small" style="margin-top:.6rem">No processing computer is on right now. It starts as soon as one is; you can leave this page.</div>' : ''}
+      <div class="progress" style="margin:.8rem 0"><div style="width:${Math.round(done * 100)}%"></div></div>
+      <ol class="cap-stages">${STAGES.map(([k, label], i) => `<li class="${i < at ? 'done' : i === at ? 'now' : ''}">${esc(label)}${i === at && k === 'train' ? ` · ${Math.round((j.progress || 0) * 100)}%` : ''}</li>`).join('')}</ol>
+      <p class="small muted" style="margin-bottom:0">This usually takes 20 to 60 minutes. You can leave this page; the scan waits here for review when it is ready.</p>
+      ${locked() ? '' : '<button class="linkbtn small" id="cap-cancel-scan" style="margin-top:.5rem">Stop and archive</button>'}</div>`;
+  }
+  if (c.status === 'failed') {
+    return `<div class="card"><h3 style="margin-top:0">The scan didn't work</h3>
+      <div class="alert alert-warn small">${esc(j?.error || 'Processing failed')}</div>
+      ${locked() ? '' : '<button class="btn btn-sm" id="cap-retry" style="margin:.7rem 0">Try the same video again</button>'}${tips}${drop}</div>`;
+  }
+  const ss = spots();
+  return `<div class="card">
+    <div class="spread"><h3 style="margin:0">Spots</h3><span class="small muted">${ss.length} of 12</span></div>
+    <p class="small muted" style="margin:.3rem 0 .4rem">Buyers jump between these. The first is where the walk-through starts.</p>
+    ${ss.map((p, i) => `<div class="cap-room cap-spot${p.name === frameRoom ? ' on' : ''}" data-spot="${i}">
+      <div class="row" style="gap:.5rem;align-items:center">
+        <input class="cap-sname" data-i="${i}" value="${esc(p.name)}" maxlength="60" aria-label="Spot name" ${locked() ? 'disabled' : ''}>
+        <button class="btn btn-ghost btn-sm" data-goto="${i}">Show</button>
+        ${locked() ? '' : `${i ? `<button class="btn btn-ghost btn-sm" data-first="${i}" title="Start here">Start here</button>` : '<span class="xs muted">start</span>'}
+        ${ss.length > 1 ? `<button class="btn btn-ghost btn-sm" data-sdel="${i}" aria-label="Remove ${esc(p.name)}">Remove</button>` : ''}`}
+      </div></div>`).join('')}
+    ${locked() || ss.length >= 12 ? '' : '<button class="btn btn-sm" id="cap-addspot" style="margin-top:.7rem">Add a spot where the preview is</button>'}
+    ${c.status === 'published' || locked() ? '' : `<details style="margin-top:.8rem"><summary class="small">Film it again</summary>${drop}</details>`}
+  </div>`;
+}
+
+async function saveSpots(ss) {
+  try {
+    cur = await call(`/api/admin/captures/${cur.capture.id}`, { method: 'PATCH', body: { stations: ss } });
+    drawEditor();
+    frame({ type: 'tour-update', stations: spots() });
+    return true;
+  } catch (e) { toast(e.message, 'error'); drawEditor(); return false; }
+}
+
+function wireScan() {
+  const c = cur.capture;
+  clearTimeout(poll);
+  if (c.status === 'queued' || c.status === 'processing') {
+    poll = setTimeout(async () => {
+      if (!document.body.contains($('cap-head')) || cur?.capture.id !== c.id) return;
+      try {
+        const was = cur.capture.status;
+        cur = await call(`/api/admin/captures/${c.id}`);
+        if (cur.capture.status !== was && cur.capture.status === 'ready_for_review') toast('The 3D scan is ready: walk through it, name the spots, then publish');
+        drawEditor(cur.capture.status === 'ready_for_review');
+      } catch { wireScan(); }
+    }, 5000);
+  }
+  if ($('cap-video')) {
+    $('cap-video').onchange = (e) => e.target.files[0] && uploadVideo(e.target.files[0]);
+    const drop = $('cap-vdrop');
+    drop.ondragover = (e) => (e.preventDefault(), drop.classList.add('over'));
+    drop.ondragleave = () => drop.classList.remove('over');
+    drop.ondrop = (e) => (e.preventDefault(), drop.classList.remove('over'), e.dataTransfer.files[0] && uploadVideo(e.dataTransfer.files[0]));
+  }
+  if ($('cap-retry')) $('cap-retry').onclick = async () => {
+    try { cur = await call(`/api/admin/captures/${c.id}/retry`, { method: 'POST' }); drawEditor(); } catch (e) { toast(e.message, 'error'); }
+  };
+  if ($('cap-cancel-scan')) $('cap-cancel-scan').onclick = async () => {
+    if (!confirm('Stop processing and archive this scan?')) return;
+    try { await call(`/api/admin/captures/${c.id}/archive`, { method: 'POST' }); renderCaptures(ctx); } catch (e) { toast(e.message, 'error'); }
+  };
+  ctx.body.querySelectorAll('.cap-sname').forEach((inp) => (inp.onchange = () => {
+    const ss = structuredClone(spots());
+    ss[Number(inp.dataset.i)].name = inp.value.trim();
+    saveSpots(ss);
+  }));
+  ctx.body.querySelectorAll('[data-goto]').forEach((b) => (b.onclick = () => frame({ type: 'tour-show', room: spots()[Number(b.dataset.goto)].name })));
+  ctx.body.querySelectorAll('[data-first]').forEach((b) => (b.onclick = () => {
+    const ss = structuredClone(spots());
+    ss.unshift(...ss.splice(Number(b.dataset.first), 1));
+    saveSpots(ss);
+  }));
+  ctx.body.querySelectorAll('[data-sdel]').forEach((b) => (b.onclick = () => {
+    const ss = structuredClone(spots());
+    ss.splice(Number(b.dataset.sdel), 1);
+    saveSpots(ss);
+  }));
+  if ($('cap-addspot')) $('cap-addspot').onclick = () => {
+    pick = { kind: 'spot' };
+    frame({ type: 'tour-ask-view' });
+  };
+}
+
+/** Check the video in the browser (type, size, length), then send it in parts. */
+async function uploadVideo(file) {
+  const box = $('cap-vup');
+  box.innerHTML = `<div class="spread small"><span>${esc(file.name)}</span><span class="muted" data-s>Checking</span></div><div class="progress"><div style="width:0%"></div></div>`;
+  const s = box.querySelector('[data-s]'), bar = box.querySelector('.progress > div');
+  try {
+    if (file.type && !VIDEO_TYPES.includes(file.type)) throw new Error('is not an MP4 or MOV video');
+    if (file.size > 3 * 1073741824) throw new Error('is over 3 GB: film 1 to 4 minutes');
+    const seconds = await new Promise((ok) => {
+      const v = document.createElement('video');
+      v.preload = 'metadata';
+      v.onloadedmetadata = () => { ok(v.duration); URL.revokeObjectURL(v.src); };
+      v.onerror = () => ok(NaN);   // some browsers can't read MOV: the server checks again
+      v.src = URL.createObjectURL(file);
+    });
+    if (seconds < 15) throw new Error(`is only ${Math.round(seconds)} seconds: film for at least 30 seconds`);
+    if (seconds > 600) throw new Error('is over 10 minutes: film one home at a time');
+    s.textContent = `Uploading ${(file.size / 1048576).toFixed(0)} MB`;
+    await sendInParts(cur.capture.id, file, (p) => (bar.style.width = `${Math.round(p * 100)}%`), file.type || 'video/mp4');
+    toast('Video uploaded: the 3D scan is being made');
+    cur = await call(`/api/admin/captures/${cur.capture.id}`);
+    drawEditor(true);
+  } catch (e) {
+    s.textContent = `${file.name} ${e.message}`;
+    s.classList.add('cap-err');
+    box.querySelector('.progress')?.remove();
   }
 }

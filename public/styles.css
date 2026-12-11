@@ -430,3 +430,9 @@ body.has-nav .topbar nav a[href="/"] { display: none; }
 .cap-unit { display: flex; gap: .45rem; align-items: center; font-size: var(--fs-sm); padding: .3rem .4rem; border-radius: 7px; }
 .cap-unit:hover { background: var(--bg); }
 @media (max-width: 1100px) { .cap-editor { grid-template-columns: 1fr; } .cap-editor > :last-child { order: -1; } }
+.cap-tips { margin: .4rem 0 0; padding-left: 1.1rem; display: grid; gap: .2rem; }
+.cap-stages { margin: 0 0 .6rem; padding-left: 1.2rem; display: grid; gap: .25rem; font-size: var(--fs-sm); color: var(--muted); }
+.cap-stages li.done { color: var(--ink); }
+.cap-stages li.done::marker { content: "✓  "; color: var(--brand-600); }
+.cap-stages li.now { color: var(--ink); font-weight: 650; }
+.cap-spot .cap-sname { flex: 1; min-width: 0; }

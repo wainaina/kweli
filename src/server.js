@@ -11,6 +11,7 @@ import * as clikPlatform from './clik-platform.js';
 import * as clikWebhooks from './clik-webhooks.js';
 import * as clikEndpoints from './clik-endpoints.js';
 import * as billing from './billing.js';
+import * as compute from './compute.js';
 import { getTenant, PLATFORM_HOST, BASE_DOMAIN } from './tenants.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -28,6 +29,9 @@ setInterval(() => {
     .then((n) => n && console.log(`[sweep] released ${n} expired hold(s)/reservation(s)`))
     .catch((e) => console.error('[sweep]', e.message));
 }, 30000).unref();
+
+// 3D scans: rent cloud GPUs for waiting jobs and stop idle ones (only does anything when that switch is on).
+compute.startDispatcher();
 
 // Clik webhooks that failed to apply (Clik unreachable, say) are retried every minute, up to 5 times.
 setInterval(() => clikWebhooks.drain(), 60000).unref();

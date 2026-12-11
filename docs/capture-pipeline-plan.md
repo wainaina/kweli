@@ -1,13 +1,40 @@
 # Capture pipeline: from drone and phone footage to a 3D listing
 
-Status: plan, 2026-12-11. **Phases 1 and 2 are built** (`src/captures.js`, `public/admin-captures.js`,
-the Walk-throughs section of the staff portal, `test/captures.test.js`). Phases 3 to 5 are not.
+Status: 2026-12-11. **Phases 1, 2 and 3 are built.** Phases 4 (drone sites) and 5 (construction
+progress) are not.
 
-What phase 2 does differently from the design below: 360° photos are shrunk in the browser to at most
-5760 × 2880 (a few MB), then sent **through Kweli in 2 MB parts** with `Content-Range`, resumable after
-a dropped connection, and stored with the company's other media. Direct-to-bucket signed uploads are
-still the plan for phase 3, when phone videos and drone flights bring files of several GB. There is no
-`capture_jobs` table yet either: nothing needs a GPU worker until phase 3.
+- Phases 1 and 2: `src/captures.js`, `public/admin-captures.js` (Walk-throughs in the staff portal),
+  `test/captures.test.js`.
+- Phase 3, 3D scans from a phone video: `src/capture-jobs.js` (job queue with leases, worker keys,
+  the worker API), `src/compute.js` (the switch), `worker/` (the worker and its pipeline),
+  `test/capture-jobs.test.js`. See `worker/README.md`.
+
+How it differs from the design below:
+
+- **Uploads go through Kweli**, in 2 MB parts with `Content-Range`, resumable after a dropped
+  connection. 360° photos are shrunk in the browser first. Phone videos (up to 3 GB) are kept
+  privately on the Kweli server, not in media. Direct-to-bucket signed uploads come when Kweli moves
+  to S3 storage for raw files.
+- **Where scans are processed is a switch** in the super-admin console (3D processing):
+  - **Own computers only:** any computer running `worker/capture-worker.mjs` with its own key (today
+    the Mac, Apple GPU).
+  - **Also rent cloud GPUs:** Kweli starts RunPod machines (REST v2) when scans are waiting, with a
+    hard stop time and a cap on machines, and deletes them when idle.
+
+  Workers pull jobs over HTTPS, so a computer behind office internet needs no open ports.
+- **The tool chain:**
+  - ffmpeg pulls the frames.
+  - COLMAP works out the camera positions.
+  - Brush trains the scan, using Metal on a Mac and Vulkan in the cloud.
+  - splat-transform stands the scan up from the camera path, cleans it and compresses it to `.sog`.
+
+  gsplat and Nerfstudio are not used: Brush runs on the Mac as well as on NVIDIA.
+- **Spots, not walkable-area editing:** staff rename, add, remove and reorder the spots buyers jump
+  between. The walkable area comes from the camera path.
+- **Not done yet:**
+  - Deleting raw videos 30 days after publishing.
+  - Blurring faces automatically.
+  - The cloud image (`worker/Dockerfile`) has not been built or tried on RunPod.
 
 ## Why
 

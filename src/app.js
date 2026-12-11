@@ -18,6 +18,8 @@ import * as billing from './billing.js';
 import * as domains from './domains.js';
 import * as media from './media.js';
 import * as captures from './captures.js';
+import * as captureJobs from './capture-jobs.js';
+import * as compute from './compute.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -181,6 +183,62 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     const r = await domains.forceVerify(req.body?.host);
     await audit.fromReq(req, 'domain.force_verify', r.host, {}, r.tenant_id);
     return r;
+  }));
+
+  // Where 3D scans are processed: your own computer, or rented cloud GPUs (a switch), and the computers' keys.
+  app.get('/api/super/compute', wrap(() => compute.status()));
+  app.post('/api/super/compute', wrap(async (req) => {
+    const r = await compute.save(req.body || {});
+    await audit.record({ actor: { kind: 'super', name: 'super-admin' }, action: 'compute.settings', detail: { mode: r.mode, cloud: r.cloud }, ip: req.ip });
+    return r;
+  }));
+  app.post('/api/super/compute/workers', wrap(async (req) => {
+    const r = await captureJobs.addWorker(req.body?.name, 'own');
+    await audit.record({ actor: { kind: 'super', name: 'super-admin' }, action: 'compute.worker_add', target: r.id, detail: { name: req.body?.name }, ip: req.ip });
+    return r; // the key is shown this once
+  }));
+  app.delete('/api/super/compute/workers/:id', wrap(async (req) => {
+    await captureJobs.revokeWorker(req.params.id);
+    await audit.record({ actor: { kind: 'super', name: 'super-admin' }, action: 'compute.worker_revoke', target: req.params.id, ip: req.ip });
+    return { ok: true };
+  }));
+
+  // ---------------- processing workers (platform host; their own keys) ----------------
+  // A worker on your own computer or a rented GPU pulls jobs: claim, download the video, report, upload, finish.
+  const workerAuth = async (req, res, next) => {
+    try {
+      if (!req.platform) return res.status(404).json({ error: 'Not found' });
+      req.worker = await captureJobs.workerFromKey(req.headers.authorization);
+      if (!req.worker) return res.status(401).json({ error: 'Unknown worker key' });
+      next();
+    } catch (e) {
+      next(e);
+    }
+  };
+  app.use('/api/worker', limit('worker', 1200, 60000), workerAuth);
+  app.post('/api/worker/claim', wrap((req) => captureJobs.claim(req.worker, req.body)));
+  app.post('/api/worker/jobs/:id/progress', wrap((req) => captureJobs.progress(req.worker, req.params.id, req.body)));
+  app.get('/api/worker/jobs/:id/input', async (req, res) => {
+    try {
+      const file = await captureJobs.input(req.worker, req.params.id);
+      res.sendFile(file, { dotfiles: 'allow', headers: { 'Content-Type': 'application/octet-stream' } }, (e) => e && !res.headersSent && res.status(404).json({ error: 'The video is missing' }));
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.message });
+    }
+  });
+  app.get('/api/worker/jobs/:id/files/:name', wrap((req) => captureJobs.outputReceived(req.worker, req.params.id, req.params.name)));
+  app.put('/api/worker/jobs/:id/files/:name', express.raw({ type: () => true, limit: captures.PART_MAX_BYTES + 1024 }), wrap((req) =>
+    captureJobs.putOutput(req.worker, req.params.id, req.params.name, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), captures.parseRange(req.get('content-range')))));
+  const workerActor = (req) => ({ kind: 'system', name: `worker:${req.worker.name}` });
+  app.post('/api/worker/jobs/:id/done', wrap(async (req) => {
+    const r = await captureJobs.done(req.worker, req.params.id, req.body || {});
+    await audit.record({ tenantId: r.tenantId, actor: workerActor(req), action: 'capture.processed', target: r.captureId, ip: req.ip });
+    return { ok: true };
+  }));
+  app.post('/api/worker/jobs/:id/fail', wrap(async (req) => {
+    const r = await captureJobs.fail(req.worker, req.params.id, req.body || {});
+    if (r.tenantId) await audit.record({ tenantId: r.tenantId, actor: workerActor(req), action: 'capture.failed', target: r.captureId, detail: { error: String(req.body?.error || '').slice(0, 300) }, ip: req.ip });
+    return { ok: true, requeued: Boolean(r.requeued) };
   }));
 
   // Kweli's own Clik platform: linked businesses as Clik sees them, and recent webhook deliveries.
@@ -596,6 +654,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Media: upload an image (raw body), list and delete. Sales may upload; deleting is for owners.
   // The raw file, typed by its Content-Type (checked against the bytes in media.js). Parsed only after sign-in.
   app.post('/api/admin/media', limit('media', 30, 60000), express.raw({ type: () => true, limit: media.MAX_BYTES + 1024 }), wrap(async (req) => {
+    if (/x-sog/i.test(req.get('content-type') || '')) throw new sales.SalesError('Upload a PNG, JPEG, WebP or SVG image');
     const r = await media.put(req.tenant.id, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), req.get('content-type'), req.user.email);
     await audit.fromReq(req, 'media.upload', r.key, { bytes: r.bytes });
     return r;
@@ -647,6 +706,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       if (r.done) await audit.fromReq(req, 'capture.upload', req.params.id, { key: r.key, width: r.width });
       return r;
     }));
+
+  app.post('/api/admin/captures/:id/retry', wrap(async (req) => {
+    const r = await captures.retry(req.tenant.id, req.params.id);
+    await audit.fromReq(req, 'capture.retry', req.params.id);
+    return r;
+  }));
 
   // The company's activity log (owner).
   app.get('/api/admin/audit', wrap((req) => audit.list({ tenantId: req.tenant.id, before: req.query.before, action: req.query.action })));

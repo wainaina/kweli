@@ -431,7 +431,7 @@ CREATE TABLE IF NOT EXISTS captures (
   id TEXT NOT NULL,
   project_id TEXT,                               -- the project it belongs to ('' or NULL: any)
   kind TEXT NOT NULL,                            -- pano | splat | drone_site
-  status TEXT NOT NULL DEFAULT 'uploading',      -- uploading | ready_for_review | published | archived
+  status TEXT NOT NULL DEFAULT 'uploading',      -- uploading | queued | processing | failed | ready_for_review | published | archived
   source TEXT NOT NULL DEFAULT 'upload',         -- upload | builtin
   title TEXT NOT NULL DEFAULT '',
   scope TEXT NOT NULL DEFAULT 'show',            -- show: a show unit of the same type | unit: this exact unit
@@ -445,6 +445,47 @@ CREATE TABLE IF NOT EXISTS captures (
   published_at TIMESTAMPTZ,
   published_by TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (tenant_id, id)
+);
+
+-- 3D scans: processing jobs for captures (phone video -> splat), run by workers outside the web server.
+-- A worker claims a job with a lease; if it goes quiet the job goes back to the queue (3 tries).
+CREATE TABLE IF NOT EXISTS capture_jobs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  capture_id TEXT NOT NULL,
+  kind TEXT NOT NULL,                            -- splat (drone_site later)
+  status TEXT NOT NULL DEFAULT 'queued',         -- queued | running | done | failed | cancelled
+  attempts INT NOT NULL DEFAULT 0,
+  worker_id TEXT NOT NULL DEFAULT '',
+  claimed_until TIMESTAMPTZ,
+  stage TEXT NOT NULL DEFAULT '',                -- frames | cameras | train | compress | upload
+  progress REAL NOT NULL DEFAULT 0,              -- 0..1 within the stage
+  error TEXT NOT NULL DEFAULT '',                -- plain words for staff
+  detail TEXT NOT NULL DEFAULT '',               -- the tool's last lines, for Kweli
+  stats TEXT NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS capture_jobs_open ON capture_jobs (status, created_at);
+CREATE INDEX IF NOT EXISTS capture_jobs_capture ON capture_jobs (tenant_id, capture_id);
+
+-- The computers that process jobs: your own (a Mac) or rented cloud GPUs Kweli starts and stops.
+CREATE TABLE IF NOT EXISTS capture_workers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'own',              -- own | cloud
+  token_hash TEXT NOT NULL,                      -- sha256 of its key; the key is shown once
+  state TEXT NOT NULL DEFAULT 'active',          -- own: active | revoked; cloud: starting | running | stopped
+  provider_id TEXT NOT NULL DEFAULT '',          -- cloud: the provider's machine id
+  hourly_usd REAL,                               -- cloud: the rate the provider quoted
+  info TEXT NOT NULL DEFAULT '{}',               -- what the worker says about itself (tools, OS)
+  current_job TEXT NOT NULL DEFAULT '',
+  online_at TIMESTAMPTZ,                         -- first time it asked for work
+  last_seen_at TIMESTAMPTZ,
+  last_job_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  stopped_at TIMESTAMPTZ
 );
 
 CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);

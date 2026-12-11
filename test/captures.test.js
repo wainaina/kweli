@@ -174,9 +174,9 @@ test('unfinished uploads are capped per company', async () => {
   assert.equal(last.status, 429);
 });
 
-test('only 360° photo tours can be made by staff for now', async () => {
-  const r = await h.request(MLI, 'POST', '/api/admin/captures', { token: own, body: { kind: 'splat', title: 'Scan (test)' } });
+test('drone sites are not open yet; viewers cannot make walk-throughs', async () => {
+  const r = await h.request(MLI, 'POST', '/api/admin/captures', { token: own, body: { kind: 'drone_site', title: 'Site (test)' } });
   assert.equal(r.status, 400);
-  assert.match(r.body.error, /start with 360° photos/);
+  assert.match(r.body.error, /Drone captures are not open yet/);
   assert.equal((await h.request(MLI, 'POST', '/api/admin/captures', { token: view, body: { title: 'x' } })).status, 403);
 });
