@@ -1,5 +1,6 @@
 import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast, icon } from './common.js';
 import { renderCaptures } from './admin-captures.js';
+import { renderShare } from './admin-share.js';
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -103,6 +104,7 @@ const SECTIONS = [
   { id: 'visits', label: 'Site visits', icon: 'calendar' },
   { id: 'arrears', label: 'Arrears', icon: 'alert' },
   { id: 'captures', label: 'Walk-throughs', icon: 'camera' },
+  { id: 'share', label: 'Share and ads', icon: 'megaphone' },
   { id: 'clik', label: 'Clik', icon: 'link', owner: true },
   { id: 'settings', label: 'Settings', icon: 'gear', owner: true },
   { id: 'plan', label: 'Plan and invoices', icon: 'card', owner: true },
@@ -189,6 +191,7 @@ function render() {
   else if (tab === 'plan') renderPlan();
   else if (tab === 'activity') renderActivity();
   else if (tab === 'clik') renderClik();
+  else if (tab === 'share') renderShare({ token: () => token, canEdit, body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else if (tab === 'captures') renderCaptures({ token: () => token, canEdit, body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else renderArrears();
 }
@@ -202,6 +205,7 @@ function card(d) {
     ${d.stage === 'reserved' && d.reserved_until ? `<div class="small">Deposit due ${esc(date(d.reserved_until))}</div>` : ''}
     ${d.arrears ? `<div class="arrears">${esc(kes(d.arrears))} overdue</div>` : ''}
     ${d.stage === 'lost' ? `<div class="small muted">${esc(d.lost_reason)}</div>` : ''}
+    ${d.cameFrom ? `<div class="xs muted">From ${esc(d.cameFrom)}</div>` : ''}
     ${d.clik ? `<div class="row" style="margin-top:.35rem;gap:.3rem"><span class="badge b-clik">Clik</span>${stateBadge(d.clik)}${d.clik.progress ? `<span class="xs muted">${d.clik.progress}%</span>` : ''}</div>` : ''}
   </button>`;
 }
@@ -259,6 +263,7 @@ async function openDeal(id) {
       ${d.customer.email ? ` · <a href="mailto:${esc(d.customer.email)}">${esc(d.customer.email)}</a>` : ''}</p>
     <p class="small">${esc(d.project.name)}${d.plot ? ` · ${esc(d.noun.toLowerCase())} <b>${esc(d.plot.number)}</b> (${esc(d.plot.sizeLabel)})` : ' · nothing chosen yet'}
       ${d.price && !onClik ? `${d.planMonths != null ? ` · ${esc(planLabel(d.planMonths))}` : ''} · price ${esc(kes(d.price))}` : ''}</p>
+    ${d.cameFrom ? `<p class="small muted">Came from: ${esc(d.cameFrom)}</p>` : ''}
     ${onClik ? '<section id="clikpart" class="card card-quiet" style="margin:.8rem 0"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></section>' : ''}
     ${d.price && !onClik ? `<div class="figures">
       <div class="figure"><b>${esc(kes(d.paid))}</b><span>Paid</span></div>

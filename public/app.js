@@ -1,4 +1,21 @@
 import { api, esc, kes, date, planLabel, loadBrand, toast, paymentPrompt } from './common.js';
+import { remember, cameFrom } from './campaign.js';
+
+remember();
+
+// Share: the listing's own page (made for WhatsApp and social previews), with the phone's share sheet when there is one.
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-share]');
+  if (!b) return;
+  const url = location.origin + b.dataset.share;
+  if (navigator.share) return navigator.share({ title: b.dataset.title, url }).catch(() => {});
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Link copied: paste it into WhatsApp or a post', 'ok');
+  } catch {
+    prompt('Copy this link', url);
+  }
+});
 
 const Cesium = window.Cesium;
 const STATUS_COLOR = {
@@ -319,7 +336,7 @@ function renderApartmentSide(p) {
   const letters = [...new Set(p.plots.map(unitLetter))].sort();
   const types = [...new Map(p.plots.map((u) => [u.unit_type, u])).values()];
   $('side').innerHTML = `
-    <button class="btn btn-ghost btn-sm" id="back">← All projects</button>
+    <div class="spread"><button class="btn btn-ghost btn-sm" id="back">← All projects</button><button class="btn btn-ghost btn-sm" data-share="/p/${encodeURIComponent(p.id)}" data-title="${esc(p.name)}">Share</button></div>
     <h2 style="margin-top:.8rem">${esc(p.name)}</h2>
     <div class="muted small">${esc(p.location)} · ${esc(p.county)} County · <b>${esc(p.completion)}</b></div>
     <p style="margin-top:.6rem">${esc(p.description)}</p>
@@ -361,7 +378,7 @@ function renderProjectSide(p) {
   const word = { houses: 'house', commercial: 'unit' }[p.kind] || 'plot';
   const toLet = avail.filter((x) => x.rent_monthly || x.nightly_rate).length;
   $('side').innerHTML = `
-    <button class="btn btn-ghost btn-sm" id="back">← All estates</button>
+    <div class="spread"><button class="btn btn-ghost btn-sm" id="back">← All estates</button><button class="btn btn-ghost btn-sm" data-share="/p/${encodeURIComponent(p.id)}" data-title="${esc(p.name)}">Share</button></div>
     <h2 style="margin-top:.8rem">${esc(p.name)}</h2>
     <div class="muted small">${esc(p.location)} · ${esc(p.county)} County</div>
     <p style="margin-top:.6rem">${esc(p.description)}</p>
@@ -456,6 +473,7 @@ async function renderDrawer() {
     <button class="btn btn-ghost btn-sm close" id="closedrawer" aria-label="Close">✕</button>
     <div class="muted small">${esc(project.name)}</div>
     <h2 id="drawertitle">${noun()} ${esc(plot.number)}</h2>
+    <button class="btn btn-ghost btn-sm" data-share="/p/${encodeURIComponent(state.project.id)}/${encodeURIComponent(plot.number)}" data-title="${esc(`${noun()} ${plot.number}, ${state.project.name}`)}">Share this ${noun().toLowerCase()}</button>
     <div class="row" style="margin-bottom:.6rem"><span class="badge b-${esc(plot.status)}">${esc(plot.status.replace(/_/g, ' '))}</span>
       <span class="small muted">${esc(plot.size_label)}${isApt() || isRow() ? '' : ` · ${Math.round(plot.area_m2)} m²`}</span></div>
     <p class="small">${esc(plot.frontage)}</p>
@@ -567,7 +585,7 @@ function openVisitForm(plot) {
     const btn = e.target.querySelector('button[type=submit]');
     btn.disabled = true;
     try {
-      const r = await api('/api/site-visits', { method: 'POST', body: { ...f, projectId: p.id, plotId: plot?.id } });
+      const r = await api('/api/site-visits', { method: 'POST', body: { ...f, projectId: p.id, plotId: plot?.id, campaign: cameFrom() } });
       modal(`<div class="success-icon">✓</div><h2 style="text-align:center">You're booked</h2>
         <p style="text-align:center">${esc(r.project)} on <b>${esc(date(r.date))}</b>, pickup at <b>${esc(r.pickup)}</b>. Our team will call to confirm the time.</p>
         <p style="text-align:center" class="small muted">Your reference: <b>${esc(r.ref)}</b></p>`);
@@ -599,7 +617,7 @@ function openReserveForm() {
     btn.disabled = true;
     let r;
     try {
-      r = await api('/api/reservations', { method: 'POST', body: { ...f, plotId: plot.id, months: q.months } });
+      r = await api('/api/reservations', { method: 'POST', body: { ...f, plotId: plot.id, months: q.months, campaign: cameFrom() } });
     } catch (err) {
       $('r-err').textContent = err.message;
       btn.disabled = false;

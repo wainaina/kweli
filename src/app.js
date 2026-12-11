@@ -20,6 +20,8 @@ import * as media from './media.js';
 import * as captures from './captures.js';
 import * as captureJobs from './capture-jobs.js';
 import * as compute from './compute.js';
+import * as listings from './listing-pages.js';
+import { campaignLabel } from './campaign.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -81,7 +83,10 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       next(e);
     }
   });
-  const origin = (req) => `${req.protocol}://${req.get('host')}`;
+  // Behind the TLS proxy req.protocol is http; public addresses are always https (links in ads, previews,
+  // sitemaps must not redirect). Only local development hosts stay http.
+  const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$|\.(localhost|test)(:\d+)?$/i;
+  const origin = (req) => `${req.protocol === 'https' || !LOCAL.test(req.get('host') || '') ? 'https' : 'http'}://${req.get('host')}`;
 
   // Platform pages live only on the platform host; tenant sites live only on tenant hosts.
   app.get('/', (req, res, next) => (req.platform ? res.redirect(302, '/start.html') : next()));
@@ -96,6 +101,32 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (req.tenant.status !== 'active' && !billingHold(req, req.path)) return res.status(503).json({ error: 'This site is paused. Please contact the company directly.' });
     next();
   };
+
+  // ---------------- listing pages: one per project and unit, for sharing and ads ----------------
+  const plainPage = (res, status, msg) => res.status(status).type('html').send(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>${msg}</title><p style="font:16px system-ui;margin:2rem">${msg} <a href="/">See all listings</a></p>`);
+  const listingPage = async (req, res) => {
+    if (req.platform || !req.tenant) return res.status(404).type('text').send('Not found');
+    if (req.tenant.status !== 'active') return plainPage(res, 503, 'This site is paused. Please contact the company directly.');
+    try {
+      const l = await listings.listing(req.tenant.id, req.params.project, req.params.unit);
+      res.set('Cache-Control', 'public, max-age=300');
+      res.type('html').send(listings.page(req.tenant, l, origin(req)));
+    } catch (e) {
+      if (e.status === 404) return plainPage(res, 404, 'That listing is not here any more.');
+      console.error(e);
+      plainPage(res, 500, 'Something went wrong.');
+    }
+  };
+  app.get('/p/:project', listingPage);
+  app.get('/p/:project/:unit', listingPage);
+  app.get('/sitemap.xml', async (req, res, next) => {
+    if (req.platform || req.tenant?.status !== 'active') return next();
+    res.type('application/xml').set('Cache-Control', 'public, max-age=3600').send(await listings.sitemap(req.tenant.id, origin(req)));
+  });
+  app.get('/robots.txt', (req, res, next) => {
+    if (req.platform || !req.tenant) return next();
+    res.type('text').send(`User-agent: *\nDisallow: /admin.html\nDisallow: /account.html\nDisallow: /api/\nSitemap: ${origin(req)}/sitemap.xml\n`);
+  });
 
   // ---------------- platform: onboarding ----------------
   app.use('/api/platform', (req, res, next) => (req.platform ? next() : res.status(404).json({ error: 'Not found' })));
@@ -587,6 +618,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       deals.push({
         id: d.id, ref: d.ref, stage: d.stage, plan_months: d.plan_months, price: d.price, title_fee: d.title_fee, updated_at: d.updated_at, created_at: d.created_at,
         reserved_until: d.reserved_until, lost_reason: d.lost_reason, customer: d.customer, phone: d.phone, project: d.project, plot: d.plot, paid: d.paid, visit_date: d.visit_date,
+        cameFrom: campaignLabel(JSON.parse(d.campaign || 'null')),
         arrears: d.plot ? (await sales.dealSummary(d)).arrears : 0,
         clik: d.clik_deal ? (({ state, stateLabel, progress, templateLabel, terms }) => ({ state, stateLabel, progress, templateLabel, turn: terms.approvals }))(clikDeals.timeline(clikDeals.snapshotOf(d)) || { terms: {} }) : null,
       });
@@ -597,11 +629,19 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return { stages: sales.STAGES, deals, plots, collected, collected30, mpesaMode: mpesa.MODE, role: req.user.role };
   }));
 
+  // Share and ads: every listing page, its preview and where leads came from.
+  app.get('/api/admin/share', wrap(async (req) => ({ ...(await listings.overview(req.tenant.id, origin(req))), company: req.tenant.name })));
+  app.put('/api/admin/projects/:id/share', wrap(async (req) => {
+    const r = await listings.saveShare(req.tenant.id, req.params.id, req.body || {});
+    await audit.fromReq(req, 'listing.share', String(req.params.id), { headline: r.headline || '', photo: Boolean(r.photo), card: Boolean(r.card) });
+    return r;
+  }));
+
   app.get('/api/admin/deals/:id', wrap(async (req) => {
     const deal = await db.get('SELECT * FROM deals WHERE tenant_id = ? AND id = ?', [req.tenant.id, Number(req.params.id) || 0]);
     if (!deal) throw new sales.SalesError('Not found', 404);
     return {
-      id: deal.id, ...(await sales.dealSummary(deal)), clikDeal: deal.clik_deal || '',
+      id: deal.id, ...(await sales.dealSummary(deal)), clikDeal: deal.clik_deal || '', cameFrom: campaignLabel(JSON.parse(deal.campaign || 'null')),
       events: await db.all('SELECT kind, note, created_at FROM events WHERE tenant_id = ? AND deal_id = ? ORDER BY id DESC', [req.tenant.id, deal.id]),
     };
   }));

@@ -279,6 +279,8 @@ ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_action TEXT NOT NULL DEFAULT '';
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_status TEXT NOT NULL DEFAULT '';     -- the listing's status on Clik, last we heard
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_deal TEXT NOT NULL DEFAULT '';       -- deal_… when the deal runs on Clik
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_state TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS campaign TEXT NOT NULL DEFAULT '';         -- JSON utm tags of the ad or link that brought the lead (campaign.js)
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS share TEXT NOT NULL DEFAULT '{}';       -- JSON listing page: headline, summary, photo, card, cardKey
 CREATE UNIQUE INDEX IF NOT EXISTS deals_clik_deal ON deals (tenant_id, clik_deal) WHERE clik_deal <> '';
 
 -- Every webhook Clik sent us, once. The event id makes a retried or replayed delivery a no-op.

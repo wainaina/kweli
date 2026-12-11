@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { db } from './db.js'; // live binding: set once db.init() has run
+import { cleanCampaign } from './campaign.js';
 
 const tx = (fn) => db.tx(fn);
 
@@ -66,6 +67,7 @@ export async function getPlot(q, t, id) {
   return { ...p, polygon: JSON.parse(p.polygon) };
 }
 const iso = (d) => (d instanceof Date ? d.toISOString() : d);
+const tagOf = (c) => { const x = cleanCampaign(c); return x ? JSON.stringify(x) : ''; };
 
 /** Payment schedule from fixed amounts. Each row carries the cumulative total due by then. */
 export function buildSchedule({ price, deposit, bookingFee, titleFee, months, startIso, depositDays, depositPct }) {
@@ -138,7 +140,7 @@ async function setStage(q, deal, stage, note) {
 const getDeal = (q, t, id) => q.get('SELECT * FROM deals WHERE tenant_id = ? AND id = ?', [t, Number(id) || 0]);
 
 /** Book a free site visit. Creates (or reuses) a lead in the pipeline. */
-export async function bookSiteVisit(t, { projectId, plotId, name, phone, email, date, pickup }, brand) {
+export async function bookSiteVisit(t, { projectId, plotId, name, phone, email, date, pickup, campaign }, brand) {
   const project = await getProject(db, t, projectId);
   phone = normalizePhone(phone);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date))) throw new SalesError('Pick a visit date');
@@ -159,10 +161,12 @@ export async function bookSiteVisit(t, { projectId, plotId, name, phone, email, 
     );
     if (!deal) {
       deal = await q.get(
-        "INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, stage, source) VALUES (?, ?, ?, ?, ?, 'visit_booked', 'site_visit_form') RETURNING *",
-        [t, newRef(), customerId, project.id, plotId || null],
+        "INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, stage, source, campaign) VALUES (?, ?, ?, ?, ?, 'visit_booked', 'site_visit_form', ?) RETURNING *",
+        [t, newRef(), customerId, project.id, plotId || null, tagOf(campaign)],
       );
       await logEvent(q, t, deal.id, 'created', 'Lead from site-visit form');
+    } else if (!deal.campaign && tagOf(campaign)) {
+      await q.run("UPDATE deals SET campaign = ? WHERE tenant_id = ? AND id = ? AND campaign = ''", [tagOf(campaign), t, deal.id]);
     }
     await q.run('INSERT INTO site_visits (tenant_id, deal_id, visit_date, pickup) VALUES (?, ?, ?, ?)', [t, deal.id, date, pickup]);
     await logEvent(q, t, deal.id, 'site_visit', `Booked for ${date}, pickup ${pickup}`);
@@ -171,7 +175,7 @@ export async function bookSiteVisit(t, { projectId, plotId, name, phone, email, 
 }
 
 /** Start an online reservation: holds the plot while the buyer pays the booking fee. */
-export async function startReservation(t, { plotId, months, name, phone, email }) {
+export async function startReservation(t, { plotId, months, name, phone, email, campaign }) {
   const plot = await getPlot(db, t, plotId);
   const project = await getProject(db, t, plot.project_id);
   if (project.status !== 'for_sale') throw new SalesError('This project is not open for sale');
@@ -195,15 +199,15 @@ export async function startReservation(t, { plotId, months, name, phone, email }
     if (lead) {
       deal = await q.get(
         `UPDATE deals SET plot_id = ?, plan_months = ?, price = ?, deposit = ?, booking_fee = ?, title_fee = ?,
-         stage = 'checkout', hold_until = ?, updated_at = now() WHERE tenant_id = ? AND id = ? RETURNING *`,
-        [plot.id, q0.months, q0.price, q0.deposit, q0.bookingFee, q0.titleFee, holdUntil, t, lead.id],
+         stage = 'checkout', hold_until = ?, campaign = CASE WHEN campaign = '' THEN ? ELSE campaign END, updated_at = now() WHERE tenant_id = ? AND id = ? RETURNING *`,
+        [plot.id, q0.months, q0.price, q0.deposit, q0.bookingFee, q0.titleFee, holdUntil, tagOf(campaign), t, lead.id],
       );
       await logEvent(q, t, deal.id, 'stage', `${lead.stage} → checkout: chose plot ${plot.number}`);
     } else {
       deal = await q.get(
-        `INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, plan_months, price, deposit, booking_fee, title_fee, stage, hold_until, source)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'checkout', ?, 'online_reservation') RETURNING *`,
-        [t, newRef(), customerId, project.id, plot.id, q0.months, q0.price, q0.deposit, q0.bookingFee, q0.titleFee, holdUntil],
+        `INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, plan_months, price, deposit, booking_fee, title_fee, stage, hold_until, source, campaign)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'checkout', ?, 'online_reservation', ?) RETURNING *`,
+        [t, newRef(), customerId, project.id, plot.id, q0.months, q0.price, q0.deposit, q0.bookingFee, q0.titleFee, holdUntil, tagOf(campaign)],
       );
       await logEvent(q, t, deal.id, 'created', `Online reservation of plot ${plot.number}`);
     }
