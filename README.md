@@ -160,6 +160,21 @@ use the one Clik host in `CLIK_URL`.
 
 A test key only reaches Clik test accounts and test listings, and no money moves.
 
+### Demo: Kweli with the Clik sandbox
+
+```bash
+npm run demo -- --reset   # Kweli on :4300 and the Clik sandbox on http://clik.localhost:4400 (console: /sim)
+npm run demo:setup        # in a second terminal: link both companies, play deals into place
+```
+
+The demo has its own database and sandbox state under `data/demo/` and never touches a real Clik.
+Staff sign in with **Sign in with Clik** as *Njeri Mwangi (test)* (Mlima) or *Baraka Mutua (test)*
+(Savanna); buyers at `/account.html` as *Wanjiru Kamau (test)* and the other test people. The
+password logins still work (`DEMO_STAFF_PASSWORD`, or the one kept in `data/demo/staff-password`).
+The sandbox console moves a deal on (approve, propose, record the search, pay, advance, chat), and
+Kweli follows through signed webhooks. What each screen uses from Clik is in
+[docs/clik-integration.md](docs/clik-integration.md).
+
 ## Data
 
 `src/seed.js` creates two fictional companies. Mlima (test) has all four kinds of project: land, an
