@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Start your site · Kweli</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    :root { --brand: #1d3b34; --accent: #e9b949; }
+    .wizard { max-width: 860px; margin: 1.5rem auto; padding: 0 1rem; }
+    .steps { display: flex; gap: .4rem; margin: 0 0 1rem; padding: 0; list-style: none; font-size: .85rem; }
+    .steps li { flex: 1; padding: .45rem .6rem; border-radius: 8px; background: #eef2f0; color: var(--muted); }
+    .steps li[aria-current="step"] { background: var(--brand); color: #fff; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 .8rem; }
+    @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } }
+    .hint { font-size: .8rem; color: var(--muted); margin: .2rem 0 0; }
+    .ok { color: #1f7a4d; } .bad { color: var(--bad); }
+    .preview-bar { display: flex; align-items: center; gap: .6rem; padding: .6rem .8rem; border-radius: 10px; background: #fff; border: 1px solid var(--line); }
+    .preview-bar .pl { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; color: #fff; font-weight: 800; overflow: hidden; }
+    .preview-bar .pl img { width: 100%; height: 100%; object-fit: contain; background: #fff; }
+    .seg { display: flex; gap: .4rem; margin: .4rem 0 .6rem; flex-wrap: wrap; }
+    .seg label { display: flex; gap: .3rem; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: .35rem .6rem; margin: 0; cursor: pointer; font-weight: 500; }
+    .seg input { width: auto; margin: 0; }
+    #plan { width: 100%; height: 300px; background: #f4f6f5; border-radius: 10px; border: 1px solid var(--line); }
+    textarea { width: 100%; font: .85rem/1.4 ui-monospace, monospace; }
+    .unitrow { display: grid; grid-template-columns: 1.4fr 1fr 1.2fr 1fr auto; gap: .4rem; align-items: end; }
+    .nav { display: flex; justify-content: space-between; margin-top: 1rem; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo">K</div>
+    <div><div class="brandname">Kweli</div><div class="tagline">Your own 3D sales site for land and apartments, connected to Clik</div></div>
+  </header>
+  <main class="wizard">
+    <ol class="steps">
+      <li data-step="1">1. Company</li><li data-step="2">2. Brand</li><li data-step="3">3. First project</li><li data-step="4">4. Done</li>
+    </ol>
+    <div class="card" id="body"></div>
+  </main>
+  <script type="module" src="/start.js"></script>
+</body>
+</html>

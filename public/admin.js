@@ -1,16 +1,17 @@
 import { api, esc, kes, date, planLabel, loadBrand, toast } from './common.js';
 
 const $ = (id) => document.getElementById(id);
-let token = sessionStorage.getItem('pv-admin') || '';
-let tab = 'pipeline';
+let token = sessionStorage.getItem('kweli-staff') || '';
+let tab = location.hash === '#settings' ? 'settings' : 'pipeline';
 let data = null;
+let me = null;
 
 const call = (path, opts = {}) =>
   api(path, { ...opts, token }).catch((e) => {
     if (e.status === 401) {
-      sessionStorage.removeItem('pv-admin');
+      sessionStorage.removeItem('kweli-staff');
       token = '';
-      login('Wrong password');
+      login('Please sign in again');
     }
     throw e;
   });
@@ -20,22 +21,33 @@ function login(error = '') {
   $('page').innerHTML = `
     <div class="card" style="max-width:380px;margin:3rem auto">
       <h2>Staff sign in</h2>
-      <form id="login"><label for="pw">Password</label><input id="pw" type="password" required autocomplete="current-password" />
-      <div class="error" role="alert">${esc(error)}</div><button class="btn btn-block">Sign in</button></form>
+      <form id="login">
+        <label for="em">Email</label><input id="em" type="email" required autocomplete="username" />
+        <label for="pw">Password</label><input id="pw" type="password" required autocomplete="current-password" />
+        <div class="error" role="alert">${esc(error)}</div><button class="btn btn-block">Sign in</button></form>
     </div>`;
-  $('login').onsubmit = (e) => {
+  $('login').onsubmit = async (e) => {
     e.preventDefault();
-    token = $('pw').value;
-    sessionStorage.setItem('pv-admin', token);
-    load();
+    try {
+      const r = await api('/api/admin/login', { method: 'POST', body: { email: $('em').value, password: $('pw').value } });
+      token = r.token;
+      sessionStorage.setItem('kweli-staff', token);
+      await load();
+    } catch (err) {
+      login(err.message);
+    }
   };
 }
 
 async function load() {
+  me = await call('/api/admin/me');
   data = await call('/api/admin/pipeline');
   $('logout').hidden = false;
+  $('who').textContent = `${me.name || me.email} · ${me.role}`;
   render();
 }
+
+const canEdit = () => me && me.role !== 'viewer';
 
 function kpis() {
   const plots = Object.fromEntries(data.plots.map((p) => [p.status, p]));
@@ -62,6 +74,7 @@ function render() {
       <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'pipeline'}" data-tab="pipeline">Pipeline</button>
       <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'visits'}" data-tab="visits">Site visits</button>
       <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'arrears'}" data-tab="arrears">Arrears</button>
+      ${me.role === 'owner' ? `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'settings'}" data-tab="settings">Settings</button>` : ''}
       <button class="btn btn-ghost btn-sm" id="refresh" style="margin-left:auto">Refresh</button>
     </div>
     <div id="tabbody"></div>`;
@@ -69,6 +82,7 @@ function render() {
   $('refresh').onclick = () => load();
   if (tab === 'pipeline') renderBoard();
   else if (tab === 'visits') renderVisits();
+  else if (tab === 'settings') renderSettings();
   else renderArrears();
 }
 
@@ -124,7 +138,7 @@ const NEXT_ACTIONS = {
 
 async function openDeal(id) {
   const d = await call(`/api/admin/deals/${id}`);
-  const actions = NEXT_ACTIONS[d.stage] || [];
+  const actions = canEdit() ? NEXT_ACTIONS[d.stage] || [] : [];
   $('modalcard').innerHTML = `
     <button class="btn btn-ghost btn-sm" style="position:absolute;top:.5rem;right:.5rem" id="mclose" aria-label="Close">✕</button>
     <div class="muted small">${esc(d.ref)} · ${esc(d.stageLabel)}</div>
@@ -140,7 +154,7 @@ async function openDeal(id) {
       <div class="figure"><b>${esc(d.nextDue ? date(d.nextDue.due) : '—')}</b><span>${esc(d.nextDue?.label || 'Nothing due')}</span></div>
     </div>` : ''}
     ${actions.length ? `<div class="row" style="margin:.6rem 0">${actions.map(([s, l]) => `<button class="btn btn-sm ${s === 'lost' ? 'btn-ghost' : ''}" data-stage="${s}">${esc(l)}</button>`).join('')}</div>` : ''}
-    ${d.plot && ['reserved', 'deposit_paid', 'checkout', 'lost'].includes(d.stage) ? `
+    ${canEdit() && d.plot && ['reserved', 'deposit_paid', 'checkout', 'lost'].includes(d.stage) ? `
     <details><summary>Record a bank, cash or Paybill payment</summary>
       <form id="manual" class="row" style="align-items:flex-end">
         <div style="flex:1"><label>Amount</label><input name="amount" type="number" min="1" required /></div>
@@ -152,8 +166,8 @@ async function openDeal(id) {
     ${d.schedule.length ? `<details><summary>Payment schedule</summary><table>${d.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td><td class="st-${esc(r.status)}">${esc(r.status)}</td></tr>`).join('')}</table></details>` : ''}
     <details ${d.payments.length ? 'open' : ''}><summary>Payments (${d.payments.length})</summary><table>${d.payments.map((p) => `<tr><td>${esc(date(p.completed_at || p.created_at))}</td><td>${esc(p.method)}</td><td>${esc(p.receipt || '')}</td><td class="num">${esc(kes(p.amount))}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>'}</table></details>
     <h4 style="margin-top:.8rem">Activity</h4>
-    <form id="note" class="row"><input name="note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>
-    <div class="events">${d.events.map((e) => `<div><span class="muted small">${esc(date(e.created_at + 'Z'))}</span> <b>${esc(e.kind)}</b> ${esc(e.note)}</div>`).join('')}</div>`;
+    ${canEdit() ? `<form id="note" class="row"><input name="note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>` : ''}
+    <div class="events">${d.events.map((e) => `<div><span class="muted small">${esc(date(e.created_at))}</span> <b>${esc(e.kind)}</b> ${esc(e.note)}</div>`).join('')}</div>`;
   $('modal').hidden = false;
   $('mclose').onclick = () => ($('modal').hidden = true);
   $('modalcard').querySelectorAll('[data-stage]').forEach(
@@ -184,7 +198,7 @@ async function openDeal(id) {
         toast(err.message, 'error');
       }
     };
-  $('note').onsubmit = async (e) => {
+  if ($('note')) $('note').onsubmit = async (e) => {
     e.preventDefault();
     try {
       await call(`/api/admin/deals/${id}/notes`, { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
@@ -196,13 +210,177 @@ async function openDeal(id) {
 }
 
 $('modal').addEventListener('click', (e) => e.target === $('modal') && ($('modal').hidden = true));
-$('logout').onclick = () => {
-  sessionStorage.removeItem('pv-admin');
+$('logout').onclick = async () => {
+  await api('/api/admin/logout', { method: 'POST', token }).catch(() => {});
+  sessionStorage.removeItem('kweli-staff');
   token = '';
+  $('who').textContent = '';
   login();
 };
 
+// ---------------- settings (owners) ----------------
+const readFile = (file) =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+
+async function renderSettings() {
+  const s = await call('/api/admin/settings');
+  const b = s.brand;
+  const c = s.clik;
+  $('tabbody').innerHTML = `
+  <div class="settings-grid">
+    <section class="card">
+      <h3>Brand</h3>
+      <form id="brand">
+        <label>Tagline</label><input name="tagline" value="${esc(b.tagline)}" maxlength="160" />
+        <div class="row">
+          <div style="flex:1"><label>Main colour</label><input name="primaryColor" type="color" value="${esc(b.primaryColor)}" /></div>
+          <div style="flex:1"><label>Accent colour</label><input name="accentColor" type="color" value="${esc(b.accentColor)}" /></div>
+          <div style="flex:1"><label>Initials</label><input name="logoText" value="${esc(b.logoText)}" maxlength="3" /></div>
+        </div>
+        <label>Logo (PNG, JPEG, WebP or SVG, under 150 KB)</label>
+        <div class="row" style="align-items:center"><div class="logo ${b.logoUrl ? 'logo-img' : ''}" id="logoprev">${b.logoUrl ? `<img src="${esc(b.logoUrl)}" alt="" />` : esc(b.logoText)}</div>
+          <input id="logofile" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="flex:1" />
+          ${b.logoUrl ? '<button type="button" class="btn btn-ghost btn-sm" id="logoclear">Remove</button>' : ''}</div>
+        <div class="row">
+          <div style="flex:1"><label>Phone</label><input name="phone" value="${esc(b.phone)}" /></div>
+          <div style="flex:1"><label>WhatsApp (digits)</label><input name="whatsapp" value="${esc(b.whatsapp)}" /></div>
+        </div>
+        <div class="row">
+          <div style="flex:1"><label>Email</label><input name="email" type="email" value="${esc(b.email)}" /></div>
+          <div style="flex:1"><label>M-Pesa Paybill</label><input name="paybill" value="${esc(b.paybill)}" /></div>
+        </div>
+        <label>Site-visit pickup points (one per line)</label><textarea name="pickups" rows="3">${esc(b.siteVisitPickupPoints.join('\n'))}</textarea>
+        <label>Legal footer</label><textarea name="legalFooter" rows="2" maxlength="500">${esc(b.legalFooter)}</textarea>
+        <button class="btn" style="margin-top:.6rem">Save brand</button>
+      </form>
+    </section>
+    <section class="card">
+      <h3>Clik</h3>
+      <p class="small muted">Clik runs identity, consent, deals and chat for your buyers. Your listings sync to your business on Clik.</p>
+      <p>${c.enabled ? `<b>Connected</b> (${c.link === 'platform' ? 'linked through Kweli' : 'with an API key'}, ${esc(c.mode)} mode) · key ${esc(c.keyHint)}` : '<b>Not connected</b>'}</p>
+      <button class="btn btn-block" id="cliklink" ${c.platformAvailable ? '' : 'disabled'}>Connect your business to Clik</button>
+      ${c.platformAvailable ? '' : '<p class="small muted">One-click connection is coming soon. Until then, paste a Clik key from your business\'s Developers page on Clik (use a test key while you set up).</p>'}
+      <form id="clikkey" class="row" style="align-items:flex-end">
+        <div style="flex:1"><label>Clik API key</label><input name="key" type="password" autocomplete="off" placeholder="clik_test_…" /></div>
+        <button class="btn btn-sm">Save key</button>
+        ${c.keyHint ? '<button type="button" class="btn btn-ghost btn-sm" id="clikremove">Remove</button>' : ''}
+      </form>
+      ${c.enabled ? '<button class="btn btn-ghost btn-sm" id="cliksync" style="margin-top:.6rem">Sync listings to Clik now</button>' : ''}
+    </section>
+    <section class="card">
+      <h3>Team</h3>
+      <table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr></thead><tbody>
+      ${s.staff.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td>
+        <td>${u.email === me.email ? '<span class="small muted">you</span>' : `<button class="btn btn-ghost btn-sm" data-unstaff="${u.id}">Remove</button>`}</td></tr>`).join('')}
+      </tbody></table>
+      <p class="small muted">Owners manage settings and the team; sales staff work the pipeline; viewers can only look.</p>
+      <form id="addstaff">
+        <div class="row"><div style="flex:1"><label>Name</label><input name="name" required /></div><div style="flex:1"><label>Email</label><input name="email" type="email" required /></div></div>
+        <div class="row" style="align-items:flex-end">
+          <div style="flex:1"><label>Role</label><select name="role"><option value="sales">Sales</option><option value="viewer">Viewer</option><option value="owner">Owner</option></select></div>
+          <div style="flex:1"><label>First password (10+ characters)</label><input name="password" type="password" minlength="10" autocomplete="new-password" required /></div>
+          <button class="btn btn-sm">Add</button>
+        </div>
+      </form>
+    </section>
+  </div>`;
+
+  let logoUrl;
+  $('logofile').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    if (f.size > 150_000) return toast('That logo is over 150 KB. Use a smaller file.', 'error');
+    logoUrl = await readFile(f);
+    $('logoprev').className = 'logo logo-img';
+    $('logoprev').innerHTML = `<img src="${esc(logoUrl)}" alt="" />`;
+  };
+  if ($('logoclear')) $('logoclear').onclick = () => {
+    logoUrl = '';
+    $('logoprev').className = 'logo';
+    $('logoprev').textContent = b.logoText;
+  };
+  $('brand').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const body = { ...f, siteVisitPickupPoints: f.pickups.split('\n').map((x) => x.trim()).filter(Boolean) };
+    delete body.pickups;
+    if (logoUrl !== undefined) body.logoUrl = logoUrl;
+    try {
+      await call('/api/admin/settings/brand', { method: 'PUT', body });
+      toast('Brand saved', 'ok');
+      await loadBrand();
+      renderSettings();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  $('cliklink').onclick = async () => {
+    try {
+      const r = await call('/api/admin/clik/link', { method: 'POST' });
+      location.href = r.url;
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  $('clikkey').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await call('/api/admin/clik/key', { method: 'PUT', body: { key: new FormData(e.target).get('key') } });
+      toast('Clik key saved', 'ok');
+      renderSettings();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  if ($('clikremove')) $('clikremove').onclick = async () => {
+    if (!confirm('Disconnect Clik? Listings stay on Clik until you remove them there.')) return;
+    await call('/api/admin/clik/key', { method: 'PUT', body: { key: '' } }).catch((err) => toast(err.message, 'error'));
+    renderSettings();
+  };
+  if ($('cliksync')) $('cliksync').onclick = async () => {
+    try {
+      const r = await call('/api/admin/clik/sync', { method: 'POST' });
+      toast(`Synced: ${Object.entries(r).map(([k, v]) => `${v} ${k}`).join(', ') || 'nothing to send'}`, 'ok');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  $('addstaff').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await call('/api/admin/staff', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+      toast('Added. Share the first password with them privately.', 'ok');
+      renderSettings();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  document.querySelectorAll('[data-unstaff]').forEach((btn) => (btn.onclick = async () => {
+    if (!confirm('Remove this person from the team?')) return;
+    await call(`/api/admin/staff/${btn.dataset.unstaff}`, { method: 'DELETE' }).catch((err) => toast(err.message, 'error'));
+    renderSettings();
+  }));
+}
+
 (async () => {
   await loadBrand();
+  // Arriving from onboarding: swap the one-use code in the URL for a session, then drop it from the address bar.
+  const handoff = location.hash.match(/^#handoff=([\w-]+)/)?.[1];
+  if (handoff) {
+    history.replaceState(null, '', location.pathname);
+    try {
+      const r = await api('/api/admin/handoff', { method: 'POST', body: { code: handoff } });
+      token = r.token;
+      sessionStorage.setItem('kweli-staff', token);
+      tab = 'settings';
+    } catch (e) {
+      return login(e.message);
+    }
+  }
   token ? load().catch(() => {}) : login();
 })();

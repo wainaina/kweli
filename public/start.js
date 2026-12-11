@@ -1,0 +1,268 @@
+// Onboarding wizard: company → brand → first project → done. Nothing is saved until the last step.
+import { api, esc, kes, toast } from './common.js';
+
+const $ = (id) => document.getElementById(id);
+const state = {
+  step: 1,
+  company: { name: '', slug: '', phone: '', email: '' },
+  owner: { name: '', email: '', password: '' },
+  brand: { tagline: 'Walk through it in 3D before you visit. Reserve it with M-Pesa.', primaryColor: '#1f7a4d', accentColor: '#f2b632', logoText: '', logoUrl: '' },
+  project: { kind: 'land', source: 'layout', name: '', location: '', county: '', lat: -1.3, lon: 36.95, rotation: 0,
+    rows: 2, perRow: 10, plotWidthFt: 50, plotDepthFt: 100, price: 1500000, deposit_pct: 30, booking_fee: 50000, title_fee: 30000,
+    floors: 8, units: [{ type: '2 bedroom', area: 95, price: 9500000, rent: '' }, { type: '3 bedroom', area: 130, price: 14000000, rent: '' }], csv: '' },
+  skipProject: false,
+};
+const initials = (n) => n.replace(/\(.*?\)/g, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || 'K';
+
+function go(step) {
+  state.step = step;
+  document.querySelectorAll('.steps li').forEach((li) => li.setAttribute('aria-current', Number(li.dataset.step) === step ? 'step' : 'false'));
+  [null, company, brand, project][step]?.();
+  window.scrollTo(0, 0);
+}
+const bind = (form, obj) => form.querySelectorAll('[name]').forEach((el) => {
+  const k = el.name;
+  if (!(k in obj)) return;
+  const set = () => (obj[k] = el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value);
+  el.addEventListener('input', set);
+  el.addEventListener('change', set);
+});
+
+// ---------- 1. company ----------
+function company() {
+  const c = state.company;
+  const o = state.owner;
+  $('body').innerHTML = `
+    <h2>Your company</h2>
+    <form id="f">
+      <div class="grid2">
+        <div><label>Company name</label><input name="name" required value="${esc(c.name)}" placeholder="e.g. Baraka Land (test)" /></div>
+        <div><label>Web address</label><input name="slug" required value="${esc(c.slug)}" pattern="[a-z][a-z0-9-]{1,28}[a-z0-9]" />
+          <p class="hint" id="slughint"></p></div>
+        <div><label>Phone for buyers</label><input name="phone" value="${esc(c.phone)}" placeholder="+254 7…" /></div>
+        <div><label>Sales email</label><input name="email" type="email" value="${esc(c.email)}" /></div>
+      </div>
+      <h3>Your sign-in (you'll be the owner)</h3>
+      <div class="grid2">
+        <div><label>Your name</label><input name="oname" required value="${esc(o.name)}" /></div>
+        <div><label>Your email</label><input name="oemail" type="email" required value="${esc(o.email)}" autocomplete="username" /></div>
+        <div><label>Password (10+ characters)</label><input name="opassword" type="password" required minlength="10" value="${esc(o.password)}" autocomplete="new-password" /></div>
+      </div>
+      <div class="nav"><span></span><button class="btn">Next: brand</button></div>
+    </form>`;
+  const f = $('f');
+  bind(f, c);
+  f.oname.oninput = () => (o.name = f.oname.value);
+  f.oemail.oninput = () => (o.email = f.oemail.value);
+  f.opassword.oninput = () => (o.password = f.opassword.value);
+  let typedSlug = Boolean(c.slug);
+  let timer;
+  const check = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const q = typedSlug ? `slug=${encodeURIComponent(f.slug.value)}` : `name=${encodeURIComponent(f.name.value)}`;
+      const r = await api(`/api/platform/slug?${q}`).catch(() => null);
+      if (!r) return;
+      if (!typedSlug) f.slug.value = c.slug = r.slug;
+      $('slughint').innerHTML = r.available ? `<span class="ok">${esc(r.host)} is free</span>` : `<span class="bad">${esc(r.reason)}</span>`;
+      f.slug.setCustomValidity(r.available ? '' : r.reason);
+    }, 250);
+  };
+  f.name.addEventListener('input', check);
+  f.slug.addEventListener('input', () => ((typedSlug = true), check()));
+  if (c.name || c.slug) check();
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    if (!state.brand.logoText) state.brand.logoText = initials(c.name);
+    go(2);
+  };
+}
+
+// ---------- 2. brand ----------
+function brand() {
+  const b = state.brand;
+  $('body').innerHTML = `
+    <h2>Your brand</h2>
+    <div class="preview-bar" id="pv"></div>
+    <form id="f">
+      <div class="grid2">
+        <div><label>Main colour</label><input name="primaryColor" type="color" value="${esc(b.primaryColor)}" /></div>
+        <div><label>Accent colour</label><input name="accentColor" type="color" value="${esc(b.accentColor)}" /></div>
+        <div><label>Initials (if no logo)</label><input name="logoText" maxlength="3" value="${esc(b.logoText)}" /></div>
+        <div><label>Logo (PNG, JPEG, WebP or SVG, under 150 KB)</label><input id="logo" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" /></div>
+      </div>
+      <label>Tagline</label><input name="tagline" maxlength="160" value="${esc(b.tagline)}" />
+      <div class="nav"><button type="button" class="btn btn-ghost" id="back">Back</button><button class="btn">Next: first project</button></div>
+    </form>`;
+  const f = $('f');
+  bind(f, b);
+  const paint = () => ($('pv').innerHTML = `<div class="pl" style="background:${esc(b.primaryColor)}">${b.logoUrl ? `<img src="${esc(b.logoUrl)}" alt="" />` : esc(b.logoText)}</div>
+    <div><b>${esc(state.company.name)}</b><div class="small muted">${esc(b.tagline)}</div></div>
+    <span class="btn btn-sm" style="margin-left:auto;background:${esc(b.accentColor)};color:#222">Book a site visit</span>`);
+  f.addEventListener('input', paint);
+  $('logo').onchange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > 150_000) return toast('That logo is over 150 KB. Use a smaller file.', 'error');
+    const r = new FileReader();
+    r.onload = () => ((b.logoUrl = r.result), paint());
+    r.readAsDataURL(file);
+  };
+  paint();
+  $('back').onclick = () => go(1);
+  f.onsubmit = (e) => (e.preventDefault(), go(3));
+}
+
+// ---------- 3. first project ----------
+const LAND_CSV = 'number,size_label,area_m2,price,polygon\nBL001,1/8 acre,465,1450000,\nBL002,1/8 acre,465,1450000,\nBL003,1/4 acre,929,2700000,';
+const APT_CSV = 'floor,unit,type,area_m2,price,rent_monthly\n1,A,2 bedroom,95,9500000,\n1,B,3 bedroom,130,14000000,\n2,A,2 bedroom,95,9600000,\n2,B,3 bedroom,130,14100000,85000';
+
+function project() {
+  const p = state.project;
+  const apt = p.kind === 'apartments';
+  const csv = p.source === 'csv';
+  $('body').innerHTML = `
+    <h2>Your first project</h2>
+    <form id="f">
+      <div class="seg" role="radiogroup" aria-label="Kind">
+        <label><input type="radio" name="kind" value="land" ${!apt ? 'checked' : ''} /> Land (plots)</label>
+        <label><input type="radio" name="kind" value="apartments" ${apt ? 'checked' : ''} /> Apartments</label>
+      </div>
+      <div class="grid2">
+        <div><label>Project name</label><input name="name" required value="${esc(p.name)}" /></div>
+        <div><label>Where (area, road)</label><input name="location" required value="${esc(p.location)}" /></div>
+        <div><label>County</label><input name="county" required value="${esc(p.county)}" /></div>
+        <div class="row"><div style="flex:1"><label>Latitude</label><input name="lat" type="number" step="0.000001" value="${p.lat}" /></div>
+          <div style="flex:1"><label>Longitude</label><input name="lon" type="number" step="0.000001" value="${p.lon}" /></div>
+          <div style="flex:1"><label>Turn (°)</label><input name="rotation" type="number" step="1" value="${p.rotation}" /></div></div>
+      </div>
+      <p class="hint">Tip: in Google Maps, right-click the site to copy its latitude and longitude.</p>
+      <div class="seg" role="radiogroup" aria-label="How">
+        <label><input type="radio" name="source" value="layout" ${!csv ? 'checked' : ''} /> ${apt ? 'Stacking plan' : 'Lay out plots'}</label>
+        <label><input type="radio" name="source" value="csv" ${csv ? 'checked' : ''} /> Import a CSV</label>
+      </div>
+      <div id="how"></div>
+      <svg id="plan" role="img" aria-label="Preview of the layout"></svg>
+      <p class="hint" id="summary"></p>
+      <div class="nav"><button type="button" class="btn btn-ghost" id="back">Back</button>
+        <span><button type="button" class="btn btn-ghost" id="skip">Skip for now</button> <button class="btn" id="create">Create my site</button></span></div>
+    </form>`;
+  const how = $('how');
+  if (csv) {
+    how.innerHTML = `<label>${apt ? 'One row per unit: floor, unit, type, area_m2, price, rent_monthly (blank if for sale)' : 'One row per plot: number, size_label, area_m2, price, polygon ("lon lat; lon lat; …" from the surveyor, or blank for placeholders)'}</label>
+      <textarea name="csv" rows="8">${esc(p.csv || (apt ? APT_CSV : LAND_CSV))}</textarea>
+      <input type="file" id="csvfile" accept=".csv,text/csv" />`;
+    if (!p.csv) p.csv = apt ? APT_CSV : LAND_CSV;
+  } else if (apt) {
+    how.innerHTML = `<div class="grid2"><div><label>Floors</label><input name="floors" type="number" min="1" max="60" value="${p.floors}" /></div></div>
+      <label>Units on a typical floor (higher floors are priced a little higher)</label>
+      <div id="units">${p.units.map((u, i) => `<div class="unitrow" data-i="${i}">
+        <div><input data-k="type" value="${esc(u.type)}" aria-label="Type" /></div>
+        <div><input data-k="area" type="number" value="${u.area}" aria-label="Size m²" /></div>
+        <div><input data-k="price" type="number" value="${u.price}" aria-label="Price" /></div>
+        <div><input data-k="rent" type="number" value="${u.rent}" placeholder="Rent / month" aria-label="Rent a month, if to let" /></div>
+        <button type="button" class="btn btn-ghost btn-sm" data-del="${i}" aria-label="Remove unit">✕</button></div>`).join('')}</div>
+      <button type="button" class="btn btn-ghost btn-sm" id="addunit">Add a unit</button>`;
+  } else {
+    how.innerHTML = `<div class="grid2">
+      <div class="row"><div style="flex:1"><label>Rows</label><input name="rows" type="number" min="1" max="20" value="${p.rows}" /></div>
+        <div style="flex:1"><label>Plots per row</label><input name="perRow" type="number" min="1" max="60" value="${p.perRow}" /></div></div>
+      <div class="row"><div style="flex:1"><label>Plot width (ft)</label><input name="plotWidthFt" type="number" value="${p.plotWidthFt}" /></div>
+        <div style="flex:1"><label>Plot depth (ft)</label><input name="plotDepthFt" type="number" value="${p.plotDepthFt}" /></div></div>
+      <div><label>Cash price per plot (KES)</label><input name="price" type="number" value="${p.price}" /></div>
+      <div class="row"><div style="flex:1"><label>Deposit %</label><input name="deposit_pct" type="number" value="${p.deposit_pct}" /></div>
+        <div style="flex:1"><label>Booking fee</label><input name="booking_fee" type="number" value="${p.booking_fee}" /></div>
+        <div style="flex:1"><label>Title fee</label><input name="title_fee" type="number" value="${p.title_fee}" /></div></div>
+    </div><p class="hint">This makes a starting layout. Replace it with the surveyor's plot outlines (CSV) before you sell.</p>`;
+  }
+  const f = $('f');
+  bind(f, p);
+  f.querySelectorAll('[name=kind],[name=source]').forEach((r) => r.addEventListener('change', () => {
+    if (r.name === 'kind') p.csv = '';
+    project();
+  }));
+  f.querySelectorAll('.unitrow input').forEach((el) => el.addEventListener('input', () => {
+    const u = p.units[el.closest('.unitrow').dataset.i];
+    u[el.dataset.k] = el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value;
+  }));
+  f.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => (p.units.length > 1 && p.units.splice(b.dataset.del, 1), project())));
+  if ($('addunit')) $('addunit').onclick = () => (p.units.length < 12 && p.units.push({ type: '2 bedroom', area: 95, price: 9500000, rent: '' }), project());
+  if ($('csvfile')) $('csvfile').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (file) ((p.csv = await file.text()), project());
+  };
+  let timer;
+  const refresh = () => {
+    clearTimeout(timer);
+    timer = setTimeout(preview, 300);
+  };
+  f.addEventListener('input', refresh);
+  preview();
+  $('back').onclick = () => go(2);
+  $('skip').onclick = () => {
+    if (confirm('Create the site without a project? You can add projects later with Kweli support.')) create(true);
+  };
+  f.onsubmit = (e) => (e.preventDefault(), create(false));
+}
+
+const projectBody = () => {
+  const p = state.project;
+  return { ...p, units: p.units.map((u) => ({ ...u, rent: u.rent || null })) };
+};
+
+async function preview() {
+  const svg = $('plan');
+  if (!svg) return;
+  let r;
+  try {
+    r = await api('/api/platform/preview', { method: 'POST', body: { ...projectBody(), name: state.project.name || 'Preview', location: state.project.location || '-', county: state.project.county || '-' } });
+  } catch (e) {
+    svg.innerHTML = '';
+    $('summary').innerHTML = `<span class="bad">${esc(e.message)}</span>`;
+    return;
+  }
+  // Draw in local metres so shapes keep their proportions.
+  const lat0 = r.project.center_lat;
+  const k = Math.cos((lat0 * Math.PI) / 180);
+  const xy = ([lon, lat]) => [(lon - r.project.center_lon) * 111320 * k, -(lat - lat0) * 111320];
+  const groundFloor = r.plots.filter((p) => p.floor == null || p.floor === 1);
+  const shapes = [r.project.boundary, ...r.project.roads, ...groundFloor.map((p) => p.polygon)].flat().map(xy);
+  const xs = shapes.map((p) => p[0]);
+  const ys = shapes.map((p) => p[1]);
+  const pad = 6;
+  svg.setAttribute('viewBox', `${Math.min(...xs) - pad} ${Math.min(...ys) - pad} ${Math.max(...xs) - Math.min(...xs) + 2 * pad} ${Math.max(...ys) - Math.min(...ys) + 2 * pad}`);
+  const path = (poly) => poly.map(xy).map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join('') + 'Z';
+  const color = state.brand.primaryColor;
+  svg.innerHTML = `<path d="${path(r.project.boundary)}" fill="none" stroke="#9aa" stroke-dasharray="3 2" stroke-width=".6" />
+    ${r.project.roads.map((rd) => `<path d="${path(rd)}" fill="#d8d2c4" />`).join('')}
+    ${groundFloor.map((p) => `<path d="${path(p.polygon)}" fill="${esc(color)}" fill-opacity=".25" stroke="${esc(color)}" stroke-width=".5"><title>${esc(p.number)} · ${esc(kes(p.price))}</title></path>`).join('')}`;
+  const apt = r.project.kind === 'apartments';
+  const prices = r.plots.map((p) => p.price);
+  $('summary').textContent = `${r.plots.length} ${apt ? `units on ${r.project.building?.floors} floors (floor plan shown)` : 'plots'} · ${kes(Math.min(...prices))} to ${kes(Math.max(...prices))}`;
+}
+
+// ---------- 4. create ----------
+async function create(skip) {
+  const btn = $('create');
+  btn.disabled = true;
+  btn.textContent = 'Creating…';
+  try {
+    const r = await api('/api/platform/signup', { method: 'POST', body: {
+      company: state.company, owner: state.owner, brand: state.brand, project: skip ? null : projectBody() } });
+    state.step = 4;
+    document.querySelectorAll('.steps li').forEach((li) => li.setAttribute('aria-current', li.dataset.step === '4' ? 'step' : 'false'));
+    $('body').innerHTML = `
+      <h2>Your site is ready</h2>
+      <p>${r.listings ? `${r.listings} listings are live on ` : 'Your site is live at '}<a href="${esc(r.site)}" target="_blank" rel="noopener">${esc(r.site)}</a>.</p>
+      <p>Next, in your staff area: connect your business to Clik, add your team, and check the brand.</p>
+      <p><a class="btn" href="${esc(r.admin)}">Open my staff area</a></p>
+      <p class="hint">The button signs you in once and works for 5 minutes. After that, sign in with your email and password at ${esc(r.site)}/admin.html.</p>`;
+  } catch (e) {
+    toast(e.message, 'error');
+    btn.disabled = false;
+    btn.textContent = 'Create my site';
+    if (/web address|company name|email|password/i.test(e.message)) go(1);
+  }
+}
+
+go(1);

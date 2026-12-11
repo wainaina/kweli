@@ -22,13 +22,16 @@
     .tabs button[aria-selected="true"] { background: var(--brand); color: #fff; }
     .events { font-size: .82rem; max-height: 220px; overflow-y: auto; }
     .events div { padding: .25rem 0; border-bottom: 1px dashed var(--line); }
+    .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: .8rem; align-items: start; }
+    .settings-grid h3 { margin-top: 0; }
+    .settings-grid textarea { width: 100%; font: inherit; }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="logo" data-brand="logo"></div>
     <div><div class="brandname" data-brand="name"></div><div class="tagline">Sales pipeline</div></div>
-    <nav><a class="btn btn-ghost btn-sm" href="/" target="_blank">Public site</a><button class="btn btn-ghost btn-sm" id="logout" hidden>Sign out</button></nav>
+    <nav><span class="small muted" id="who"></span><a class="btn btn-ghost btn-sm" href="/" target="_blank">Public site</a><button class="btn btn-ghost btn-sm" id="logout" hidden>Sign out</button></nav>
   </header>
   <main class="page wide" id="page"></main>
   <div class="modal" id="modal" hidden><div class="card" id="modalcard" style="width:min(640px,100%)"></div></div>

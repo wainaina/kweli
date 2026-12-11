@@ -22,17 +22,32 @@ export async function loadBrand() {
   r.setProperty('--brand', b.primaryColor);
   r.setProperty('--accent', b.accentColor);
   document.querySelectorAll('[data-brand="name"]').forEach((el) => (el.textContent = b.companyName));
-  document.querySelectorAll('[data-brand="logo"]').forEach((el) => (el.textContent = b.logoText));
+  document.querySelectorAll('[data-brand="logo"]').forEach((el) => {
+    // An uploaded logo (a data: image, checked on the server) or the company's initials.
+    if (b.logoUrl) {
+      const img = document.createElement('img');
+      img.src = b.logoUrl;
+      img.alt = b.companyName;
+      el.replaceChildren(img);
+      el.classList.add('logo-img');
+    } else el.textContent = b.logoText;
+  });
   document.querySelectorAll('[data-brand="tagline"]').forEach((el) => (el.textContent = b.tagline));
   document.querySelectorAll('[data-brand="phone"]').forEach((el) => {
     el.textContent = b.phone;
-    el.href = 'tel:' + b.phone.replace(/\s/g, '');
+    el.href = 'tel:' + String(b.phone || '').replace(/\s/g, '');
   });
   document.querySelectorAll('[data-brand="whatsapp"]').forEach((el) => (el.href = `https://wa.me/${b.whatsapp}`));
   const banner = document.querySelector('[data-brand="banner"]');
   if (banner) {
     banner.textContent = b.demoBanner || '';
     banner.hidden = !b.demoBanner;
+  }
+  if (b.legalFooter && !document.querySelector('.legal-footer')) {
+    const f = document.createElement('footer');
+    f.className = 'legal-footer';
+    f.textContent = b.legalFooter;
+    document.body.append(f);
   }
   document.title = `${document.title} · ${b.companyName}`;
   return b;
