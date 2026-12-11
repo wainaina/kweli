@@ -721,4 +721,11 @@ window.__kweli = { viewer, state };
       if (params.get('action') === 'visit') openVisitForm(u);
     }
   }
+  // Back from Clik ("Back to <company>" after Commit, Rent or Book): Clik adds clik_deal and clik_status.
+  if (params.get('clik_status') === 'started' && /^deal_[0-9a-f]{24}$/.test(params.get('clik_deal') || '')) {
+    toast('Your deal has started on Clik. Follow every step under My account.', 'ok');
+    params.delete('clik_deal');
+    params.delete('clik_status');
+    history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`);
+  }
 })().catch((e) => toast(e.message, 'error'));

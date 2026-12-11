@@ -291,7 +291,7 @@ async function renderClikPart(id) {
       ${t.clikUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(t.clikUrl)}" target="_blank" rel="noopener">Open in Clik ↗</a>` : ''}</div>` : ''}
     <div class="section-title"><h4>Chat on Clik</h4><span class="xs muted">Your replies show on Clik as the company, via Kweli</span></div>
     ${c.chatError ? `<div class="alert alert-warn">${esc(c.chatError)}</div>` : chatHtml(c.messages, { mine: 'business', empty: 'No messages yet. Say hello to the buyer.' })}
-    ${canEdit() ? `<form class="composer" id="clikchat"><label class="sr-only" for="chattext">Message</label><input id="chattext" name="text" maxlength="4000" placeholder="Reply to the buyer…" autocomplete="off" required /><button class="btn btn-sm">Send</button></form>` : ''}`;
+    ${canEdit() ? `<form class="composer" id="clikchat"><label class="sr-only" for="chattext">Message</label><input id="chattext" name="text" maxlength="4000" placeholder="Reply to the buyer…" autocomplete="off" /><label class="btn btn-ghost btn-sm" title="Attach an image or a PDF (up to 10 MB)">${icon('doc', 14)}<span class="sr-only">Attach a file</span><input type="file" name="file" accept="image/jpeg,image/png,image/webp,image/gif,application/pdf" hidden /></label><button class="btn btn-sm">Send</button></form><p class="xs muted" id="chatfile" hidden></p>` : ''}`;
   scrollChat(box);
   box.querySelectorAll('[data-clik]').forEach((b) => (b.onclick = async () => {
     if (b.dataset.clik === 'withdraw' && !confirm('Withdraw this offer on Clik? The buyer will see it is no longer open.')) return;
@@ -307,12 +307,25 @@ async function renderClikPart(id) {
     }
   }));
   const form = $('clikchat');
+  if (form) form.file.onchange = () => {
+    const f = form.file.files[0];
+    $('chatfile').hidden = !f;
+    $('chatfile').textContent = f ? `Attached: ${f.name}` : '';
+  };
   if (form) form.onsubmit = async (e) => {
     e.preventDefault();
-    const btn = form.querySelector('button');
+    const btn = form.querySelector('button:not([type=button])') || form.querySelector('button');
+    const file = form.file.files[0];
+    if (!file && !form.text.value.trim()) return toast('Write a message or attach a file', 'error');
+    if (file && file.size > 10 * 1048576) return toast('Files go up to 10 MB', 'error');
     btn.disabled = true;
     try {
-      await call(`/api/admin/deals/${id}/clik/messages`, { method: 'POST', body: { text: form.text.value } });
+      if (file) {
+        const res = await fetch(`/api/admin/deals/${id}/clik/attachments`, { method: 'POST', body: file,
+          headers: { 'Content-Type': file.type, Authorization: `Bearer ${token}`, 'X-File-Name': encodeURIComponent(file.name), 'X-Message': encodeURIComponent(form.text.value.trim()) } });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(out.error || `Upload failed (${res.status})`);
+      } else await call(`/api/admin/deals/${id}/clik/messages`, { method: 'POST', body: { text: form.text.value } });
       renderClikPart(id);
     } catch (err) {
       toast(err.message, 'error');

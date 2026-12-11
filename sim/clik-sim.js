@@ -64,11 +64,11 @@ function buildMoney(listing, options) {
   return { stages: ['booking', 'stay'], payments: [leg('booking', 'Booking', 'per_unit', nights * price, { due_stage: 'booking' })], nights };
 }
 
-export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '', webhook = null, stagedMoney = false, propertySale = false, stateFile = '' } = {}) {
+export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '', webhook = null, stagedMoney = false, propertySale = false, stateFile = '', localWebhooks = false } = {}) {
   const state = {
     platformKey: 'clik_test_platformkey_' + hex(8),
     platformName: 'Kweli',
-    platformScopes: ['platform:manage'],
+    platformScopes: ['platform:manage', 'webhooks:manage'], // like Kweli's key on live Clik
     propertySale,
     stagedMoney,
     sessions: new Map(),     // pls_ → link session
@@ -82,6 +82,7 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
     clients: new Map(),      // oc_test_ → sign-in client
     codes: new Map(),        // clik_ac_ → { client, cus, redirect_uri, challenge, nonce, scope, exp }
     tokens: new Map(),       // clik_at_ → { client, cus, scope, exp }
+    endpoints: new Map(),    // we_ → webhook endpoint registered by API (#694): { id, url, events, secret, connect? }
     events: [],              // sent webhook events (newest last)
     calls: [],
   };
@@ -130,12 +131,25 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
     if (!c) {
       c = { id: 'cus_' + hex(12), business: biz, pid, status: 'active', shared_fields: fields, connected_at: now() };
       state.customers.set(c.id, c);
+      emit(biz, 'customer.connected', { object: 'customer', id: c.id, status: 'active', shared_fields: c.shared_fields });
     } else {
+      const was = c.status;
+      const before = c.shared_fields.join();
       c.status = 'active';
       c.shared_fields = [...new Set([...c.shared_fields, ...fields])];
+      if (was !== 'active') emit(biz, 'customer.connected', { object: 'customer', id: c.id, status: 'active', shared_fields: c.shared_fields });
+      else if (before !== c.shared_fields.join()) emit(biz, 'customer.updated', { object: 'customer', id: c.id, status: 'active', shared_fields: c.shared_fields, changed_fields: fields });
     }
     save();
     return c;
+  }
+  /** The customer disconnects from the business on Clik. */
+  function revokeCustomer(id) {
+    const c = state.customers.get(id);
+    if (!c || c.status !== 'active') return;
+    Object.assign(c, { status: 'revoked', revoked_at: now() });
+    emit(c.business, 'customer.revoked', { object: 'customer', id: c.id, status: 'revoked' });
+    save();
   }
   const customerView = (c) => {
     if (c.status !== 'active') return { object: 'customer', id: c.id, livemode: false, status: 'revoked', connected_at: c.connected_at, revoked_at: c.revoked_at };
@@ -148,27 +162,45 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
   };
 
   // ---------------- webhooks (platform deliveries carry the business tag) ----------------
+  // Like Clik (0571, 0598, 0592): a linked business's event reaches the platform only if the link grants a
+  // scope for that family; chat text only with chat:read. platform.business.updated (biz = null) is the
+  // platform's own and carries no `business` tag.
+  const FAMILY = [['customer.', ['customers:read']], ['listing.', ['listings:read', 'listings:write']], ['deal.', ['deals:read', 'deals:write']],
+    ['payment.', ['deals:read', 'deals:write']], ['chat.', ['chat:read', 'chat:write']]];
   function emit(biz, type, data) {
-    const ev = { id: 'evt_' + hex(12), type, livemode: false, business: biz, occurred_at: now(), data: { ...data } };
+    const ev = { id: 'evt_' + hex(12), type, livemode: false, ...(biz && { business: biz }), occurred_at: now(), data: { ...data } };
     if (data.object === 'deal') ev.data.resource_url = `${base}/api/v1/deals/${data.id}`;
     if (data.object === 'listing') ev.data.resource_url = `${base}/api/v1/listings/${data.id}`;
+    if (data.object === 'platform_business') ev.data.resource_url = `${base}/api/v1/platform/businesses/${data.id}`;
     state.events.push(ev);
     if (state.events.length > 500) state.events.shift();
-    if (webhook?.url) deliver(ev, 1);
+    const link = biz ? state.businesses.get(biz) : null;
+    const grants = (t) => !link || (FAMILY.find(([f]) => t.startsWith(f))?.[1] || []).some((s) => link.scopes?.includes(s));
+    if (!grants(type)) return ev;
+    let out = ev;
+    if (type === 'chat.message.created') {
+      const { message, ...thin } = ev.data;
+      out = link?.scopes?.includes('chat:read') && message ? ev : { ...ev, data: thin };
+    }
+    if (webhook?.url) deliver(out, 1, webhook);
+    for (const e of state.endpoints.values()) if (e.events.includes(type)) deliver(out, 1, e);
     return ev;
   }
-  function deliver(ev, attempt) {
+  /** platform.business.updated (#699): a link was made, suspended, resumed or revoked. */
+  const businessChanged = (b, action, changedBy = 'platform') =>
+    emit(null, 'platform.business.updated', { object: 'platform_business', id: b.id, business: b.id, external_id: b.external_id, status: b.status, revoked_by: b.revoked_by || null, changed_by: changedBy, action });
+  function deliver(ev, attempt, target) {
     const body = JSON.stringify(ev);
     const t = Math.floor(Date.now() / 1000);
-    const sig = `t=${t},v1=${crypto.createHmac('sha256', webhook.secret).update(`${t}.${body}`).digest('hex')}`;
-    const u = new URL(webhook.url);
-    const req = http.request({ host: webhook.connect || u.hostname, port: u.port || 80, method: 'POST', path: u.pathname,
+    const sig = `t=${t},v1=${crypto.createHmac('sha256', target.secret).update(`${t}.${body}`).digest('hex')}`;
+    const u = new URL(target.url);
+    const req = http.request({ host: target.connect || u.hostname, port: u.port || 80, method: 'POST', path: u.pathname,
       headers: { Host: u.host, 'Content-Type': 'application/json', 'X-Clik-Event': ev.type, 'Clik-Signature': sig, 'Content-Length': Buffer.byteLength(body) } }, (res) => {
       res.resume();
       ev.delivered = res.statusCode;
-      if (res.statusCode >= 500 && attempt < 5) setTimeout(() => deliver(ev, attempt + 1), 1000 * 2 ** attempt);
+      if (res.statusCode >= 500 && attempt < 5) setTimeout(() => deliver(ev, attempt + 1, target), 1000 * 2 ** attempt);
     });
-    req.on('error', () => attempt < 5 && setTimeout(() => deliver(ev, attempt + 1), 1000 * 2 ** attempt));
+    req.on('error', () => attempt < 5 && setTimeout(() => deliver(ev, attempt + 1, target), 1000 * 2 ** attempt));
     req.end(body);
   }
 
@@ -192,6 +224,7 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
       deposit_return: listing.listing_class === 'long_rental' ? null : undefined,
     };
     const d = { business: biz, view, thread: `${biz}:${cus}` };
+    log(d, 'deal.created', via === 'api' ? 'business' : 'customer');
     state.deals.set(id, d);
     emit(biz, 'deal.created', { object: 'deal', id, listing: listing.id, customer: cus });
     save();
@@ -209,12 +242,19 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
     emit(d.business, 'deal.updated', { object: 'deal', id: d.view.id, reason });
     save();
   }
+  /** Clik's deal timeline (#696, GET /api/v1/deals/:id/timeline): what happened, oldest first. */
+  function log(d, kind, side, extra = {}) {
+    (d.log ||= []).push({ id: 'tle_' + hex(12), object: 'timeline_entry', at: now(), kind, actor: { side }, ...extra });
+  }
+  const payView = (p) => ({ key: p.key, label: p.label, kind: p.kind, status: p.status, amount: p.amount, currency: p.currency, paid_via: p.paid_via });
+  const docView = (x) => ({ id: x.id, type: x.type, title: x.title, sha256: x.sha256 });
   function openStage(d, i) {
     const v = d.view;
     const s = v.stages[i];
     if (!s) return;
     s.status = 'open';
     s.opened_at = now();
+    log(d, 'stage.opened', 'clik', { stage: { key: s.key, status: 'open', opened_at: s.opened_at, completed_at: null } });
     for (const p of v.payments.filter((x) => x.due_stage === s.key && x.status === 'pending')) {
       p.status = 'due';
       p.due_at ||= day(now(), 7);
@@ -231,15 +271,18 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
       const p = v.approvals.parties.find((x) => x.side === side);
       p.approved = true;
       p.approved_at = now();
+      log(d, 'terms.approved', side, { terms: { version: v.terms_version } });
       v.state = 'in_review';
       v.terms_status = 'under_consensus';
       if (v.approvals.parties.every((x) => x.approved)) {
         v.approvals.status = 'agreed';
         v.terms_status = 'agreed';
         v.state = 'agreed';
+        log(d, 'terms.agreed', 'clik', { terms: { version: v.terms_version } });
         updated(d, 'terms');
         if (!state.stagedMoney) return 'agreed (staged money is off, so it can not run)';
         v.state = 'active';
+        log(d, 'deal.started', 'clik');
         for (const pay of v.payments) pay.status = 'pending';
         openStage(d, 0);
         updated(d, 'deal');
@@ -253,6 +296,8 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
       const v = d.view;
       if (!['draft', 'in_review', 'agreed'].includes(v.state)) return 'terms are locked once the deal runs';
       v.terms_version += 1;
+      log(d, 'terms.version', by === 'customer' ? 'customer' : 'business', { terms: { version: v.terms_version } });
+      log(d, 'terms.proposed', by === 'customer' ? 'customer' : 'business', { terms: { version: v.terms_version } });
       v.terms_status = 'proposed';
       v.state = 'in_review';
       v.approvals.status = 'open';
@@ -272,7 +317,9 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
       v.documents = v.documents.filter((x) => x.type !== 'official_search');
       v.documents.push({ id: crypto.randomUUID(), type: 'official_search', title: 'Official land search', sha256: hex(32), added_at: now(), outcome: 'clear',
         searched_on: now().slice(0, 10), recorded_by: 'provider', confirmed_by: 'buyer', confirmed_at: now(), subject: `LR ${l?.lr_number || ''}`.trim() });
-      updated(d, 'official_search');
+      log(d, 'document.added', 'business', { document: docView(v.documents.at(-1)) });
+      log(d, 'gate.satisfied', 'customer', { gate: { kind: 'official_search', stage: v.stages.find((s) => s.status === 'open')?.key || null } });
+      updated(d, 'document');
       return 'official search recorded: clear';
     },
     pay(d, { leg } = {}) {
@@ -282,14 +329,16 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
       p.status = p.channel === 'outside' ? 'confirmed' : 'held';
       p.paid_via = p.channel === 'outside' ? 'outside' : 'in_app';
       p.paid_at = now();
+      log(d, 'payment.paid', 'customer', { payment: payView(p) });
       emit(d.business, 'payment.paid', { object: 'deal_payment', deal: v.id, payment: p.key, amount: p.amount, currency: p.currency, paid_via: p.paid_via });
       updated(d, 'payment');
       return `${p.label} paid (pretend)`;
     },
     document(d, { title = 'Signed sale agreement', type = 'contract' } = {}) {
       d.view.documents.push({ id: crypto.randomUUID(), type, title, sha256: hex(32), added_at: now() });
-      save();
-      return `${title} added (Clik sends no event for documents)`;
+      log(d, 'document.added', 'business', { document: docView(d.view.documents.at(-1)) });
+      updated(d, 'document'); // #696: deal.updated with reason document
+      return `${title} added`;
     },
     // Complete the open stage: its payments are paid and its search is done first, as the gates need.
     advance(d) {
@@ -302,17 +351,20 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
       for (const p of v.payments.filter((x) => x.due_stage === s.key && !['held', 'confirmed', 'released', 'paid_through'].includes(x.status))) actions.pay(d, { leg: p.key });
       s.status = 'complete';
       s.completed_at = now();
+      log(d, 'stage.completed', 'clik', { stage: { key: s.key, status: 'complete', opened_at: s.opened_at, completed_at: s.completed_at } });
       for (const p of v.payments.filter((x) => x.status === 'held')) {
         p.status = 'released';
+        log(d, 'payment.released', 'clik', { payment: payView(p) });
         emit(d.business, 'payment.released', { object: 'deal_payment', deal: v.id, payment: p.key, amount: p.amount, currency: p.currency, paid_via: p.paid_via });
       }
       if (i + 1 < v.stages.length) {
         openStage(d, i + 1);
-        updated(d, 'deal');
+        updated(d, 'stage');
         return `${s.key} complete; ${v.stages[i + 1].key} open`;
       }
       v.state = 'completed';
-      updated(d, 'deal');
+      log(d, 'deal.completed', 'clik');
+      updated(d, 'stage');
       const l = listingOf(d);
       if (l && ['land_sale', 'property_sale'].includes(l.listing_class)) {
         l.status = 'sold';
@@ -342,7 +394,7 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
     list.push(m);
     state.messages.set(d.thread, list);
     // Clik sends one event per deal linked to the thread (known Clik behaviour).
-    for (const x of state.deals.values()) if (x.thread === d.thread) emit(x.business, 'chat.message.created', { object: 'message', id: m.id, deal: x.view.id, from, resource_url: `${base}/api/v1/deals/${x.view.id}/messages` });
+    for (const x of state.deals.values()) if (x.thread === d.thread) emit(x.business, 'chat.message.created', { object: 'message', id: m.id, deal: x.view.id, from, resource_url: `${base}/api/v1/deals/${x.view.id}/messages`, message: m });
     save();
     return m;
   }
@@ -389,8 +441,11 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
   };
 
   const server = http.createServer(async (req, res) => {
-    let raw = '';
-    for await (const c of req) raw += c;
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const buf = Buffer.concat(chunks);
+    const multipart = /^multipart\/form-data/.test(req.headers['content-type'] || '');
+    const raw = multipart ? '' : buf.toString('utf8');
     const url = new URL(req.url, 'http://x');
     if (!base) base = `http://${req.headers.host}`;
     const p = url.pathname;
@@ -530,6 +585,38 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
         return json(res, 200, claims(t.cus, t.scope));
       }
 
+      // ---------- webhook endpoints by API (#694), with the platform's own key ----------
+      if (p.startsWith('/api/v1/webhook-endpoints') && auth === state.platformKey) {
+        if (!state.platformScopes.includes('webhooks:manage')) return err(res, 403, 'insufficient_scope', "This API key is missing the 'webhooks:manage' scope.");
+        const pub = (e) => ({ id: e.id, object: 'webhook_endpoint', url: e.url, events: e.events, livemode: false, secret_hint: e.secret.slice(-4), created_at: e.created_at });
+        if (p === '/api/v1/webhook-endpoints' && req.method === 'GET') return json(res, 200, { object: 'list', data: [...state.endpoints.values()].map(pub) });
+        if (p === '/api/v1/webhook-endpoints' && req.method === 'POST') {
+          const local = /^http:\/\/(([a-z0-9-]+\.)*localhost|127\.0\.0\.1)(:\d+)?\//.test(String(data?.url));
+          if (!/^https:\/\/[^/?#@\s]+/.test(String(data?.url)) && !(localWebhooks && local)) return err(res, 400, 'invalid_url', '`url` must be an https:// URL.');
+          if (/^https:\/\/(([a-z0-9-]+\.)*localhost|127\.0\.0\.1)/.test(String(data.url))) return err(res, 400, 'unsafe_url', '`url` must be a public host.');
+          const events = data.events;
+          if (!Array.isArray(events) || !events.length || new Set(events).size !== events.length) return err(res, 400, 'invalid_events', '`events` must be a non-empty list of distinct event types.');
+          const cover = (t) => (t.startsWith('platform.') ? ['platform:manage'] : FAMILY.find(([f]) => t.startsWith(f))?.[1] || []).some((s) => state.platformScopes.includes(s));
+          const bad = events.filter((t) => !cover(t));
+          if (bad.length) return err(res, 403, 'event_not_permitted', "This API key's scopes don't cover one or more of these events.", { events: bad });
+          if (state.endpoints.size >= 10) return err(res, 409, 'limit_reached', 'You already have 10 webhook endpoints in this environment.');
+          const e = { id: 'we_' + hex(16), url: data.url, events, secret: 'whsec_' + hex(24), created_at: now(), connect: webhook?.connect };
+          state.endpoints.set(e.id, e);
+          return json(res, 201, { ...pub(e), secret: e.secret });
+        }
+        const e = state.endpoints.get((p.match(/^\/api\/v1\/webhook-endpoints\/(we_[0-9a-f]{32})/) || [])[1]);
+        if (!e) return err(res, 404, 'not_found', 'No such webhook endpoint.');
+        if (p.endsWith('/rotate-secret') && req.method === 'POST') {
+          e.secret = 'whsec_' + hex(24);
+          return json(res, 200, { ...pub(e), secret: e.secret });
+        }
+        if (req.method === 'DELETE') {
+          state.endpoints.delete(e.id);
+          return json(res, 200, { id: e.id, object: 'webhook_endpoint', deleted: true });
+        }
+        return json(res, 200, pub(e));
+      }
+
       // ---------- platform (the platform's own key) ----------
       if (p.startsWith('/api/v1/platform/')) {
         if (auth !== state.platformKey) return err(res, 401, 'invalid_api_key', 'Invalid API key.');
@@ -611,6 +698,7 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
             Object.assign(b, { status: 'revoked', revoked_at: now(), revoked_by: 'platform', key: null });
             for (const [k, v] of state.keys) if (v === b.id) state.keys.delete(k);
           } else return err(res, 404, 'not_found', 'Unknown action.');
+          businessChanged(b, { suspend: 'suspended', resume: 'resumed', revoke: 'revoked' }[action]);
           save();
           return json(res, 200, bizView(b));
         }
@@ -640,14 +728,24 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
             continue;
           }
           const id = prev?.id || 'lst_' + hex(12);
+          // #695 / #697: media and return_url never reject a listing; what can't be used is skipped with a warning.
+          const warnings = [];
+          const okMedia = (u) => /^https:\/\/[a-z0-9.-]+\.[a-z][a-z0-9-]*(?::\d+)?(\/|$)/i.test(String(u)) && !/localhost/i.test(String(u));
+          const media = Array.isArray(l.media) ? l.media.filter((x) => okMedia(x?.url) && ['photo', 'tour', 'plan'].includes(x?.kind)).slice(0, 30) : [];
+          if (Array.isArray(l.media) && media.length < l.media.length) warnings.push(`media: ${l.media.length - media.length} item(s) skipped (not an https web address, or kind not photo, tour or plan).`);
+          let returnUrl = null;
+          if (l.return_url) {
+            if (/^https:\/\/|^http:\/\/(([a-z0-9-]+\.)*localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(String(l.return_url))) returnUrl = String(l.return_url);
+            else warnings.push('return_url: not used (must be https; http only to localhost for test listings).');
+          }
           const commit = ['land_sale', 'long_rental', ...(state.propertySale ? ['property_sale'] : [])].includes(l.listing_class);
           const book = l.listing_class === 'short_stay';
           const status = prev?.kept_sold ? 'sold' : l.status || 'available';
-          const next = { ...l, object: 'listing', id, status, kept_sold: prev?.kept_sold, price: typeof l.price === 'object' ? l.price : { amount: l.price, currency: l.currency || 'KES', unit: { long_rental: 'month', short_stay: 'night' }[l.listing_class] || 'total' },
+          const next = { ...l, media, return_url: returnUrl, object: 'listing', id, status, kept_sold: prev?.kept_sold, price: typeof l.price === 'object' ? l.price : { amount: l.price, currency: l.currency || 'KES', unit: { long_rental: 'month', short_stay: 'night' }[l.listing_class] || 'total' },
             livemode: false, commit_url: commit ? `${base}/commit/${id}` : null, book_url: book ? `${base}/book/${id}` : null };
           const same = prev && JSON.stringify({ ...prev, updated_at: 0 }) === JSON.stringify({ ...next, updated_at: 0 });
           state.listings.set(k, next);
-          out.push({ external_id: l.external_id, id, result: !prev ? 'created' : same ? 'unchanged' : 'updated' });
+          out.push({ external_id: l.external_id, id, result: !prev ? 'created' : same ? 'unchanged' : 'updated', ...(warnings.length && { warnings }) });
           if (!same) emit(biz, prev ? 'listing.updated' : 'listing.created', { object: 'listing', id, external_id: l.external_id, status });
         }
         save();
@@ -697,11 +795,19 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
         if (created && data.drafting_mode) deal.view.drafting_mode = data.drafting_mode;
         return json(res, created ? 201 : 200, deal.view);
       }
-      if ((m = p.match(/^\/api\/v1\/deals\/(deal_[0-9a-f]{24})(?:\/(send|withdraw|messages))?$/))) {
+      if ((m = p.match(/^\/api\/v1\/deals\/(deal_[0-9a-f]{24})(?:\/(send|withdraw|messages|timeline))?$/))) {
         const d = state.deals.get(m[1]);
         if (!d || d.business !== biz) return err(res, 404, 'not_found', 'No such deal.');
         const v = d.view;
         if (!m[2]) return json(res, 200, v);
+        if (m[2] === 'timeline') {
+          const all = d.log || [];
+          const after = url.searchParams.get('starting_after');
+          if (after && !/^tle_[0-9a-f]{24}$/.test(after)) return err(res, 400, 'invalid_cursor', '`starting_after` must be a timeline entry id.');
+          const from = after ? all.findIndex((e) => e.id === after) + 1 : 0;
+          const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
+          return json(res, 200, { object: 'list', data: all.slice(from, from + limit), has_more: all.length > from + limit });
+        }
         if (m[2] === 'send') {
           if (v.withdrawn_at) return err(res, 409, 'withdrawn', 'This deal was withdrawn.');
           if (!state.stagedMoney) return err(res, 409, 'not_ready', 'This deal can not be sent yet.', { problems: ['staged deal money (money.legs / money.payer_kind) is not switched on yet'] });
@@ -715,6 +821,7 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
           if (['agreed', 'active', 'completed'].includes(v.state)) return err(res, 409, 'already_agreed', 'The deal is already agreed.');
           if (!v.withdrawn_at) {
             Object.assign(v, { state: 'withdrawn', withdrawn_at: now(), terms_status: 'withdrawn' });
+            log(d, 'deal.withdrawn', 'business');
             if (v.booking) v.booking.held = false;
             emit(biz, 'deal.withdrawn', { object: 'deal', id: v.id });
             save();
@@ -724,9 +831,24 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
         const c = state.customers.get(v.customer);
         if (!c || c.status !== 'active') return err(res, 404, 'not_found', 'No chat for this deal.');
         if (req.method === 'POST') {
-          const text = String(data?.text || '').trim();
-          if (!text || text.length > 4000) return err(res, 400, 'invalid_request', 'Write a message (up to 4000 characters).');
-          return json(res, 201, postMessage(d, { text, from: 'business', via_api: true }));
+          // #698: JSON { text?, attachment_url?, attachment_name? } or multipart { text?, file } (an image or a PDF, up to 10 MB).
+          let text = String(data?.text || '').trim();
+          let attachment = null;
+          if (multipart) {
+            const form = await new Response(buf, { headers: { 'content-type': req.headers['content-type'] } }).formData();
+            text = String(form.get('text') || '').trim();
+            const f = form.get('file');
+            if (f && typeof f === 'object') {
+              if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'].includes(f.type)) return err(res, 415, 'unsupported_file', 'Send an image or a PDF.');
+              if (f.size > 10 * 1048576) return err(res, 413, 'file_too_large', 'Files go up to 10 MB.');
+              attachment = { name: f.name, mime: f.type, size: f.size };
+            }
+          } else if (data?.attachment_url) {
+            if (!/^https:\/\//.test(String(data.attachment_url)) || /localhost|127\.0\.0\.1/.test(String(data.attachment_url))) return err(res, 400, 'unsafe_url', 'attachment_url must be a public https address.');
+            return err(res, 422, 'attachment_unreachable', 'The sandbox does not fetch files; upload it as multipart `file`.');
+          }
+          if ((!text && !attachment) || text.length > 4000) return err(res, 400, 'invalid_request', 'Send text, a file, or both.');
+          return json(res, 201, postMessage(d, { text, from: 'business', via_api: true, attachment }));
         }
         const before = url.searchParams.get('before');
         const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 50));
@@ -749,6 +871,7 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
     }
     Object.assign(b, { status: 'active', scopes: s.scopes || b.scopes, connected_at: now(), revoked_at: null, revoked_by: null });
     Object.assign(s, { status: 'completed', business: b.id, completed_at: now() });
+    businessChanged(b, 'linked', 'business');
     save();
     return b.id;
   }
@@ -770,7 +893,8 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
         <p>State: <b>${esc(v.state)}</b> · KES ${v.price.amount.toLocaleString('en-KE')}</p>
         <ol class="stages">${v.stages.map((s) => `<li class="${s.status}">${esc(s.key.replace(/_/g, ' '))} <span class="muted">${esc(s.status.replace('_', ' '))}</span></li>`).join('')}</ol>
         <div class="row">${v.approvals.parties.find((x) => x.side === 'customer')?.approved || ['active', 'completed', 'withdrawn', 'cancelled'].includes(v.state) ? '' : act('approve', 'Agree to these terms')}
-          ${['draft', 'in_review'].includes(v.state) ? act('propose', 'Ask for a lower price', `<input type="hidden" name="price" value="${Math.round(v.price.amount * 0.95)}">`) : ''}</div></div>
+          ${['draft', 'in_review'].includes(v.state) ? act('propose', 'Ask for a lower price', `<input type="hidden" name="price" value="${Math.round(v.price.amount * 0.95)}">`) : ''}</div>
+        ${listingOf(d)?.return_url ? (() => { const u = new URL(listingOf(d).return_url); u.searchParams.set('clik_deal', v.id); u.searchParams.set('clik_status', 'started'); return `<p><a class="btn" href="${esc(u.toString())}">← Back to ${esc(b.name)}</a></p>`; })() : ''}</div>
       <h3>Chat with ${esc(b.name)}</h3>
       <div class="chat">${msgs.map((x) => `<div class="msg ${x.from}"><b>${x.from === 'customer' ? 'You' : esc(b.name)}</b>${x.via ? ` <span class="muted">via ${esc(x.via)}</span>` : ''}<div>${esc(x.text || '')}</div></div>`).join('') || '<p class="muted">No messages yet.</p>'}</div>
       <form method="post" action="/sim/api/deals/${v.id}/message" class="row"><input type="hidden" name="back" value="${back}"><input name="text" placeholder="Write to ${esc(b.name)}" required style="flex:1"><button class="btn">Send</button></form>`, { cobrand: b.name });
@@ -827,6 +951,13 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
       Object.assign(state.deals.get(id).view, fields);
     },
     events: () => state.events,
+    /** A customer disconnects from a business on Clik (customer.revoked). */
+    revokeCustomer: (id) => revokeCustomer(id),
+    endpoints: () => [...state.endpoints.values()],
+    /** The platform key's own scopes (Clik checks an API endpoint's events against them). */
+    setPlatformScopes(s) {
+      state.platformScopes = s;
+    },
     /** Where to send signed webhooks: { url, secret, connect? (an address to connect to instead of the URL's host) }. */
     setWebhook(w) {
       webhook = w;

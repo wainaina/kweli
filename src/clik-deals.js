@@ -67,7 +67,7 @@ const parse = (s) => {
 };
 
 /** The deal as the timeline shows it, for staff (`side: 'business'`) or the buyer (`side: 'customer'`). */
-export function timeline(deal, { side = 'business', events = [] } = {}) {
+export function timeline(deal, { side = 'business', events = [], entries = null } = {}) {
   if (!deal) return null;
   const t = TEMPLATES[deal.template] || { label: deal.template || 'Deal', sides: { customer: 'Customer', business: 'Company' }, stages: {} };
   const stages = (deal.stages || []).map((s) => {
@@ -94,7 +94,40 @@ export function timeline(deal, { side = 'business', events = [] } = {}) {
     next: nextStep(deal, t, side), moneyNote: MONEY_NOTE, clikUrl: baseUrl() ? `${baseUrl()}/deals` : '',
     progress: stages.length ? Math.round((stages.filter((s) => s.status === 'complete').length / stages.length) * 100) : 0,
     events,
+    // Clik's own record of the deal, when it could be read (live Clik and the sandbox both have it).
+    history: entries ? history(entries, deal.template, { side }) : null,
   };
+}
+
+/**
+ * Clik's deal timeline (GET /api/v1/deals/:id/timeline, #696) in plain words, newest first.
+ * Rebuilt by Clik from its records: a stage or payment shows only its latest time.
+ */
+export function history(entries, template, { side = 'business' } = {}) {
+  const t = TEMPLATES[template] || { sides: { customer: 'Buyer', business: 'Company' }, stages: {} };
+  const stage = (k) => (t.stages[k] || [])[0] || String(k || '').replace(/_/g, ' ');
+  const who = (a) => (a?.side === 'clik' ? 'Clik' : a?.side === side ? (side === 'customer' ? 'You' : t.sides.business) : t.sides[a?.side] || '');
+  const money = (p) => (p?.amount != null ? ` (${p.currency || 'KES'} ${Number(p.amount).toLocaleString('en-KE')})` : '');
+  const say = {
+    'deal.created': () => 'Deal created',
+    'terms.version': (e) => `Terms version ${e.terms?.version ?? ''}`.trim(),
+    'terms.proposed': () => 'New terms proposed',
+    'terms.changes_requested': () => 'Changes asked for',
+    'terms.declined': () => 'Terms declined',
+    'terms.approved': () => 'Agreed the terms',
+    'terms.agreed': () => 'Terms agreed by both sides',
+    'deal.started': () => 'Deal started',
+    'stage.opened': (e) => `${stage(e.stage?.key)} opened`,
+    'stage.completed': (e) => `${stage(e.stage?.key)} complete`,
+    'gate.satisfied': (e) => `${String(e.gate?.kind || 'Check').replace(/_/g, ' ')} done${e.gate?.stage ? ` (${stage(e.gate.stage)})` : ''}`,
+    'document.added': (e) => `Document added: ${e.document?.title || String(e.document?.type || '').replace(/_/g, ' ')}`,
+    'payment.paid': (e) => `${e.payment?.label || 'Payment'} paid${money(e.payment)}`,
+    'payment.released': (e) => `${e.payment?.label || 'Payment'} released${money(e.payment)}`,
+    'payment.refunded': (e) => `${e.payment?.label || 'Payment'} refunded${money(e.payment)}`,
+    'deal.withdrawn': () => 'Offer withdrawn',
+    'deal.completed': () => 'Deal completed',
+  };
+  return (entries || []).filter((e) => say[e.kind]).map((e) => ({ id: e.id, at: e.at, kind: e.kind, who: who(e.actor), text: say[e.kind](e) })).reverse();
 }
 
 /** One sentence on what happens next, from the point of view of `side`. */

@@ -50,8 +50,12 @@ test('link states: not connected → waiting → connected (with Sign in with Cl
   assert.deepEqual(client.redirect_uris.includes(`http://${MLI}:${h.port}/clik/auth/callback`), true);
   assert.equal((await h.request(MLI, 'GET', '/api/brand')).body.signInWithClik, true);
 
-  // Let the sync the link started finish first: a call still in flight while suspended would answer "suspended".
+  // Let the sync the link started, and the webhooks it raised, finish first: a call still in flight while
+  // suspended would answer "suspended".
   await (await import('../src/clik.js')).syncChanged('mlima');
+  const hooks = await import('../src/clik-webhooks.js');
+  for (let i = 0; i < 200 && !clik.events().every((e) => e.delivered); i++) await new Promise((ok) => setTimeout(ok, 10));
+  await hooks.drain();
   // Suspended on Clik (ops or the platform): seen at the next look.
   clik.state.businesses.get(biz).status = 'suspended';
   await h.db.run("UPDATE tenants SET clik_biz_checked_at = now() - interval '2 minutes' WHERE id = 'mlima'");
@@ -309,7 +313,11 @@ test('Clik check: says per feature what this Clik can do, for super-admin only, 
   assert.equal(r.status, 200);
   const st = Object.fromEntries(r.body.features.map((f) => [f.id, f.state]));
   for (const id of ['listings', 'deals', 'platform', 'usage', 'signin']) assert.equal(st[id], 'live', id);
-  assert.equal(st['webhook-endpoints'], 'missing', 'not in Clik yet');
+  for (const id of ['webhook-endpoints', 'timeline', 'media', 'return-url', 'attachments']) assert.equal(st[id], 'live', id);
+  // Pushed events need an endpoint, and an endpoint needs a public https address: none in the tests.
+  const bs = r.body.features.find((f) => f.id === 'business-status');
+  assert.equal(bs.state, 'waiting');
+  assert.match(bs.needs, /PUBLIC_BASE_URL/);
   assert.equal(st.money, 'missing', 'staged money is off');
   assert.doesNotMatch(JSON.stringify(r.body), /clik_test_/, 'no key leaves the server');
   // A Clik without Sign in with Clik configured answers 503 + Retry-After: "waiting", with what Clik must do.
@@ -332,6 +340,129 @@ test('Clik check: says per feature what this Clik can do, for super-admin only, 
   } finally {
     process.env.CLIK_URL = url;
     await new Promise((ok) => fake.close(ok));
+  }
+});
+
+test('listings carry the company\'s links: "Back to" on any test key, media only from a public site', async () => {
+  const { siteLinks } = await import('../src/clik.js');
+  const plot = { id: 'p1', number: 'A1', tour: 'two-bed' };
+  const project = { id: 'proj', name: 'Proj (test)' };
+  const local = siteLinks(plot, project, { url: 'http://mlima.localhost:4300', public: false });
+  assert.equal(local.return_url, 'http://mlima.localhost:4300/?project=proj&unit=p1');
+  assert.equal(local.media, undefined, "Clik's customers can't open a laptop's site");
+  assert.deepEqual(siteLinks(plot, project, { url: 'http://mlima.localhost:4300', public: false }, { live: true }), {}, 'live keys need https');
+  const pub = siteLinks(plot, project, { url: 'https://homes.example', public: true });
+  assert.deepEqual(pub.media.map((m) => m.kind), ['tour', 'plan']);
+  assert.equal(pub.media[0].url, 'https://homes.example/tour.html?unit=p1');
+  // In the sandbox every listing now has its return link, and Clik's deal page offers "Back to".
+  const l = clik.listingFor(biz, 'menengai-view-MV002');
+  assert.match(l.return_url, /^http:\/\/mlima\.localhost:\d+\/\?project=menengai-view&unit=menengai-view-MV002$/);
+  const page = await (await fetch(`${clik.url}/deals/${deal}?as=p1`)).text();
+  assert.match(page, /Back to Mlima/);
+  assert.match(page, /clik_deal=deal_[0-9a-f]{24}&amp;clik_status=started/);
+});
+
+test("Clik's own record of the deal: the timeline, in plain words, for staff and the buyer", async () => {
+  const t = (await h.request(MLI, 'GET', `/api/admin/deals/${kdeal}/clik`, { token: sales })).body.timeline;
+  assert.ok(t.history?.length > 5, 'timeline read from Clik');
+  const texts = t.history.map((x) => x.text);
+  assert.ok(texts.includes('Deal created'));
+  assert.ok(texts.includes('Terms agreed by both sides'));
+  assert.ok(texts.some((x) => /^Title search complete$/.test(x)), texts.join(' | '));
+  assert.ok(texts.some((x) => /^Document added: /.test(x)));
+  assert.ok(texts.some((x) => /^Deposit paid \(KES /.test(x)));
+  assert.equal(t.history[0].text, 'Deal completed', 'newest first');
+  // A document added on Clik now raises deal.updated (reason document): staff see it in the deal's history.
+  clik.actions.document(deal, { title: 'Title deed copy (test)', type: 'title_deed' });
+  await drain();
+  const ev = await h.db.all("SELECT note FROM events WHERE deal_id = ? AND kind = 'clik' ORDER BY id DESC LIMIT 5", [kdeal]);
+  assert.ok(ev.some((e) => /a document was added/.test(e.note)), JSON.stringify(ev));
+});
+
+test('chat: staff send a file (multipart to Clik), the event brings the message text, files show by name', async () => {
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082', 'hex');
+  const send = (raw, type, name, token = sales) => h.request(MLI, 'POST', `/api/admin/deals/${kdeal}/clik/attachments`,
+    { raw, token, headers: { 'Content-Type': type, 'X-File-Name': encodeURIComponent(name), 'X-Message': encodeURIComponent('Site plan attached (test)') } });
+  assert.equal((await send(png, 'image/png', 'plan.png', view)).status, 403, 'viewers only look');
+  assert.equal((await send(Buffer.from('MZ'), 'application/x-msdownload', 'a.exe')).status, 400);
+  const r = await send(png, 'image/png', 'site plan (test).png');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const msgs = clik.state.messages.get([...clik.state.deals.values()].find((x) => x.view.id === deal).thread);
+  const m = msgs.at(-1);
+  assert.deepEqual([m.text, m.attachment.name, m.attachment.mime, m.attachment.size], ['Site plan attached (test)', 'site plan (test).png', 'image/png', png.length]);
+  const chat = (await h.request(MLI, 'GET', `/api/admin/deals/${kdeal}/clik`, { token: sales })).body.messages;
+  assert.equal(chat.at(-1).attachment.name, 'site plan (test).png');
+  // A customer message: the webhook carries its text (the link grants chat:read), so no chat read is needed.
+  const calls = clik.state.calls.length;
+  clik.actions.message(deal, { text: 'Is the title search back? (test)' });
+  await drain();
+  const ev = clik.events().filter((e) => e.type === 'chat.message.created').at(-1);
+  assert.equal(ev.data.message.text, 'Is the title search back? (test)');
+  assert.ok(!clik.state.calls.slice(calls).some((c) => /\/messages$/.test(c)), 'Kweli did not read the chat');
+  const note = await h.db.get("SELECT body FROM notifications WHERE tenant_id = 'mlima' AND kind = 'message' ORDER BY id DESC LIMIT 1");
+  assert.equal(note.body, 'Is the title search back? (test)');
+});
+
+test('customer.* events keep the connected buyers in step; a buyer who disconnects is no longer offered', async () => {
+  const c = clik.customerFor(biz, 'p3');
+  await drain();
+  const row = await h.db.get("SELECT status, name FROM clik_customers WHERE tenant_id = 'mlima' AND customer = ?", [c.id]);
+  assert.equal(row?.status, 'completed', 'customer.connected reached Kweli');
+  assert.ok(row.name.endsWith('(test)'), row.name);
+  clik.revokeCustomer(c.id);
+  await drain();
+  assert.equal((await h.db.get("SELECT status FROM clik_customers WHERE tenant_id = 'mlima' AND customer = ?", [c.id])).status, 'revoked');
+  const o = (await h.request(MLI, 'GET', '/api/admin/clik/offer-options', { token: own })).body;
+  assert.ok(!o.customers.some((x) => x.id === c.id), 'not offered after disconnecting');
+});
+
+test('webhook endpoint by API: only events the platform key covers; the stored secret verifies deliveries; link changes are pushed', async () => {
+  const ep = await import('../src/clik-endpoints.js');
+  const { signWebhook } = await import('./mock-clik.js');
+  delete process.env.PUBLIC_BASE_URL;
+  await assert.rejects(ep.register(), /no public https address/);
+  process.env.PUBLIC_BASE_URL = 'https://kweli.example';
+  try {
+    // Kweli's key on live Clik holds platform:manage and webhooks:manage: only platform.business.updated.
+    const r = await ep.register();
+    assert.deepEqual(r.endpoint.events, ['platform.business.updated']);
+    assert.ok(r.leftOut.includes('deal.updated') && r.leftOut.includes('customer.connected'));
+    assert.equal(r.endpoint.url, 'https://kweli.example/api/clik/webhooks');
+    const saved = await h.db.get("SELECT value FROM platform_settings WHERE key = 'clik_webhook_endpoint'");
+    assert.doesNotMatch(saved.value, /whsec_/, 'the secret is stored sealed');
+    assert.equal((await ep.current()).hasSecret, true);
+    await assert.rejects(ep.register(), /already delivers/);
+    // A delivery signed with that secret is accepted (and the .env secret still is).
+    const secret = clik.endpoints()[0].secret;
+    clik.state.businesses.get(biz).status = 'suspended';
+    const body = JSON.stringify({ id: 'evt_' + 'a'.repeat(24), type: 'platform.business.updated', livemode: false, occurred_at: new Date().toISOString(),
+      data: { object: 'platform_business', id: biz, business: biz, external_id: 'mlima', status: 'suspended', revoked_by: null, changed_by: 'ops', action: 'platform_suspended' } });
+    const post = (raw, sig) => h.request(P, 'POST', '/api/clik/webhooks', { raw, headers: { 'Clik-Signature': sig } });
+    assert.equal((await post(body, signWebhook(body, 'whsec_wrong_' + 'x'.repeat(20)))).status, 400);
+    assert.equal((await post(body, signWebhook(body, secret))).status, 200);
+    await drain();
+    assert.equal((await tenant()).clik_biz_status, 'suspended', 'pushed: no five-minute wait');
+    clik.state.businesses.get(biz).status = 'active';
+    const back = body.replace('a'.repeat(24), 'b'.repeat(24)).replace('"suspended"', '"active"');
+    assert.equal((await post(back, signWebhook(back, secret))).status, 200);
+    await drain();
+    assert.equal((await tenant()).clik_biz_status, 'active');
+    // With the scopes for them, every event is subscribed; rotating keeps Kweli's copy in step.
+    const id = clik.endpoints()[0].id;
+    await ep.remove(id);
+    assert.equal(await ep.current(), null);
+    clik.setPlatformScopes(['platform:manage', 'webhooks:manage', 'listings:read', 'deals:read', 'chat:read', 'customers:read']);
+    const all = await ep.register();
+    assert.deepEqual(all.leftOut, []);
+    assert.equal(all.endpoint.events.length, ep.EVENTS.length);
+    const before = (await ep.loadSecrets())[0];
+    await ep.rotate(all.endpoint.id);
+    assert.notEqual((await ep.loadSecrets())[0], before);
+    assert.equal((await ep.loadSecrets())[0], clik.endpoints()[0].secret);
+    await ep.remove(all.endpoint.id);
+  } finally {
+    delete process.env.PUBLIC_BASE_URL;
+    clik.setPlatformScopes(['platform:manage', 'webhooks:manage']);
   }
 });
 

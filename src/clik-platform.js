@@ -54,10 +54,14 @@ async function call(method, path, body) {
     const type = json?.error?.type || '';
     const err = new SalesError(`Clik: ${WORDS[type] || json?.error?.message || `HTTP ${res.status}`}`, res.status >= 500 ? 502 : res.status === 404 ? 404 : 400);
     err.clikType = type;
+    err.clikStatus = res.status;
+    err.events = json?.error?.events || json?.events || [];
     throw err;
   }
   return json;
 }
+/** The platform key's own calls, for the other platform modules (webhook endpoints). */
+export const platformCall = call;
 
 /** Store a business key Clik handed us (encrypted, bound to the tenant). */
 async function storeKey(tenantId, business, apiKey) {
@@ -165,8 +169,12 @@ export async function setBusinessStatus(tenant, action) {
 /** The tenant's link as Clik sees it now; also remembered on the tenant (suspended or revoked by the owner, say). */
 export async function refreshBusiness(tenant) {
   if (!BIZ.test(String(tenant.clik_business || '')) || !available()) return null;
+  const started = new Date();
   const b = await call('GET', `/api/v1/platform/businesses/${tenant.clik_business}`);
-  await db.run('UPDATE tenants SET clik_biz_status = ?, clik_revoked_by = ?, clik_biz_checked_at = now() WHERE id = ?', [b.status, b.revoked_by || '', tenant.id]);
+  // Only if nothing newer was learnt meanwhile (a slow read must not undo a later one).
+  const w = await db.get('UPDATE tenants SET clik_biz_status = ?, clik_revoked_by = ?, clik_biz_checked_at = now() WHERE id = ? AND (clik_biz_checked_at IS NULL OR clik_biz_checked_at <= ?) RETURNING id',
+    [b.status, b.revoked_by || '', tenant.id, started.toISOString()]);
+  if (!w) return b;
   // Disconnected on Clik's side (Clik sends no event for it): the stored key is dead, so drop it.
   if (b.status === 'revoked') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', oidc_client_id = '', oidc_redirects = '[]' WHERE id = ?", [tenant.id]);
   return b;

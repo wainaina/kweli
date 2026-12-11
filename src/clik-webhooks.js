@@ -3,7 +3,11 @@
 // Kweli registers ONE endpoint on its own Clik account: POST /api/clik/webhooks on the platform.
 // Clik sends it the events of every linked business, each tagged `business: biz_…`:
 //   listing.created|updated, deal.created|updated|sent|withdrawn, payment.due|paid|released|refunded,
-//   chat.message.created.
+//   chat.message.created (with the message itself when the link grants chat:read, #698),
+//   customer.connected|updated|revoked (#693).
+// Plus platform.business.updated (#699) on Kweli's own account: a link was made, suspended, resumed or
+// revoked. It has no `business` tag; data.id is the business. The endpoint is registered by API
+// (src/clik-endpoints.js) or in Clik's developer settings.
 // Payloads are thin ({ id, type, livemode, business, occurred_at, data: { object, id, … } }): we
 // read the current state from Clik with that business's own key, so an old or reordered event can
 // never move anything backwards on its own.
@@ -22,10 +26,13 @@ import * as clik from './clik.js';
 import { getTenant } from './tenants.js';
 import { newRef, logEvent } from './sales.js';
 import * as clikDeals from './clik-deals.js';
+import * as clikPlatform from './clik-platform.js';
+import { storedSecrets, pushes } from './clik-endpoints.js';
 
 export const TOLERANCE_SECONDS = 300;
 const MAX_ATTEMPTS = 5;
-const secretsList = () => String(process.env.CLIK_WEBHOOK_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean);
+// From .env, and the one Kweli stored when it registered its endpoint by API (both work during a rotation).
+const secretsList = () => [...String(process.env.CLIK_WEBHOOK_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean), ...storedSecrets()];
 export const configured = () => secretsList().length > 0;
 
 /** Check a Clik-Signature header against the raw body. */
@@ -57,7 +64,8 @@ export async function receive(rawBody, headers) {
     return { status: 400, body: { error: 'invalid_json' } };
   }
   if (!/^evt_[A-Za-z0-9]{6,64}$/.test(String(ev.id || '')) || typeof ev.type !== 'string') return { status: 400, body: { error: 'invalid_event' } };
-  const business = /^biz_[0-9a-f]{24}$/.test(String(ev.business || '')) ? ev.business : '';
+  const tagged = ev.type === 'platform.business.updated' ? ev.data?.id : ev.business;
+  const business = /^biz_[0-9a-f]{24}$/.test(String(tagged || '')) ? tagged : '';
   const tenant = business ? await db.get('SELECT id FROM tenants WHERE clik_business = ?', [business]) : null;
   const row = await db.get(
     `INSERT INTO clik_events (id, tenant_id, business, type, livemode, payload, status, occurred_at)
@@ -98,13 +106,20 @@ async function processPending() {
 /** Apply one event for its tenant. Returns true, or a reason it was ignored. */
 async function handle(tenant, ev) {
   const d = ev.data || {};
+  if (ev.type === 'platform.business.updated') {
+    // Thin: read the business back (the order of events can't move it the wrong way).
+    const b = await clikPlatform.refreshBusiness(tenant);
+    return b ? true : 'not a platform link';
+  }
+  if (ev.type.startsWith('customer.')) return customerEvent(tenant, ev.type, d);
   if (ev.type.startsWith('listing.')) return d.id ? syncListing(tenant, await clik.getListing(tenant, d.id)) : 'no listing id';
   if (ev.type.startsWith('deal.') || ev.type.startsWith('payment.') || ev.type.startsWith('chat.')) {
     const dealId = d.object === 'deal' ? d.id : d.deal;
     if (!/^deal_[0-9a-f]{24}$/.test(String(dealId || ''))) return 'no deal id';
     if (ev.type === 'chat.message.created') return chatMessage(tenant, dealId, d);
     const deal = await clik.getDeal(tenant, dealId);
-    const note = ev.type.startsWith('payment.') ? `Clik: ${ev.type.replace('.', ' ')}${d.payment ? ` (${d.payment})` : ''}` : ev.type === 'deal.updated' && d.reason ? `Clik: deal updated (${d.reason})` : ev.type !== 'deal.updated' ? `Clik: ${ev.type.replace('.', ' ')}` : '';
+    const why = { stage: 'a stage moved', document: 'a document was added', terms: 'the terms changed', approval: 'an approval', state: 'the deal state changed' }[d.reason] || d.reason;
+    const note = ev.type.startsWith('payment.') ? `Clik: ${ev.type.replace('.', ' ')}${d.payment ? ` (${d.payment})` : ''}` : ev.type === 'deal.updated' && d.reason ? `Clik: deal updated (${why})` : ev.type !== 'deal.updated' ? `Clik: ${ev.type.replace('.', ' ')}` : '';
     return syncDeal(tenant, deal, note);
   }
   return `unhandled type ${ev.type}`;
@@ -137,8 +152,8 @@ async function chatMessage(tenant, dealId, d) {
   const t = tenant.id;
   const k = await db.get('SELECT id, customer_id, ref FROM deals WHERE tenant_id = ? AND clik_deal = ?', [t, dealId]);
   if (!k) return syncDeal(tenant, await clik.getDeal(tenant, dealId), '');
-  const page = await clik.listMessages(tenant, dealId, { limit: 20 }).catch(() => ({ data: [] }));
-  const m = (page.data || []).find((x) => x.id === d.id);
+  // #698: the message comes with the event when Kweli may read it; else read the chat.
+  const m = d.message?.id === d.id ? d.message : ((await clik.listMessages(tenant, dealId, { limit: 20 }).catch(() => ({ data: [] }))).data || []).find((x) => x.id === d.id);
   const text = m?.text || (m?.attachment ? `Sent a file: ${m.attachment.name}` : '');
   const from = d.from || m?.from;
   if (from === 'customer') {
@@ -147,6 +162,26 @@ async function chatMessage(tenant, dealId, d) {
   } else if (from === 'business') {
     await clikDeals.notify(db, { tenantId: t, audience: 'customer', dealId: k.id, customerId: k.customer_id, kind: 'message', title: `New message from ${tenant.name}`, body: text, dedupe: `msg:${d.id}` });
   }
+  return true;
+}
+
+/**
+ * A customer connected to the business, changed what they share, or disconnected (#693; the link must
+ * grant customers:read). Keeps New offer's list of connected buyers in step. Only field names come with
+ * the event, so the name is read from Clik.
+ */
+async function customerEvent(tenant, type, d) {
+  const t = tenant.id;
+  if (!/^cus_[0-9a-f]{24}$/.test(String(d.id || ''))) return 'no customer id';
+  if (type === 'customer.revoked') {
+    await db.run("UPDATE clik_customers SET status = 'revoked' WHERE tenant_id = ? AND customer = ?", [t, d.id]);
+    return true;
+  }
+  const c = await clik.getCustomer(tenant, d.id).catch(() => null);
+  const name = String(c?.name || '').slice(0, 120);
+  const known = await db.get('SELECT session_id FROM clik_customers WHERE tenant_id = ? AND customer = ? ORDER BY created_at DESC LIMIT 1', [t, d.id]);
+  if (known) await db.run("UPDATE clik_customers SET status = 'completed', name = CASE WHEN ? <> '' THEN ? ELSE name END WHERE tenant_id = ? AND session_id = ?", [name, name, t, known.session_id]);
+  else await db.run("INSERT INTO clik_customers (session_id, tenant_id, status, customer, name) VALUES (?, ?, 'completed', ?, ?) ON CONFLICT (session_id) DO NOTHING", [`event:${d.id}`, t, d.id, name]);
   return true;
 }
 
@@ -234,7 +269,10 @@ export const recent = (limit = 50) =>
  * deals and no events API, so this is the only way to see a deal a buyer started on Clik.
  * On when CLIK_POLL_DEALS=on, or when no webhook secret is set (CLIK_POLL_DEALS=off stops it).
  */
-export const pollWanted = () => (process.env.CLIK_POLL_DEALS === 'on' || (!configured() && process.env.CLIK_POLL_DEALS !== 'off'));
+const envSecret = () => Boolean(String(process.env.CLIK_WEBHOOK_SECRET || '').trim());
+// Deal events arrive by webhook only from an endpoint that subscribes to them (an API-registered one may
+// not: Clik limits it to the platform key's scopes).
+export const pollWanted = () => process.env.CLIK_POLL_DEALS === 'on' || (process.env.CLIK_POLL_DEALS !== 'off' && !envSecret() && !pushes('deal.updated'));
 const cursor = new Map(); // tenant id -> offset into its listings
 export async function pollDeals({ perTenant = 20 } = {}) {
   let seen = 0;

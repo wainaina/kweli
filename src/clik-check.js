@@ -2,6 +2,7 @@
 // Read-only: every probe is a GET. No key or secret is ever returned, only what Clik answered.
 // Kweli switches each feature on by itself once its probe passes; this says which and why not.
 import { baseUrl } from './clik.js';
+import { publicUrl } from './clik-endpoints.js';
 
 const KEY = /^clik_(test|live)_[A-Za-z0-9_-]{8,200}$/;
 
@@ -82,14 +83,37 @@ export async function check({ businessKey = '', platformKey = String(process.env
       notConfigured ? 'Clik sets CLIK_OIDC_SIGNING_KEY (an EC P-256 PKCS#8 key) on its server.' : undefined);
   }
 
-  // Things Kweli asked Clik for (docs/clik-integration.md, "What Kweli needs from Clik next"). Probed where a GET can tell.
-  const w = plat || biz ? await get('/api/v1/webhook-endpoints', plat || biz) : { status: 0 };
-  add('webhook-endpoints', 'Webhook endpoints set up by API', w.status === 200 ? 'live' : 'missing',
-    w.status === 200 ? 'Clik answers GET /api/v1/webhook-endpoints.' : 'Not in Clik yet: Kweli\'s endpoint is set up by hand on Clik.', w.status === 200 ? undefined : 'Clik gap 5.');
-  for (const [id, label, gap] of [
-    ['media', 'Listing photos on Clik', 1], ['return-url', 'Back to Kweli after Commit/Book', 2], ['timeline-events', 'Stage and document events', 3],
-    ['chat-text', 'Chat text in webhooks, attachments', 4], ['business-status', 'Business disconnected/suspended event', 6], ['customer-events', 'customer.* events for platforms', 7],
-  ]) add(id, label, 'missing', 'Not in Clik yet; Kweli works around it.', `Clik gap ${gap} (docs/clik-integration.md).`);
+  // What Kweli asked Clik for (#693–#699). Probed where a GET can tell.
+  const sample = biz ? await get('/api/v1/listings?limit=1', biz) : { status: 0 };
+  const l0 = sample.json?.data?.[0];
+  const fieldLive = (f) => sample.status === 200 && l0 && f in l0;
+  add('media', 'Listing media (walk-through, site plan) on Clik', fieldLive('media') ? 'live' : biz ? 'missing' : 'waiting',
+    fieldLive('media') ? 'Clik listings carry `media`. Clik links only to public https addresses, so a Kweli on a laptop sends none.' : 'Listings have no `media` field.', biz ? undefined : 'A Clik key.');
+  add('return-url', '"Back to the company" after Commit, Rent or Book', fieldLive('return_url') ? 'live' : biz ? 'missing' : 'waiting',
+    fieldLive('return_url') ? 'Clik listings carry `return_url` (http://…localhost accepted for test keys).' : 'Listings have no `return_url` field.', biz ? undefined : 'A Clik key.');
+  const tl = biz ? await get('/api/v1/deals/deal_000000000000000000000000/timeline?limit=1', biz) : { status: 0 };
+  const tlLive = tl.status === 200 || (tl.status === 404 && errType(tl) === 'not_found');
+  add('timeline', 'Deal timeline from Clik', tlLive ? 'live' : biz ? 'missing' : 'waiting', tlLive ? 'Clik answers GET /api/v1/deals/:id/timeline.' : `Timeline API: ${tl.status || tl.error || 'no key'}`);
+
+  const w = plat ? await get('/api/v1/webhook-endpoints', plat) : { status: 0 };
+  const eps = w.json?.data || [];
+  const ours = eps.find((e) => e.url === publicUrl());
+  add('webhook-endpoints', 'Webhook endpoint set up by API', w.status === 200 ? 'live' : 'missing',
+    w.status === 200 ? `Clik answers the webhook-endpoints API (${eps.length} endpoint${eps.length === 1 ? '' : 's'} registered by Kweli).` : `Webhook endpoints API: ${w.status || w.error || 'no platform key'}`);
+  const url = publicUrl();
+  const pushNeeds = !url ? 'A public https address for Kweli (PUBLIC_BASE_URL), then npm run clik:webhooks -- --register.' : !ours ? 'npm run clik:webhooks -- --register' : undefined;
+  const pushed = (type) => Boolean(ours?.events?.includes(type));
+  for (const [id, label, type, without, scope] of [
+    ['business-status', 'Link changes pushed (platform.business.updated)', 'platform.business.updated', 'Kweli checks each link every 5 minutes.'],
+    ['deal-events', 'Deal, stage and document events', 'deal.updated', 'Kweli reads deals from Clik every minute.', 'deals:read'],
+    ['chat-text', 'Chat text in chat.message.created', 'chat.message.created', 'Kweli reads the chat when it opens a deal.', 'chat:read'],
+    ['customer-events', 'customer.* events', 'customer.connected', "New offer reads Clik's list of connected buyers.", 'customers:read'],
+  ]) {
+    const live = pushed(type);
+    add(id, label, live ? 'live' : 'waiting', live ? `Registered for ${type}.` : `Clik has it; no endpoint of Kweli's receives it. ${without}`,
+      live ? undefined : [pushNeeds, scope ? `Kweli's platform key also needs ${scope} (Clik lets an endpoint subscribe only to events its key's scopes cover; today it has platform:manage and webhooks:manage).` : ''].filter(Boolean).join(' ') || undefined);
+  }
+  add('attachments', 'Files in the deal chat', biz ? 'live' : 'waiting', biz ? 'Staff send images and PDFs as multipart uploads; Clik lists each file by name and size.' : 'Needs a Clik key.');
 
   return { clik: host, checkedAt: new Date().toISOString(), features };
 }

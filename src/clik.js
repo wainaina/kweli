@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import { db } from './db.js';
 import * as secrets from './secrets.js';
 import { SalesError } from './sales.js';
+import { siteOrigin } from './tenants.js';
 
 export const baseUrl = () => String(process.env.CLIK_URL || '').replace(/\/+$/, '');
 const KEY = /^clik_(test|live)_[A-Za-z0-9_-]{8,200}$/;
@@ -117,12 +118,33 @@ export function listingClass(plot, project) {
 export const propertyType = (plot, project) => plot.property_type || (project.kind === 'houses' ? 'house' : project.kind === 'apartments' ? 'apartment' : undefined);
 const ACTION = { land_sale: 'commit', property_sale: 'commit', long_rental: 'rent', short_stay: 'book' };
 
+/**
+ * Links Clik shows with a listing (Clik #695, #697), all on the company's own site:
+ *   media       the 3D walk-through (tour) and the site plan (the map, opened on the unit). Clik only
+ *               links to media on a public https address, so a laptop's site sends none.
+ *   return_url  "Back to <company>" after Commit / Rent / Book: the unit on the map. Clik appends
+ *               clik_deal and clik_status=started. http://…localhost is accepted for test keys only.
+ */
+export function siteLinks(plot, project, site, { live = false } = {}) {
+  if (!site?.url) return {};
+  const unit = `${site.url}/?project=${encodeURIComponent(project.id)}&unit=${encodeURIComponent(plot.id)}`;
+  const out = {};
+  if (site.public || !live) out.return_url = unit;
+  if (site.public) {
+    out.media = [
+      ...(plot.tour ? [{ url: `${site.url}/tour.html?unit=${encodeURIComponent(plot.id)}`, kind: 'tour', caption: `3D walk-through of ${plot.number}` }] : []),
+      { url: unit, kind: 'plan', caption: `Site plan: where ${plot.number} sits in ${project.name}` },
+    ];
+  }
+  return out;
+}
+
 /** One plot or unit as a Clik listing feed item (Clik's field names; it maps the rest). */
-export function feedItem(plot, project) {
+export function feedItem(plot, project, site = null, opts = {}) {
   const cls = listingClass(plot, project);
   const common = {
     external_id: plot.id, listing_class: cls, county: project.county, location: project.location,
-    status: STATUS[plot.status] || 'unavailable', currency: 'KES',
+    status: STATUS[plot.status] || 'unavailable', currency: 'KES', ...siteLinks(plot, project, site, opts),
   };
   if (cls === 'land_sale') {
     return { ...common, title: `Plot ${plot.number}, ${project.name}`, price: plot.price,
@@ -153,7 +175,9 @@ export async function syncListings(tenant, { all = true } = {}) {
   const t = tenant.id;
   const projects = new Map((await db.all('SELECT * FROM projects WHERE tenant_id = ?', [t])).map((p) => [p.id, p]));
   const plots = await db.all('SELECT * FROM plots WHERE tenant_id = ? ORDER BY project_id, number', [t]);
-  const items = plots.map((p) => ({ plot: p, item: feedItem(p, projects.get(p.project_id)) })).map((x) => ({ ...x, hash: hashOf(x.item) }));
+  const site = await siteOrigin(t);
+  const live = /^clik_live_/.test(keyFor(tenant) || '');
+  const items = plots.map((p) => ({ plot: p, item: feedItem(p, projects.get(p.project_id), site, { live }) })).map((x) => ({ ...x, hash: hashOf(x.item) }));
   const due = all ? items : items.filter((x) => x.hash !== x.plot.clik_hash || x.plot.clik_sync !== 'synced');
   const counts = {};
   if (!due.length) return counts;
@@ -171,8 +195,10 @@ export async function syncListings(tenant, { all = true } = {}) {
       const r = byExt.get(x.plot.id) || { result: 'error', error: { message: 'Clik did not answer for this listing' } };
       counts[r.result] = (counts[r.result] || 0) + 1;
       const failed = r.result === 'error' || r.result === 'rejected' || r.error;
-      await db.run('UPDATE plots SET clik_sync = ?, clik_sync_error = ?, clik_hash = ?, clik_synced_at = now() WHERE tenant_id = ? AND id = ?',
-        [failed ? 'error' : 'synced', failed ? String(r.error?.message || r.error || r.result).slice(0, 200) : '', failed ? '' : x.hash, t, x.plot.id]);
+      // Clik syncs a listing even when it skips a media item or the return link; it says so in `warnings`.
+      const warn = Array.isArray(r.warnings) ? r.warnings.join(' ').slice(0, 300) : '';
+      await db.run('UPDATE plots SET clik_sync = ?, clik_sync_error = ?, clik_sync_warn = ?, clik_hash = ?, clik_synced_at = now() WHERE tenant_id = ? AND id = ?',
+        [failed ? 'error' : 'synced', failed ? String(r.error?.message || r.error || r.result).slice(0, 200) : '', warn, failed ? '' : x.hash, t, x.plot.id]);
     }
   }
   // Read the listings back for their links: commit_url for land sales and rentals (null where Clik can't run the deal yet).
@@ -304,3 +330,35 @@ export const listMessages = (tenant, id, { before, limit = 50 } = {}) =>
 export const sendDeal = (tenant, id) => call(tenant, 'POST', `/api/v1/deals/${encodeURIComponent(id)}/send`);
 export const withdrawDeal = (tenant, id) => call(tenant, 'POST', `/api/v1/deals/${encodeURIComponent(id)}/withdraw`);
 export const postMessage = (tenant, id, text) => call(tenant, 'POST', `/api/v1/deals/${encodeURIComponent(id)}/messages`, { text });
+
+/**
+ * A file in the deal chat (Clik #698): an image or a PDF, up to 10 MB, sent as multipart `file`, so it
+ * works from any Kweli (Clik's other way, attachment_url, needs a public https address it can fetch).
+ */
+export async function postAttachment(tenant, id, { text = '', name, type, bytes }) {
+  if (!enabled(tenant)) throw new SalesError('Clik is not connected for this company', 404);
+  const key = keyOf(tenant);
+  const form = new FormData();
+  if (text) form.set('text', text);
+  form.set('file', new Blob([bytes], { type }), name);
+  const res = await fetch(`${baseUrl()}/api/v1/deals/${encodeURIComponent(id)}/messages`, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form, signal: AbortSignal.timeout(30000) });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = new SalesError(`Clik: ${out.error?.message || res.statusText}`, res.status === 413 || res.status === 415 ? 400 : 502);
+    Object.assign(e, { clikType: out.error?.type, clikStatus: res.status });
+    throw e;
+  }
+  return out;
+}
+
+/** What happened on a deal, oldest first (Clik #696: GET /api/v1/deals/:id/timeline), every page. */
+export async function dealTimeline(tenant, id) {
+  const out = [];
+  let after = null;
+  do {
+    const page = await call(tenant, 'GET', `/api/v1/deals/${encodeURIComponent(id)}/timeline?limit=200${after ? `&starting_after=${after}` : ''}`);
+    out.push(...(page.data || []));
+    after = page.has_more ? page.data.at(-1)?.id : null;
+  } while (after && out.length < 2000);
+  return out;
+}

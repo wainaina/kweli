@@ -43,8 +43,22 @@ link, or pasted) unless it says *platform key* (`CLIK_PLATFORM_KEY`, scope `plat
 | Payments: what is due, paid, held, paid out (**display only**) | `payments[]`, `totals` |
 | Booking dates, deposit return | `booking`, `deposit_return` |
 
-The timeline refreshes when a `deal.updated` webhook arrives and whenever a deal is opened
-(`GET /api/v1/deals/:id`). Kweli keeps the last copy so the page still shows when Clik is unreachable.
+The timeline refreshes when a `deal.updated` webhook arrives (reasons now include `stage` and `document`) and
+whenever a deal is opened (`GET /api/v1/deals/:id`). Kweli keeps the last copy so the page still shows when Clik
+is unreachable. Under it, **What happened** is Clik's own record (`GET /api/v1/deals/:id/timeline`, #696) in
+plain words, newest first: terms versions and approvals, stages opened and completed, gates, documents, payments.
+Clik rebuilds it from its records, so a stage or payment shows only its latest time.
+
+**Files in the chat** (#698): staff attach an image or a PDF (up to 10 MB). Kweli passes it to Clik as a multipart
+upload and keeps no copy, which works from any Kweli; Clik's `attachment_url` would need a public address it can
+fetch. Clik lists each file by name, type and size, never a link: the file opens in Clik.
+
+**Links on each listing** (#695, #697): `return_url` is the unit on the company's own site
+(`/?project=…&unit=…`). Clik shows "Back to <company>" after Commit, Rent or Book and adds `clik_deal` and
+`clik_status=started`, which the site greets. `media` is the 3D walk-through (`tour`) and the site plan (`plan`),
+sent only when the company's site has a public https address (a verified custom domain, or a real
+`KWELI_BASE_DOMAIN`): Clik links only to those. On a laptop the return link is `http://<company>.localhost:<PORT>`,
+which Clik accepts for test keys only.
 
 ## 4. Support
 
@@ -70,7 +84,7 @@ Clik can do right now:
     npm run clik:check        # or super-admin → Clik platform → "What live Clik can do now"
 
 Both run read-only GETs with the test keys in `.env` and never print a key. As checked on 11 Dec 2026 against
-the live test environment (v0-clik master with #686–#692 deployed):
+the live test environment (v0-clik master with #686–#699 deployed):
 
 | Feature | Live Clik (test keys) | What it waits for |
 |---|---|---|
@@ -80,7 +94,22 @@ the live test environment (v0-clik master with #686–#692 deployed):
 | Connect your business to Clik (platform link) | ✓ live: a link session opens on live Clik | the business owner approves it on Clik |
 | Clik usage per company | ✓ live | |
 | Sign in with Clik (OIDC) | waiting: Clik answers 503 "not configured" | Clik sets `CLIK_OIDC_SIGNING_KEY` (and `CLIK_OIDC_ISSUER` = `CLIK_URL`, if set) |
-| Webhooks | Clik can't reach Kweli on a laptop | a public https Kweli, its endpoint set up in Clik's dashboard |
+| Listing `return_url` ("Back to the company") | ✓ live: on all 103 Savanna listings, read back | |
+| Listing `media` (walk-through, site plan) | ✓ live on Clik; Kweli sends none from a laptop | a public https address for the company's site |
+| Deal timeline (`GET /api/v1/deals/:id/timeline`) | ✓ live: read for Savanna's deals | |
+| Files in the deal chat (multipart) | ✓ live: an image posted and read back by name and size | |
+| Webhook endpoints by API (`/api/v1/webhook-endpoints`) | ✓ live: the platform key lists them (none registered) | |
+| Pushed events: `platform.business.updated`, `deal.*` (stage, document), chat text, `customer.*` | waiting: Clik can't reach Kweli on a laptop | a public https Kweli (`PUBLIC_BASE_URL`), then `npm run clik:webhooks -- --register`; for anything but `platform.business.updated`, a platform key that also holds `deals:read`, `listings:read`, `chat:read`, `customers:read` |
+
+**Webhook endpoint by API** (`npm run clik:webhooks`, `src/clik-endpoints.js`): `--register` creates Kweli's
+endpoint at `<PUBLIC_BASE_URL>/api/clik/webhooks` with the platform key and stores the signing secret sealed in
+the database (`CLIK_WEBHOOK_SECRET` keeps working beside it, so a rotation overlaps). `--rotate <we_…>` and
+`--delete <we_…>` do what they say. Clik lets an endpoint subscribe only to events **its key's** scopes cover:
+Kweli's platform key holds `platform:manage` and `webhooks:manage`, so on its own it gets
+`platform.business.updated` and Clik refuses the rest (`event_not_permitted`). Kweli registers what it may and
+says which events were left out. The forwarded events need those read scopes on the platform key itself (the
+links already grant them). With the endpoint carrying `platform.business.updated`, the five-minute link check
+becomes hourly. While no endpoint carries `deal.updated`, Kweli keeps reading deals.
 
 **Linking a company on live Clik** (Kweli support, or the owner's own "Connect your business to Clik" button):
 
@@ -104,14 +133,10 @@ on it hold on live.
 
 ## What Kweli needs from Clik next
 
-None of these are in Clik yet (no PR as of 11 Dec 2026); Kweli works around each. `npm run clik:check` lists them too.
+Gaps 1–7 shipped in Clik #693–#699 (migrations 0586–0599) and Kweli uses them (above). Still open:
 
-
-1. **Listing media**: `POST /api/v1/listings` accepting `media: [{ url, kind: 'photo'|'tour'|'plan', caption }]`.
-2. **A return URL after Commit / Rent / Book**: `?return_url=https://…` on the action URL, or `return_url` on the listing, so buyers come back to the company's site.
-3. **Stage, document and timeline events**: `deal.stage.updated { deal, stage: { key, status, opened_at, completed_at } }`, `deal.document.added { deal, document }`, or one `GET /api/v1/deals/:id/timeline` → `{ data: [{ at, kind, stage?, document?, payment?, actor }] }`.
-4. **Chat for platforms**: the message text in `chat.message.created` (`data.message { id, from, text, created_at }`), and `POST /api/v1/deals/:id/messages { text, attachment_url }` for attachments.
-5. **Webhook endpoints by API**: `POST /api/v1/webhook-endpoints { url, events[] }` → `{ id, secret }`, so linking a company sets up its webhooks.
-6. **An event when a business disconnects or is suspended**: `platform.business.updated { business, status, revoked_by }` (Kweli polls today).
-7. **`customer.*` events forwarded to platforms**, so buyers who connect appear without a poll.
-8. **Sign in with Clik on the live test environment** (#692) and usage (#691) there.
+1. **Sign in with Clik on the live test environment**: Clik sets `CLIK_OIDC_SIGNING_KEY` (#692 is deployed).
+2. **Staged deal money** (`staged_money_enabled`), so deals run past draft.
+3. **Read scopes on Kweli's platform key** (`listings:read`, `deals:read`, `chat:read`, `customers:read`), or a
+   rule that a platform's own endpoint may subscribe to what its links grant, so forwarded events can be
+   subscribed by API.

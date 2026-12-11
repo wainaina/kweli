@@ -120,10 +120,10 @@ test('the database itself refuses cross-tenant links', async () => {
   await assert.rejects(h.db.run("INSERT INTO payments (tenant_id, deal_id, amount, method) VALUES ('mlima', ?, 1, 'cash')", [savDeal.id]));
 });
 
-test('every table except tenant_hosts and tenants has tenant_id, and every data query filters on it', async () => {
+test('every table except tenants (and platform_settings, Kweli\'s own) has tenant_id, and every data query filters on it', async () => {
   const cols = await h.db.all("SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'tenant_id'");
   const tables = await h.db.all("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'");
-  const missing = tables.map((t) => t.table_name).filter((t) => t !== 'tenants' && !cols.some((c) => c.table_name === t));
+  const missing = tables.map((t) => t.table_name).filter((t) => !['tenants', 'platform_settings'].includes(t) && !cols.some((c) => c.table_name === t));
   assert.deepEqual(missing, []);
 });
 

@@ -2,6 +2,7 @@
 // offers and chat for staff, notifications, Sign in with Clik for buyers and staff, the buyer's deal area
 // with help, and Clik usage for the super-admin. See docs/clik-integration.md for the map to Clik's API.
 import crypto from 'node:crypto';
+import express from 'express';
 import { db } from './db.js';
 import * as clik from './clik.js';
 import * as clikPlatform from './clik-platform.js';
@@ -90,6 +91,7 @@ export function mountClik(app, { wrap, limit, origin }) {
     const d = await kweliDeal(req);
     if (!d.clik_deal) return { linked: false };
     const { deal, live, error } = await fresh(req.tenant, d);
+    const entries = live ? await clik.dealTimeline(req.tenant, d.clik_deal).catch(() => null) : null;
     const events = await db.all("SELECT kind, note, created_at FROM events WHERE tenant_id = ? AND deal_id = ? AND kind IN ('clik','stage','created','support') ORDER BY id DESC LIMIT 40", [req.tenant.id, d.id]);
     let messages = [];
     let chatError = '';
@@ -100,7 +102,7 @@ export function mountClik(app, { wrap, limit, origin }) {
         chatError = e.message;
       }
     }
-    return { linked: true, live, error: error || '', clikDeal: d.clik_deal, timeline: clikDeals.timeline(deal, { side: 'business', events }), messages: messages.reverse(), chatError };
+    return { linked: true, live, error: error || '', clikDeal: d.clik_deal, timeline: clikDeals.timeline(deal, { side: 'business', events, entries }), messages: messages.reverse(), chatError };
   }));
 
   app.post('/api/admin/deals/:id/clik/messages', limit('clik-chat', 30, 60000), wrap(async (req) => {
@@ -110,6 +112,21 @@ export function mountClik(app, { wrap, limit, origin }) {
     if (!text) throw new SalesError('Write a message');
     const m = await clik.postMessage(req.tenant, d.clik_deal, text);
     await logEvent(db, req.tenant.id, d.id, 'clik', `${req.user.name || req.user.email} replied on the Clik chat`);
+    return m;
+  }));
+
+  // A file in the deal chat (an image or a PDF, up to 10 MB), passed straight on to Clik: Kweli keeps no copy.
+  const CHAT_FILES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'];
+  app.post('/api/admin/deals/:id/clik/attachments', limit('clik-chat', 30, 60000), express.raw({ type: () => true, limit: 10 * 1048576 }), wrap(async (req) => {
+    const d = await kweliDeal(req);
+    if (!d.clik_deal) throw new SalesError('This deal is not on Clik');
+    const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (!CHAT_FILES.includes(type)) throw new SalesError('Send an image (JPEG, PNG, WebP, GIF) or a PDF');
+    if (!Buffer.isBuffer(req.body) || !req.body.length) throw new SalesError('The file is empty');
+    const name = decodeURIComponent(String(req.headers['x-file-name'] || 'file')).replace(/[\u0000-\u001f\\/]/g, '').slice(0, 120) || 'file';
+    const text = decodeURIComponent(String(req.headers['x-message'] || '')).trim().slice(0, 4000);
+    const m = await clik.postAttachment(req.tenant, d.clik_deal, { text, name, type, bytes: req.body });
+    await logEvent(db, req.tenant.id, d.id, 'clik', `${req.user.name || req.user.email} sent ${name} on the Clik chat`);
     return m;
   }));
 
@@ -136,7 +153,10 @@ export function mountClik(app, { wrap, limit, origin }) {
     // Plus everyone connected to this business on Clik itself (not only through Kweli): Clik's own list.
     const onClik = clik.enabled(req.tenant) ? await clik.connectedCustomers(req.tenant).catch(() => []) : [];
     for (const c of onClik) if (!rows.some((r) => r.id === c.id)) rows.push({ id: c.id, name: c.name || c.phone || c.id, email: '' });
-    const customers = [...new Map(rows.map((c) => [c.id, c])).values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    // A buyer who disconnected from the business on Clik (customer.revoked) can't be offered a deal.
+    const back = new Set(onClik.map((c) => c.id)); // connected again since
+    const gone = new Set((await db.all("SELECT customer FROM clik_customers WHERE tenant_id = ? AND status = 'revoked'", [req.tenant.id])).map((r) => r.customer).filter((id) => !back.has(id)));
+    const customers = [...new Map(rows.filter((c) => !gone.has(c.id)).map((c) => [c.id, c])).values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
     return { plots, customers };
   }));
 
@@ -263,12 +283,14 @@ export function mountClik(app, { wrap, limit, origin }) {
     if (!d) throw new SalesError('Not found', 404);
     let messages = [];
     let deal = clikDeals.snapshotOf(d);
+    let entries = null;
     if (d.clik_deal && clik.enabled(req.tenant)) {
       deal = (await fresh(req.tenant, d)).deal;
+      entries = await clik.dealTimeline(req.tenant, d.clik_deal).catch(() => null);
       messages = ((await clik.listMessages(req.tenant, d.clik_deal, { limit: 50 }).catch(() => ({ data: [] }))).data || []).reverse();
     }
     const card = dealCard(d);
-    card.timeline = clikDeals.timeline(deal, { side: 'customer' });
+    card.timeline = clikDeals.timeline(deal, { side: 'customer', entries });
     const help = await db.all("SELECT note, created_at FROM events WHERE tenant_id = ? AND deal_id = ? AND kind = 'support' ORDER BY id DESC LIMIT 10", [req.tenant.id, d.id]);
     // Messages are the deal's Clik chat. The buyer replies in Clik (the API posts only as the company).
     return { ...card, messages: messages.map((m) => ({ id: m.id, from: m.from, text: m.text, attachment: m.attachment, createdAt: m.created_at, via: m.via_api ? 'Kweli' : '' })), help };

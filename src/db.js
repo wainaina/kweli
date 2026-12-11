@@ -298,6 +298,13 @@ CREATE TABLE IF NOT EXISTS clik_events (
 );
 CREATE INDEX IF NOT EXISTS clik_events_pending ON clik_events (status, received_at) WHERE status = 'pending';
 
+-- Kweli's own settings as a platform (one row each): its Clik webhook endpoint and sealed signing secret.
+CREATE TABLE IF NOT EXISTS platform_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Custom domains: a company's own address, mapped once it proves it controls it (a TXT record).
 ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'subdomain';   -- subdomain | custom
 ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS verified BOOLEAN NOT NULL DEFAULT true;    -- custom domains start false
@@ -413,6 +420,7 @@ CREATE TABLE IF NOT EXISTS oidc_requests (
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync TEXT NOT NULL DEFAULT '';        -- '' never | synced | error
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync_warn TEXT NOT NULL DEFAULT '';   -- what Clik skipped (a media item, the return link)
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_synced_at TIMESTAMPTZ;
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_took_plot BOOLEAN NOT NULL DEFAULT false;   -- this Clik deal marked its plot sold/let
 

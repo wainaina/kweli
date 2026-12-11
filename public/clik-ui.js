@@ -36,8 +36,11 @@ export function timelineHtml(t, { side = 'business' } = {}) {
   ${t.payments.length ? `<div class="section-title"><h4>Payments</h4><span class="small muted">${esc(kes(t.totals.paid))} paid</span></div>
     <div class="money-list">${t.payments.map((p) => `<div class="money"><span><b>${esc(p.label)}</b>${p.dueStage ? `<div class="xs muted">at ${esc(p.dueStage)}</div>` : ''}</span>
       <b>${esc(kes(p.amount))}</b><span class="st"><span class="badge b-${p.paid ? 'ok' : p.status === 'due' ? 'due' : 'muted'}">${esc(p.statusLabel)}</span></span></div>`).join('')}</div>
-    <p class="hint">${esc(t.moneyNote)}</p>` : ''}`;
+    <p class="hint">${esc(t.moneyNote)}</p>` : ''}
+  ${t.history?.length ? `<details class="history"><summary class="section-title"><h4>What happened</h4><span class="small muted">${t.history.length} on Clik's record</span></summary>
+    <ol class="hist">${t.history.map((h) => `<li><span class="xs muted">${esc(when(h.at))}</span> ${esc(h.text)}${h.who ? ` <span class="xs muted">· ${esc(h.who)}</span>` : ''}</li>`).join('')}</ol></details>` : ''}`;
 }
+const size = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** The deal chat. mine: which `from` is the viewer ('business' for staff, 'customer' for buyers). */
 export function chatHtml(messages, { mine = 'business', empty = 'No messages yet.', company = 'Company' } = {}) {
@@ -45,7 +48,8 @@ export function chatHtml(messages, { mine = 'business', empty = 'No messages yet
   return `<div class="chat" aria-live="polite">${messages.map((m) => {
     const who = m.from === mine ? 'mine' : m.from === 'system' ? 'system' : 'theirs';
     const name = m.from === 'business' ? (m.via && mine === 'business' ? `${company} · via ${m.via}` : company) : m.from === 'customer' ? (mine === 'customer' ? 'You' : 'Buyer') : '';
-    return `<div class="bubble ${who}">${esc(m.text)}${m.attachment && /^https:\/\//.test(m.attachment.url || '') ? ` <a href="${esc(m.attachment.url)}" target="_blank" rel="noopener">${esc(m.attachment.name || 'attachment')}</a>` : ''}
+    // Clik lists a file's name, type and size, never the file: it opens in Clik.
+    return `<div class="bubble ${who}">${esc(m.text || '')}${m.attachment ? `<div class="attach">${icon('doc', 14)} ${esc(m.attachment.name || 'File')}${m.attachment.size ? ` <span class="xs muted">${esc(size(m.attachment.size))}</span>` : ''}</div>` : ''}
       <div class="meta">${esc(name)}${name ? ' · ' : ''}${esc(when(m.createdAt || m.created_at))}</div></div>`;
   }).join('')}</div>`;
 }

@@ -9,6 +9,7 @@ import * as mpesa from './mpesa.js';
 import * as clik from './clik.js';
 import * as clikPlatform from './clik-platform.js';
 import * as clikWebhooks from './clik-webhooks.js';
+import * as clikEndpoints from './clik-endpoints.js';
 import * as billing from './billing.js';
 import { getTenant, PLATFORM_HOST, BASE_DOMAIN } from './tenants.js';
 
@@ -18,6 +19,7 @@ const HOST = process.env.HOST || '127.0.0.1';
 const SUPERADMIN_PASSWORD = process.env.SUPERADMIN_PASSWORD || crypto.randomBytes(12).toString('base64url');
 
 await init();
+await clikEndpoints.loadSecrets().catch(() => {});
 const { madePassword } = await seed();
 const app = createApp({ superPassword: SUPERADMIN_PASSWORD });
 
@@ -51,8 +53,13 @@ clik.startSyncLoop();
 // Without webhooks reaching Kweli (a laptop, say), deals started on Clik are found by reading them.
 clikWebhooks.startDealPoll();
 if (clikWebhooks.pollWanted()) console.log('Clik: no webhook secret here, so Kweli reads deals from Clik every minute instead.');
-// Clik sends no event when an owner disconnects Kweli or ops suspends a business: look every five minutes.
+// Link changes (an owner disconnects Kweli, ops suspends a business): Clik sends platform.business.updated
+// to a registered endpoint (#699). Without one, look every five minutes; with one, hourly as a safety net.
+let lastLinkCheck = 0;
 setInterval(async () => {
+  const pushed = (await clikEndpoints.current().catch(() => null))?.events?.includes('platform.business.updated');
+  if (pushed && Date.now() - lastLinkCheck < 3600e3) return;
+  lastLinkCheck = Date.now();
   for (const { id } of await db.all("SELECT id FROM tenants WHERE clik_link = 'platform' AND clik_business <> ''").catch(() => [])) {
     await clikPlatform.refreshBusiness(await getTenant(id)).catch(() => {});
   }

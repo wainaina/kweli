@@ -35,6 +35,19 @@ export async function resolveHost(host) {
   return null;
 }
 
+/**
+ * Where a company's public site lives, for links Clik shows (listing media, "Back to <company>"):
+ * its verified custom domain, else <slug>.<KWELI_BASE_DOMAIN> (https), or http://<slug>.localhost:<PORT>
+ * on a laptop. `public` is false for a local address, which Clik's customers can't open.
+ */
+export async function siteOrigin(tenantId) {
+  const custom = await db.get("SELECT host FROM tenant_hosts WHERE tenant_id = ? AND kind = 'custom' AND verified ORDER BY host LIMIT 1", [tenantId]);
+  if (custom) return { url: `https://${custom.host}`, public: true };
+  const local = BASE_DOMAIN === 'localhost' || BASE_DOMAIN.endsWith('.localhost') || BASE_DOMAIN.endsWith('.test');
+  if (local) return { url: `http://${tenantId}.${BASE_DOMAIN}:${Number(process.env.PORT || 4300)}`, public: false };
+  return { url: `https://${tenantId}.${BASE_DOMAIN}`, public: true };
+}
+
 export async function getTenant(id) {
   const t = await db.get('SELECT * FROM tenants WHERE id = ?', [String(id)]);
   return t ? withBrand(t) : null;

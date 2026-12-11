@@ -355,3 +355,12 @@ input[type="color"] { height: 2.4rem; padding: .2rem; cursor: pointer; }
 .btn .ic { display: inline-block; }
 .note .i { color: var(--brand-600); }
 .next .icon .ic, .doc .icon .ic { margin: auto; }
+
+/* Clik's own record of a deal (timeline API), and files in the deal chat. */
+.history summary { cursor: pointer; list-style: none; }
+.history summary::-webkit-details-marker { display: none; }
+.history summary h4::after { content: ' ▾'; color: var(--muted); font-weight: 400; }
+.history[open] summary h4::after { content: ' ▴'; }
+.hist { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: .35rem; font-size: .9rem; }
+.hist li { padding-left: .9rem; border-left: 2px solid var(--line); }
+.bubble .attach { display: flex; align-items: center; gap: .35rem; margin-top: .25rem; font-weight: 600; }
