@@ -1,4 +1,4 @@
-import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast, icon, restoreTabFocus } from './common.js';
+import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast, icon } from './common.js';
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -19,6 +19,7 @@ const call = (path, opts = {}) =>
   });
 
 function login(error = '') {
+  hideNav();
   $('logout').hidden = true;
   $('bell').hidden = true;
   $('page').innerHTML = `
@@ -53,8 +54,9 @@ async function load() {
   $('who').textContent = `${me.name || me.email} · ${me.role}`;
   $('bell').hidden = false;
   refreshBell();
+  buildNav();
   // Paused for an unpaid invoice: only the plan and invoices are open, so the owner can settle it.
-  if (me.suspended === 'billing') return renderSuspended();
+  if (me.suspended === 'billing') { tab = 'plan'; syncNav(); return renderSuspended(); }
   if (!data) $('page').innerHTML = `<div class="kpis">${'<div class="card"><div class="skeleton sk-line short"></div><div class="skeleton sk-line"></div></div>'.repeat(4)}</div><div class="skeleton sk-block"></div>`;
   data = await call('/api/admin/pipeline');
   render();
@@ -93,24 +95,91 @@ function kpis() {
   </div>`;
 }
 
+// ---------------- Left drawer menu ----------------
+// Desktop: always there on the left, folds down to icons (remembered). Phone and tablet: slides in over the page.
+const SECTIONS = [
+  { id: 'pipeline', label: 'Pipeline', icon: 'board' },
+  { id: 'visits', label: 'Site visits', icon: 'calendar' },
+  { id: 'arrears', label: 'Arrears', icon: 'alert' },
+  { id: 'clik', label: 'Clik', icon: 'link', owner: true },
+  { id: 'settings', label: 'Settings', icon: 'gear', owner: true },
+  { id: 'plan', label: 'Plan and invoices', icon: 'card', owner: true },
+  { id: 'activity', label: 'Activity', icon: 'pulse', owner: true },
+];
+const sectionLabel = (id) => SECTIONS.find((x) => x.id === id)?.label || '';
+const narrow = () => matchMedia('(max-width: 900px)').matches;
+
+function buildNav() {
+  const list = me.suspended === 'billing' ? SECTIONS.filter((x) => x.id === 'plan') : SECTIONS.filter((x) => !x.owner || me.role === 'owner');
+  $('sidenav').innerHTML = `<div class="nav-items">${list.map((x) => `<button class="nav-item" data-tab="${x.id}" title="${esc(x.label)}">${icon(x.icon, 19)}<span>${esc(x.label)}</span></button>`).join('')}</div>
+    <div class="nav-foot">
+      <a class="nav-item" href="/" target="_blank" title="Public site">${icon('external', 19)}<span>Public site</span></a>
+      <button class="nav-item nav-fold" id="navfold" title="Fold the menu">${icon('collapse', 19)}<span>Fold the menu</span></button>
+    </div>`;
+  $('sidenav').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => go(b.dataset.tab)));
+  $('navfold').onclick = () => {
+    const folded = document.body.classList.toggle('nav-folded');
+    localStorage.setItem('kweli-nav-folded', folded ? '1' : '');
+    $('navfold').querySelector('span').textContent = folded ? 'Open the menu' : 'Fold the menu';
+  };
+  if (localStorage.getItem('kweli-nav-folded')) { document.body.classList.add('nav-folded'); $('navfold').querySelector('span').textContent = 'Open the menu'; }
+  $('sidenav').hidden = false;
+  $('navtoggle').hidden = false;
+  document.body.classList.add('has-nav');
+  syncNav();
+}
+
+function syncNav() {
+  $('sidenav').querySelectorAll('[data-tab]').forEach((b) => {
+    if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+}
+
+function hideNav() {
+  $('sidenav').hidden = true;
+  $('navtoggle').hidden = true;
+  document.body.classList.remove('has-nav');
+  setDrawer(false);
+}
+
+function setDrawer(open) {
+  document.body.classList.toggle('nav-open', open);
+  $('navtoggle').setAttribute('aria-expanded', String(open));
+  $('scrim').hidden = !open;
+  if (open) $('sidenav').querySelector('[aria-current]')?.focus() || $('sidenav').querySelector('.nav-item')?.focus();
+}
+
+function go(id) {
+  tab = id;
+  if (narrow()) setDrawer(false);
+  if (me.suspended === 'billing') { tab = 'plan'; syncNav(); return renderSuspended(); }
+  render();
+  $('page').focus({ preventScroll: true });
+  window.scrollTo({ top: 0 });
+}
+
+$('navtoggle').onclick = () => {
+  if (narrow()) setDrawer(!document.body.classList.contains('nav-open'));
+  else $('navfold')?.click();
+};
+$('scrim').onclick = () => setDrawer(false);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('nav-open')) { setDrawer(false); $('navtoggle').focus(); }
+});
+
 function render() {
   $('page').innerHTML = `
     ${data.mpesaMode === 'simulate' ? '<p class="banner" style="border-radius:8px">M-Pesa is in simulation mode: payments are not real.</p>' : ''}
-    ${kpis()}
-    <div class="tabs" role="tablist">
-      <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'pipeline'}" data-tab="pipeline">Pipeline</button>
-      <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'visits'}" data-tab="visits">Site visits</button>
-      <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'arrears'}" data-tab="arrears">Arrears</button>
-      ${me.role === 'owner' ? ['clik', 'settings', 'plan', 'activity'].map((t) => `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === t}" data-tab="${t}">${{ clik: 'Clik', settings: 'Settings', plan: 'Plan', activity: 'Activity' }[t]}</button>`).join('') : ''}
-    </div>
-    <div class="spread" style="margin:-.4rem 0 .8rem">
-      <span class="small muted" id="tabnote"></span>
+    <div class="spread section-head">
+      <div><h1 class="page-title">${esc(sectionLabel(tab))}</h1><span class="small muted" id="tabnote"></span></div>
       <span class="row">${tab === 'pipeline' && canEdit() ? '<button class="btn btn-clik btn-sm" id="newoffer">New offer on Clik</button>' : ''}<button class="btn btn-ghost btn-sm" id="refresh">Refresh</button></span>
     </div>
+    ${tab === 'pipeline' ? kpis() : ''}
     <div id="tabbody"></div>`;
-  document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => ((tab = b.dataset.tab), render())));
+  $('page').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => go(b.dataset.tab)));
   $('refresh').onclick = () => load();
-  restoreTabFocus();
+  syncNav();
   if ($('newoffer')) $('newoffer').onclick = () => newOffer();
   if (tab === 'pipeline') renderBoard();
   else if (tab === 'visits') renderVisits();
@@ -649,7 +718,7 @@ async function renderSettings() {
       toast(err.message, 'error');
     }
   };
-  $('tabbody').querySelector('[data-tab="clik"]').onclick = () => ((tab = 'clik'), render());
+  $('tabbody').querySelector('[data-tab="clik"]').onclick = () => go('clik');
   $('addstaff').onsubmit = async (e) => {
     e.preventDefault();
     try {
