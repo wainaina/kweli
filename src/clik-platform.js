@@ -21,6 +21,9 @@ import { baseUrl } from './clik.js';
 import { SalesError } from './sales.js';
 
 const platformKey = () => String(process.env.CLIK_PLATFORM_KEY || '');
+export const GRANTABLE = ['listings:read', 'listings:write', 'deals:read', 'deals:write', 'chat:read', 'chat:write', 'customers:connect', 'customers:read'];
+// Ask for identity:sign_in unless switched off (live Clik before #692 refuses the scope as invalid).
+const signInWanted = () => process.env.CLIK_SIGN_IN !== 'off';
 export const available = () => Boolean(baseUrl() && /^clik_(test|live)_/.test(platformKey()));
 const BIZ = /^biz_[0-9a-f]{24}$/;
 const PLS = /^pls_[0-9a-f]{32}$/;
@@ -68,6 +71,8 @@ async function storeKey(tenantId, business, apiKey) {
 export async function startLink(tenant, { returnUrl, contactEmail }) {
   const s = await call('POST', '/api/v1/platform/link-sessions', {
     external_id: tenant.id, business_name: tenant.name, ...(contactEmail && { contact_email: contactEmail }), return_url: returnUrl,
+    // Everything a platform may hold, and Sign in with Clik (#692: opt-in, so it must be named).
+    scopes: [...GRANTABLE, ...(signInWanted() ? ['identity:sign_in'] : [])],
   });
   if (!PLS.test(String(s.id || '')) || !/^https?:\/\//.test(String(s.url || ''))) throw new SalesError('Clik returned an unexpected link session', 502);
   await db.run('UPDATE tenants SET clik_link_session = ? WHERE id = ?', [s.id, tenant.id]);
@@ -121,6 +126,41 @@ export async function setBusinessStatus(tenant, action) {
   const r = await call('POST', `/api/v1/platform/businesses/${bizOf(tenant)}/${action}`);
   if (action === 'revoke') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '' WHERE id = ?", [tenant.id]);
   return r;
+}
+
+/** The tenant's link as Clik sees it now; also remembered on the tenant (suspended or revoked by the owner, say). */
+export async function refreshBusiness(tenant) {
+  if (!BIZ.test(String(tenant.clik_business || '')) || !available()) return null;
+  const b = await call('GET', `/api/v1/platform/businesses/${tenant.clik_business}`);
+  await db.run('UPDATE tenants SET clik_biz_status = ?, clik_revoked_by = ?, clik_biz_checked_at = now() WHERE id = ?', [b.status, b.revoked_by || '', tenant.id]);
+  // Disconnected on Clik's side (Clik sends no event for it): the stored key is dead, so drop it.
+  if (b.status === 'revoked') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none' WHERE id = ?", [tenant.id]);
+  return b;
+}
+
+/** Register (once) the company's Sign in with Clik client for its own addresses (#692). Public client, PKCE. */
+export async function registerSignIn(tenant, redirectUris) {
+  const r = await call('POST', `/api/v1/platform/businesses/${bizOf(tenant)}/sign-in-clients`, {
+    name: tenant.name, redirect_uris: redirectUris, scopes: ['profile', 'email', 'phone'], confidential: false,
+  });
+  if (!/^oc_(test|live)_[0-9a-f]{24}$/.test(String(r.client_id || ''))) throw new SalesError('Clik returned an unexpected sign-in client', 502);
+  await db.run('UPDATE tenants SET oidc_client_id = ?, oidc_redirects = ? WHERE id = ?', [r.client_id, JSON.stringify(r.redirect_uris || redirectUris), tenant.id]);
+  return r;
+}
+
+/** Usage counts per linked business for a period (#691): listings live, deals started, enacted, completed. */
+export async function usage({ from, to } = {}) {
+  const rows = [];
+  let after = null;
+  let first;
+  do {
+    const q = new URLSearchParams({ limit: '99', ...(from && { from }), ...(to && { to }), ...(after && { starting_after: after }) });
+    const page = await call('GET', `/api/v1/platform/usage?${q}`);
+    first ||= page;
+    rows.push(...(page.businesses || []));
+    after = page.has_more ? page.businesses.at(-1)?.business : null;
+  } while (after);
+  return { period: first.period, totals: first.totals, businesses: rows };
 }
 
 /** Every business linked to Kweli on Clik (all pages), for the super-admin console. */

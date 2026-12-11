@@ -178,13 +178,14 @@ test('webhooks: a Clik deal moves the right company\'s pipeline and plot, forwar
   // An old event replayed later (new id, stale story) can't move the deal back: we read the current state.
   await send(evt('deal.created', mlima.clik_business, { object: 'deal', id: deal.id }));
   clik.setDeal(deal.id, { state: 'active' });
-  await send(evt('payment.paid', mlima.clik_business, { object: 'deal_payment', id: 'dp_1', deal: deal.id }));
+  clik.state.deals.get(deal.id).view.payments.find((p) => p.key === 'deposit').status = 'held'; // the deposit is paid in Clik
+  await send(evt('payment.paid', mlima.clik_business, { object: 'deal_payment', id: 'dp_1', deal: deal.id, payment: 'deposit' }));
   await drain();
   k = await h.db.get('SELECT * FROM deals WHERE id = ?', [k.id]);
   assert.equal(k.stage, 'deposit_paid');
   assert.equal((await h.db.get("SELECT status FROM plots WHERE tenant_id = 'mlima' AND id = 'menengai-view-MV007'")).status, 'sold');
   const events = await h.db.all('SELECT kind, note FROM events WHERE deal_id = ? ORDER BY id', [k.id]);
-  assert.ok(events.some((e) => e.note === 'Clik: payment paid'));
+  assert.ok(events.some((e) => e.note === 'Clik: payment paid (deposit)'));
 
   // The deal shows on Mlima's pipeline only.
   const savRefs = (await h.request(SAV, 'GET', '/api/admin/pipeline', { token: savOwner })).body.deals.map((d) => d.ref);

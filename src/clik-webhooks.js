@@ -21,6 +21,7 @@ import { db } from './db.js';
 import * as clik from './clik.js';
 import { getTenant } from './tenants.js';
 import { newRef, logEvent } from './sales.js';
+import * as clikDeals from './clik-deals.js';
 
 export const TOLERANCE_SECONDS = 300;
 const MAX_ATTEMPTS = 5;
@@ -101,8 +102,9 @@ async function handle(tenant, ev) {
   if (ev.type.startsWith('deal.') || ev.type.startsWith('payment.') || ev.type.startsWith('chat.')) {
     const dealId = d.object === 'deal' ? d.id : d.deal;
     if (!/^deal_[0-9a-f]{24}$/.test(String(dealId || ''))) return 'no deal id';
+    if (ev.type === 'chat.message.created') return chatMessage(tenant, dealId, d);
     const deal = await clik.getDeal(tenant, dealId);
-    const note = ev.type.startsWith('payment.') ? `Clik: ${ev.type.replace('.', ' ')}` : ev.type === 'chat.message.created' ? 'Clik: new message on the deal chat' : '';
+    const note = ev.type.startsWith('payment.') ? `Clik: ${ev.type.replace('.', ' ')}${d.payment ? ` (${d.payment})` : ''}` : ev.type === 'deal.updated' && d.reason ? `Clik: deal updated (${d.reason})` : ev.type !== 'deal.updated' ? `Clik: ${ev.type.replace('.', ' ')}` : '';
     return syncDeal(tenant, deal, note);
   }
   return `unhandled type ${ev.type}`;
@@ -130,25 +132,45 @@ async function syncListing(tenant, l) {
   return true;
 }
 
-// Clik deal state → Kweli pipeline stage. Clik: draft | in_review | agreed | active | completed | cancelled | expired | closed.
-const STAGE_FOR = { draft: 'visited', in_review: 'visited', agreed: 'reserved', active: 'deposit_paid', completed: 'paid_in_full', cancelled: 'lost', expired: 'lost', closed: 'lost' };
+/** A message on a deal's chat. Clik sends one event per deal sharing the thread, so notify once per message. */
+async function chatMessage(tenant, dealId, d) {
+  const t = tenant.id;
+  const k = await db.get('SELECT id, customer_id, ref FROM deals WHERE tenant_id = ? AND clik_deal = ?', [t, dealId]);
+  if (!k) return syncDeal(tenant, await clik.getDeal(tenant, dealId), '');
+  const page = await clik.listMessages(tenant, dealId, { limit: 20 }).catch(() => ({ data: [] }));
+  const m = (page.data || []).find((x) => x.id === d.id);
+  const text = m?.text || (m?.attachment ? `Sent a file: ${m.attachment.name}` : '');
+  const from = d.from || m?.from;
+  if (from === 'customer') {
+    const c = await db.get('SELECT name FROM customers WHERE tenant_id = ? AND id = ?', [t, k.customer_id]);
+    await clikDeals.notify(db, { tenantId: t, audience: 'staff', dealId: k.id, customerId: k.customer_id, kind: 'message', title: `Message from ${c?.name || 'the customer'}`, body: text, dedupe: `msg:${d.id}` });
+  } else if (from === 'business') {
+    await clikDeals.notify(db, { tenantId: t, audience: 'customer', dealId: k.id, customerId: k.customer_id, kind: 'message', title: `New message from ${tenant.name}`, body: text, dedupe: `msg:${d.id}` });
+  }
+  return true;
+}
+
+// Clik deal state → Kweli pipeline stage: see clikDeals.pipelineStage (deposit paid moves a running sale on).
 const ORDER = ['visit_booked', 'visited', 'checkout', 'reserved', 'deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
 
 /** Create or move the Kweli pipeline deal that mirrors a Clik deal. */
 async function syncDeal(tenant, deal, note) {
   const t = tenant.id;
-  const stage = STAGE_FOR[deal.state];
-  if (!stage) return `unknown deal state ${deal.state}`;
+  if (!['draft', 'in_review', 'agreed', 'closed', 'active', 'completed', 'cancelled', 'expired', 'withdrawn'].includes(deal.state)) return `unknown deal state ${deal.state}`;
+  const stage = clikDeals.pipelineStage(deal);
+  const dealState = deal.withdrawn_at ? 'withdrawn' : deal.state;
   const plot = await db.get('SELECT * FROM plots WHERE tenant_id = ? AND (clik_listing = ? OR id = ?)', [t, String(deal.listing || ''), String(deal.listing_external_id || '')]);
   if (!plot) return 'unknown listing';
-  const name = deal.customer ? (await clik.getCustomer(tenant, deal.customer).catch(() => null))?.name : '';
+  const who = deal.customer ? await clik.getCustomer(tenant, deal.customer).catch(() => null) : null;
+  const name = who?.name || '';
   return db.tx(async (q) => {
     let k = await q.get('SELECT * FROM deals WHERE tenant_id = ? AND clik_deal = ? FOR UPDATE', [t, deal.id]);
     if (!k) {
       // Customers who come through Clik are known by their Clik id; Clik holds their details.
       const phone = `clik:${deal.customer || deal.id}`;
-      let c = await q.get('SELECT id FROM customers WHERE tenant_id = ? AND phone = ?', [t, phone]);
-      if (!c) c = await q.get('INSERT INTO customers (tenant_id, name, phone) VALUES (?, ?, ?) RETURNING id', [t, String(name || 'Clik customer').slice(0, 120), phone]);
+      let c = await q.get('SELECT id FROM customers WHERE tenant_id = ? AND (phone = ? OR (clik_customer <> \'\' AND clik_customer = ?))', [t, phone, String(deal.customer || '')]);
+      if (!c) c = await q.get('INSERT INTO customers (tenant_id, name, phone, email, clik_customer) VALUES (?, ?, ?, ?, ?) RETURNING id',
+        [t, String(name || 'Clik customer').slice(0, 120), phone, String(who?.email || '').slice(0, 200), String(deal.customer || '')]);
       k = await q.get(
         `INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, price, stage, source, clik_deal, clik_state)
          VALUES (?, ?, ?, ?, ?, ?, 'visited', 'clik', ?, '') RETURNING *`,
@@ -157,25 +179,30 @@ async function syncDeal(tenant, deal, note) {
       await logEvent(q, t, k.id, 'created', `Deal ${deal.id} started on Clik for ${plot.number}`);
     }
     if (note) await logEvent(q, t, k.id, 'clik', note);
-    if (k.clik_state !== deal.state) {
-      await q.run('UPDATE deals SET clik_state = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [deal.state, t, k.id]);
+    // Keep Clik's latest picture of the deal (stages, payments, documents, approvals) and tell people what changed.
+    const prev = clikDeals.snapshotOf(k);
+    await q.run('UPDATE deals SET clik_snapshot = ?, clik_synced_at = now() WHERE tenant_id = ? AND id = ?', [JSON.stringify(deal), t, k.id]);
+    await clikDeals.notifyChanges(q, { tenantId: t, kweliDeal: k.id, customerId: k.customer_id, label: `${plot.number} (${k.ref})`, prev, next: deal });
+    if (k.clik_state !== dealState || stage !== k.stage) {
+      await q.run('UPDATE deals SET clik_state = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [dealState, t, k.id]);
       // Move forward only, or to lost before the money is in; stages staff set later (title steps) are kept.
       const done = ORDER.indexOf(k.stage) >= ORDER.indexOf('paid_in_full');
       const forward = stage === 'lost' ? k.stage !== 'lost' && !done : ORDER.indexOf(stage) > ORDER.indexOf(k.stage);
       if (forward) {
         await q.run('UPDATE deals SET stage = ?, lost_reason = ?, updated_at = now() WHERE tenant_id = ? AND id = ?',
-          [stage, stage === 'lost' ? `Clik deal ${deal.state}` : '', t, k.id]);
-        await logEvent(q, t, k.id, 'stage', `${k.stage} → ${stage}: Clik deal ${deal.state}`);
+          [stage, stage === 'lost' ? `Clik deal ${dealState}` : '', t, k.id]);
+        await logEvent(q, t, k.id, 'stage', `${k.stage} → ${stage}: Clik deal ${dealState}`);
       }
       // The plot follows the deal: held while agreed, taken once it runs, free again if it falls through.
       // Only when no other live deal (site reservation or another Clik deal) holds the plot.
-      const rental = Boolean(plot.rent_monthly || plot.nightly_rate);
+      // A stay books nights, not the unit: like Clik, it never changes the listing's status.
+      const rental = Boolean(plot.rent_monthly);
       const other = await q.get("SELECT id, ref FROM deals WHERE tenant_id = ? AND plot_id = ? AND id <> ? AND stage NOT IN ('lost','visit_booked','visited')", [t, plot.id, k.id]);
-      const takes = deal.state === 'agreed' ? plot.status === 'available' : ['active', 'completed'].includes(deal.state) && ['available', 'reserved'].includes(plot.status);
-      if (takes && other) {
+      const takes = !plot.nightly_rate && (deal.state === 'agreed' ? plot.status === 'available' : ['active', 'completed'].includes(deal.state) && ['available', 'reserved'].includes(plot.status));
+      if (takes && other && k.clik_state !== dealState) {
         await logEvent(q, t, k.id, 'clik', `Clik deal ${deal.state}, but ${plot.number} is held by deal ${other.ref}. Staff must decide which goes ahead.`);
         await logEvent(q, t, other.id, 'clik', `A Clik deal for ${plot.number} is ${deal.state} while this deal holds it. Staff must decide which goes ahead.`);
-      } else if (takes) {
+      } else if (takes && !other) {
         await q.run('UPDATE plots SET status = ? WHERE tenant_id = ? AND id = ?', [deal.state === 'agreed' ? 'reserved' : rental ? 'let' : 'sold', t, plot.id]);
         await q.run('UPDATE deals SET clik_took_plot = true WHERE tenant_id = ? AND id = ?', [t, k.id]);
       }

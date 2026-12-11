@@ -42,9 +42,33 @@ async function call(tenant, method, path, body) {
     signal: AbortSignal.timeout(20000),
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new SalesError(`Clik: ${json?.error?.message || `HTTP ${res.status}`}`, res.status >= 500 ? 502 : 400);
+  if (!res.ok) {
+    const type = json?.error?.type || '';
+    // The business key stopped working: Clik suspended or revoked the link. Remember it for the owner's status.
+    if (['suspended_key', 'revoked_key'].includes(type)) {
+      await db.run('UPDATE tenants SET clik_biz_status = ?, clik_biz_checked_at = now() WHERE id = ?', [type === 'suspended_key' ? 'suspended' : 'revoked', tenant.id]).catch(() => {});
+    }
+    const e = new SalesError(`Clik: ${WORDS[type] || json?.error?.message || `HTTP ${res.status}`}`, res.status >= 500 ? 502 : res.status === 404 ? 404 : res.status === 409 ? 409 : 400);
+    e.clikType = type;
+    e.problems = json?.problems || json?.error?.problems || [];
+    throw e;
+  }
   return json;
 }
+
+// Clik's error types that a Kweli user may meet, in plain words.
+const WORDS = {
+  suspended_key: 'This company is suspended on Clik.',
+  revoked_key: 'This company was disconnected on Clik. Connect it again under Settings.',
+  not_ready: "Clik can't send this deal yet: Clik's staged deal money is not switched on. The draft is saved in Clik; the customer can see it once Clik turns this on.",
+  not_connected: 'This customer is no longer connected to the company on Clik.',
+  not_available: 'This listing is not available on Clik (reserved, sold or withdrawn).',
+  missing_lr_number: 'Add the title (LR) number to this plot first: Clik needs it for a sale.',
+  missing_title_number: 'Add the title number to this unit first: Clik needs it for a sale.',
+  already_agreed: 'Both sides already agreed; the deal can no longer be withdrawn.',
+  withdrawn: 'This deal was withdrawn on Clik. Ask Clik to reopen it.',
+  rate_limited: 'Clik is busy. Try again in a minute.',
+};
 
 /** Save a key an owner pasted (manual path). Checks it against Clik first unless verify is false. */
 export async function setManualKey(tenant, key, { verify = true } = {}) {
@@ -100,12 +124,15 @@ export function feedItem(plot, project) {
   const what = type === 'apartment' ? `${plot.unit_type} apartment` : plot.unit_type || type;
   const attributes = { property_type: type, bedrooms: bedrooms(plot.unit_type) };
   const title = `${what} ${plot.number}, ${project.name}`;
-  if (cls === 'short_stay') return { ...common, title, price: plot.nightly_rate, attributes: { ...attributes, min_nights: 1 } };
+  // Clik requires these for a stay (and refuses the listing without them); Kweli's defaults, until staff set their own.
+  if (cls === 'short_stay') return { ...common, title, price: plot.nightly_rate,
+    attributes: { ...attributes, max_guests: Math.max(2, 2 * (attributes.bedrooms || 1)), check_in_time: '14:00', check_out_time: '10:00', cancellation_policy: 'moderate', min_nights: 1 } };
   if (cls === 'long_rental') {
     return { ...common, title, price: plot.rent_monthly,
       attributes: { ...attributes, deposit_amount: plot.rent_monthly * 2, min_term_months: 12, notice_days: type === 'apartment' || type === 'house' ? 30 : 90 } };
   }
-  return { ...common, title, price: plot.price, attributes: { ...attributes, floor_area_sqm: Math.round(plot.area_m2) } };
+  // A sale needs its title number on Clik before anyone can commit to it.
+  return { ...common, title, price: plot.price, lr_number: plot.title_no || undefined, attributes: { ...attributes, floor_area_sqm: Math.round(plot.area_m2) } };
 }
 
 const hashOf = (item) => crypto.createHash('sha256').update(JSON.stringify(item)).digest('hex').slice(0, 32);
@@ -248,5 +275,8 @@ export async function customers(tenant) {
 export const offerDeal = (tenant, { plotId, customer, options, drafting_mode }) => call(tenant, 'POST', '/api/v1/deals', { listing: plotId, customer, options, drafting_mode });
 export const listingDeals = (tenant, plotId) => call(tenant, 'GET', `/api/v1/listings/${encodeURIComponent(plotId)}/deals`);
 export const getDeal = (tenant, id) => call(tenant, 'GET', `/api/v1/deals/${encodeURIComponent(id)}`);
-export const listMessages = (tenant, id) => call(tenant, 'GET', `/api/v1/deals/${encodeURIComponent(id)}/messages`);
+export const listMessages = (tenant, id, { before, limit = 50 } = {}) =>
+  call(tenant, 'GET', `/api/v1/deals/${encodeURIComponent(id)}/messages?${new URLSearchParams({ limit: String(limit), ...(before && { before }) })}`);
+export const sendDeal = (tenant, id) => call(tenant, 'POST', `/api/v1/deals/${encodeURIComponent(id)}/send`);
+export const withdrawDeal = (tenant, id) => call(tenant, 'POST', `/api/v1/deals/${encodeURIComponent(id)}/withdraw`);
 export const postMessage = (tenant, id, text) => call(tenant, 'POST', `/api/v1/deals/${encodeURIComponent(id)}/messages`, { text });

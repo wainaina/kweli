@@ -359,6 +359,56 @@ CREATE INDEX IF NOT EXISTS audit_tenant ON audit_log (tenant_id, id DESC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS tenants_clik_business ON tenants (clik_business) WHERE clik_business <> '';
 CREATE SEQUENCE IF NOT EXISTS invoice_number_seq;
+-- Phase 3: deeper Clik.
+-- The last deal Clik reported (its JSON: stages, payments, documents, approvals) for the timeline.
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_snapshot TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_synced_at TIMESTAMPTZ;
+-- The company's link as Clik last reported it (active | suspended | revoked), and its Sign in with Clik client.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS clik_biz_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS clik_biz_checked_at TIMESTAMPTZ;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS clik_revoked_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS oidc_client_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS oidc_redirects TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS clik_sub TEXT NOT NULL DEFAULT '';
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS clik_customer TEXT NOT NULL DEFAULT '';   -- cus_… (per business on Clik)
+
+-- Notifications in Kweli: for staff (the company) or for one customer.
+CREATE TABLE IF NOT EXISTS notifications (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  audience TEXT NOT NULL,                          -- staff | customer
+  customer_id BIGINT,
+  deal_id BIGINT,
+  kind TEXT NOT NULL,                              -- deal | stage | payment | document | message | support | link
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  dedupe TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  read_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS notifications_dedupe ON notifications (tenant_id, audience, dedupe) WHERE dedupe IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notifications_feed ON notifications (tenant_id, audience, customer_id, id DESC);
+
+-- Buyers signed in with Clik (a cookie session per company site).
+CREATE TABLE IF NOT EXISTS buyer_sessions (
+  token_hash TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  customer_id BIGINT NOT NULL,
+  clik_customer TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+-- OpenID Connect requests in flight (state → PKCE verifier and nonce), a few minutes each.
+CREATE TABLE IF NOT EXISTS oidc_requests (
+  state TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  verifier TEXT NOT NULL,
+  nonce TEXT NOT NULL,
+  purpose TEXT NOT NULL,                           -- buyer | staff
+  redirect_uri TEXT NOT NULL,
+  return_to TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Listing sync to Clik: what was last sent (hash of the feed item), and how it went.
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync TEXT NOT NULL DEFAULT '';        -- '' never | synced | error
