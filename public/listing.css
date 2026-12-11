@@ -38,7 +38,7 @@ h2{font-size:1.15rem;margin:0 0 .5rem}
 .l-units span{font-weight:700;color:var(--brand);white-space:nowrap}
 .l-visit form{display:grid;gap:.6rem}
 .l-visit label{display:grid;gap:.2rem;font-size:.9rem;font-weight:600}
-.l-visit input,.l-visit select{font:inherit;padding:.6rem .7rem;border:1px solid #c9cfc8;border-radius:.5rem;background:#fff;width:100%}
+.l-visit input,.l-visit select,.l-visit textarea{font:inherit;padding:.6rem .7rem;border:1px solid #c9cfc8;border-radius:.5rem;background:#fff;width:100%}
 .l-msg{margin:0;font-size:.95rem}
 .l-ok{color:#14653a;font-weight:600}
 .l-bad{color:#b3261e}

@@ -379,6 +379,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }));
 
   // ---------------- public: site visits & reservations ----------------
+  app.post('/api/enquiries', limit('enquiry', 6, 60000), wrap((req) => sales.enquire(req.tenant.id, req.body || {})));
   app.post('/api/site-visits', limit('visit', 10, 60000), wrap((req) => sales.bookSiteVisit(req.tenant.id, req.body || {}, req.tenant.brand)));
 
   app.post('/api/reservations', limit('reserve', 6, 60000), wrap(async (req) => {
@@ -524,6 +525,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (id === Number(req.user.id)) throw new sales.SalesError("You can't remove yourself");
     const r = await db.get('DELETE FROM staff_users WHERE tenant_id = ? AND id = ? RETURNING id, email, role', [req.tenant.id, id]);
     if (!r) throw new sales.SalesError('Not found', 404);
+    await db.run('UPDATE deals SET assigned_to = NULL WHERE tenant_id = ? AND assigned_to = ?', [req.tenant.id, id]);
     await audit.fromReq(req, 'staff.remove', r.email, { role: r.role });
     return { ok: true };
   }));
@@ -606,12 +608,13 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.get('/api/admin/pipeline', wrap(async (req) => {
     const t = req.tenant.id;
     const rows = await db.all(
-      `SELECT d.*, c.name AS customer, c.phone, p.name AS project, pl.number AS plot,
+      `SELECT d.*, to_char(d.follow_up_on, 'YYYY-MM-DD') AS follow_up_day, c.name AS customer, c.phone, p.name AS project, pl.number AS plot, su.name AS assignee,
               (SELECT COALESCE(SUM(amount),0) FROM payments WHERE tenant_id = d.tenant_id AND deal_id = d.id AND status = 'success') AS paid,
               (SELECT visit_date FROM site_visits WHERE tenant_id = d.tenant_id AND deal_id = d.id ORDER BY visit_date DESC LIMIT 1) AS visit_date
        FROM deals d JOIN customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id
        JOIN projects p ON p.tenant_id = d.tenant_id AND p.id = d.project_id
        LEFT JOIN plots pl ON pl.tenant_id = d.tenant_id AND pl.id = d.plot_id
+       LEFT JOIN staff_users su ON su.tenant_id = d.tenant_id AND su.id = d.assigned_to
        WHERE d.tenant_id = ? ORDER BY d.updated_at DESC`,
       [t],
     );
@@ -620,7 +623,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       deals.push({
         id: d.id, ref: d.ref, stage: d.stage, plan_months: d.plan_months, price: d.price, title_fee: d.title_fee, updated_at: d.updated_at, created_at: d.created_at,
         reserved_until: d.reserved_until, lost_reason: d.lost_reason, customer: d.customer, phone: d.phone, project: d.project, plot: d.plot, paid: d.paid, visit_date: d.visit_date,
-        cameFrom: campaignLabel(JSON.parse(d.campaign || 'null')),
+        cameFrom: campaignLabel(JSON.parse(d.campaign || 'null')), assignee: d.assignee || '', assigned_to: d.assigned_to,
+        follow_up_on: d.follow_up_day || null,
         arrears: d.plot ? (await sales.dealSummary(d)).arrears : 0,
         clik: d.clik_deal ? (({ state, stateLabel, progress, templateLabel, terms }) => ({ state, stateLabel, progress, templateLabel, turn: terms.approvals }))(clikDeals.timeline(clikDeals.snapshotOf(d)) || { terms: {} }) : null,
       });
@@ -676,6 +680,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   // Reports for everyone signed in; CSV downloads (customers' contacts) for owners.
   app.get('/api/admin/reports', wrap((req) => reports.monthly(req.tenant.id, req.query.months)));
+  app.get('/api/admin/reports/agents', wrap((req) => reports.agents(req.tenant.id, req.query.months)));
+  app.put('/api/admin/staff/:id/commission', wrap(async (req) => {
+    const r = await reports.setRate(req.tenant.id, req.params.id, req.body?.rate);
+    await audit.fromReq(req, 'staff.commission', r.email, { rate: r.rate });
+    return r;
+  }));
   app.get('/api/admin/exports/:file', async (req, res) => {
     try {
       const kind = String(req.params.file).replace(/\.csv$/, '');
@@ -689,6 +699,16 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     }
   });
 
+  // Leads: who looks after them and when to call next.
+  app.get('/api/admin/team', wrap((req) => db.all("SELECT id, name, email, role FROM staff_users WHERE tenant_id = ? AND role <> 'viewer' ORDER BY name, email", [req.tenant.id])));
+  app.get('/api/admin/follow-ups', wrap((req) => sales.followUps(req.tenant.id, { userId: req.query.mine === '1' ? req.user.id : null, days: req.query.days })));
+  app.post('/api/admin/deals/:id/follow-up', wrap(async (req) => {
+    const b = req.body || {};
+    const r = await sales.setFollowUp(req.tenant.id, req.params.id, { assignedTo: b.assignedTo, followUpOn: b.followUpOn, followUpNote: b.followUpNote }, req.user.name || req.user.email);
+    await audit.fromReq(req, 'deal.follow_up', String(req.params.id), { assignedTo: b.assignedTo ?? null, followUpOn: b.followUpOn ?? null });
+    return r;
+  }));
+
   // Share and ads: every listing page, its preview and where leads came from.
   app.get('/api/admin/share', wrap(async (req) => ({ ...(await listings.overview(req.tenant.id, origin(req))), company: req.tenant.name })));
   app.put('/api/admin/projects/:id/share', wrap(async (req) => {
@@ -698,10 +718,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }));
 
   app.get('/api/admin/deals/:id', wrap(async (req) => {
-    const deal = await db.get('SELECT * FROM deals WHERE tenant_id = ? AND id = ?', [req.tenant.id, Number(req.params.id) || 0]);
+    const deal = await db.get("SELECT *, to_char(follow_up_on, 'YYYY-MM-DD') AS follow_up_day FROM deals WHERE tenant_id = ? AND id = ?", [req.tenant.id, Number(req.params.id) || 0]);
     if (!deal) throw new sales.SalesError('Not found', 404);
     return {
       id: deal.id, ...(await sales.dealSummary(deal)), clikDeal: deal.clik_deal || '', cameFrom: campaignLabel(JSON.parse(deal.campaign || 'null')),
+      assignedTo: deal.assigned_to, followUpOn: deal.follow_up_day || '', followUpNote: deal.follow_up_note,
       events: await db.all('SELECT kind, note, created_at FROM events WHERE tenant_id = ? AND deal_id = ? ORDER BY id DESC', [req.tenant.id, deal.id]),
     };
   }));

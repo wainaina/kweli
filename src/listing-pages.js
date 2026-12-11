@@ -124,7 +124,7 @@ export async function overview(tenantId, base) {
     });
   }
   const leads = await db.all(
-    `SELECT campaign, count(*)::int AS leads, count(*) FILTER (WHERE stage NOT IN ('visit_booked', 'visited', 'lost'))::int AS bookings
+    `SELECT campaign, count(*)::int AS leads, count(*) FILTER (WHERE stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost'))::int AS bookings
      FROM deals WHERE tenant_id = ? AND created_at > now() - interval '90 days' GROUP BY campaign ORDER BY leads DESC`, [tenantId]);
   const sources = new Map();
   for (const r of leads) {
@@ -216,6 +216,16 @@ ${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}">Cal
   ${p.amenities.length && !l.unit ? `<section class="l-text"><h2>Nearby and included</h2><ul class="l-amen">${p.amenities.map((a) => `<li>${esc(a)}</li>`).join('')}</ul></section>` : ''}
   ${units.length ? `<section class="l-text"><h2>Available now</h2><ul class="l-units">${units.map((u) => `<li><a href="/p/${encodeURIComponent(p.id)}/${encodeURIComponent(u.number)}"><b>${esc(unitName(p, u))}</b><span>${esc(priceOf(u))}</span></a></li>`).join('')}</ul>
     ${l.avail.length > units.length ? `<p><a href="${esc(explore)}" data-keep>See all ${l.avail.length} in 3D</a></p>` : ''}</section>` : ''}
+  <section class="l-text l-visit" id="ask">
+    <h2>Ask a question</h2>
+    <form id="askform" data-project="${esc(p.id)}" data-plot="${esc(l.unit?.id || '')}">
+      <label>Your name<input name="name" required maxlength="80" autocomplete="name"></label>
+      <label>Phone number<input name="phone" required inputmode="tel" autocomplete="tel" placeholder="07…"></label>
+      <label>Your question<textarea name="message" rows="3" maxlength="1000" placeholder="e.g. Is the title ready? Can I pay over 24 months?"></textarea></label>
+      <button class="l-btn l-ghost">Send</button>
+      <p class="l-msg" id="askmsg" role="status"></p>
+    </form>
+  </section>
   <section class="l-text l-visit" id="visit">
     <h2>Book a free site visit</h2>
     <form id="visitform" data-project="${esc(p.id)}" data-plot="${esc(l.unit?.id || '')}" data-days="${esc(days)}">

@@ -113,7 +113,7 @@ function render(a) {
 }
 
 // ---------------- signed in with Clik: all my deals ----------------
-const STAGE_WORDS = { visit_booked: 'Visit booked', visited: 'Interested', reserved: 'Reserved', deposit_paid: 'Deposit paid', paid_in_full: 'Paid in full', title_processing: 'Title in progress', title_issued: 'Title issued', lost: 'Closed' };
+const STAGE_WORDS = { enquiry: 'Question sent', visit_booked: 'Visit booked', visited: 'Interested', reserved: 'Reserved', deposit_paid: 'Deposit paid', paid_in_full: 'Paid in full', title_processing: 'Title in progress', title_issued: 'Title issued', lost: 'Closed' };
 let mine = null;
 
 async function loadMine() {

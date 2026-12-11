@@ -40,6 +40,42 @@ export async function monthly(tenantId, months = 12) {
   };
 }
 
+/**
+ * Per person: leads they look after, sales and value in the period, and commission. Commission is the
+ * person's rate on the price of each sale they look after once its deposit is paid, counted in the month
+ * the booking fee was paid. Rates are set by an owner (0 = no commission).
+ */
+const EARNED = ['deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
+export async function agents(tenantId, months = 12) {
+  months = Math.min(36, Math.max(1, Number(months) || 12));
+  const since = `date_trunc('month', now()) - make_interval(months => ${months - 1})`;
+  const rows = await db.all(
+    `SELECT s.id, s.name, s.email, s.role, s.commission_pct::float AS rate,
+       (SELECT count(*) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.assigned_to = s.id AND d.created_at >= ${since})::int AS leads,
+       (SELECT count(*) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.assigned_to = s.id AND d.reserved_at >= ${since} AND d.stage IN (${SOLD.map(() => '?').join(',')}))::int AS sales,
+       (SELECT COALESCE(sum(d.price), 0) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.assigned_to = s.id AND d.reserved_at >= ${since} AND d.stage IN (${SOLD.map(() => '?').join(',')}))::bigint AS sold,
+       (SELECT COALESCE(sum(d.price), 0) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.assigned_to = s.id AND d.reserved_at >= ${since} AND d.stage IN (${EARNED.map(() => '?').join(',')}))::bigint AS earned_on
+     FROM staff_users s WHERE s.tenant_id = ? AND s.role <> 'viewer' ORDER BY s.name, s.email`,
+    [...SOLD, ...SOLD, ...EARNED, tenantId]);
+  const none = await db.get(
+    `SELECT count(*) FILTER (WHERE created_at >= ${since})::int AS leads,
+       count(*) FILTER (WHERE reserved_at >= ${since} AND stage IN (${SOLD.map(() => '?').join(',')}))::int AS sales
+     FROM deals WHERE tenant_id = ? AND assigned_to IS NULL`, [...SOLD, tenantId]);
+  return {
+    people: rows.map((r) => ({ id: r.id, name: r.name || r.email, role: r.role, rate: r.rate, leads: r.leads, sales: r.sales, sold: Number(r.sold),
+      commission: Math.round((Number(r.earned_on) * r.rate) / 100) })),
+    unassigned: none,
+  };
+}
+
+export async function setRate(tenantId, staffId, rate) {
+  rate = Number(rate);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 20) throw new SalesError('Commission is a % between 0 and 20');
+  const r = await db.get("UPDATE staff_users SET commission_pct = ? WHERE tenant_id = ? AND id = ? AND role <> 'viewer' RETURNING email", [Math.round(rate * 100) / 100, tenantId, Number(staffId) || 0]);
+  if (!r) throw new SalesError('Not found', 404);
+  return { email: r.email, rate: Math.round(rate * 100) / 100 };
+}
+
 // ---------------- CSV exports ----------------
 async function dealRows(tenantId) {
   const deals = await db.all('SELECT * FROM deals WHERE tenant_id = ? ORDER BY created_at', [tenantId]);
@@ -89,6 +125,10 @@ export async function exportCsv(tenantId, kind) {
     const out = r.projects.flatMap((p) => p.rows.map((x) => ({ project: p.name, ...x })));
     return { name: `monthly-${stamp}.csv`, csv: toCsv(out, ['project', 'month', 'leads', 'sales', 'sold', 'collected']) };
   }
+  if (kind === 'agents') {
+    const r = await agents(tenantId, 12);
+    return { name: `agents-${stamp}.csv`, csv: toCsv(r.people.map((p) => ({ ...p, rate: `${p.rate}%` })), ['name', 'role', 'leads', 'sales', 'sold', 'rate', 'commission']) };
+  }
   throw new SalesError('Not found', 404);
 }
-export const EXPORTS = ['deals', 'payments', 'arrears', 'customers', 'monthly'];
+export const EXPORTS = ['deals', 'payments', 'arrears', 'customers', 'monthly', 'agents'];

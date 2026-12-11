@@ -464,3 +464,5 @@ body.has-nav .topbar nav a[href="/"] { display: none; }
 .stk-box table td{padding:.2rem .8rem .2rem 0}
 .rp-bar{display:block;height:.6rem;border-radius:99px;background:var(--brand,#1f7a4d);min-width:2px}
 .rp-dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(14rem,1fr));gap:.8rem}
+.fu-form{display:flex;flex-wrap:wrap;gap:.5rem;align-items:flex-end;margin:.6rem 0;padding:.6rem;background:#f4f6f3;border-radius:.6rem}
+.fu-form label{display:grid;gap:.2rem;font-size:var(--fs-sm);flex:1;min-width:9rem}

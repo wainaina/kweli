@@ -186,7 +186,7 @@ async function customerEvent(tenant, type, d) {
 }
 
 // Clik deal state → Kweli pipeline stage: see clikDeals.pipelineStage (deposit paid moves a running sale on).
-const ORDER = ['visit_booked', 'visited', 'checkout', 'reserved', 'deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
+const ORDER = ['enquiry', 'visit_booked', 'visited', 'checkout', 'reserved', 'deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
 
 /** Create or move the Kweli pipeline deal that mirrors a Clik deal. */
 export async function syncDeal(tenant, deal, note) {
@@ -239,7 +239,7 @@ export async function syncDeal(tenant, deal, note) {
       // A stay books nights, not the unit: like Clik, it never changes the listing's status.
       if (!stateChanged) return true; // the plot only follows changes of Clik's state
       const rental = Boolean(plot.rent_monthly);
-      const other = await q.get("SELECT id, ref FROM deals WHERE tenant_id = ? AND plot_id = ? AND id <> ? AND stage NOT IN ('lost','visit_booked','visited')", [t, plot.id, k.id]);
+      const other = await q.get("SELECT id, ref FROM deals WHERE tenant_id = ? AND plot_id = ? AND id <> ? AND stage NOT IN ('lost','enquiry','visit_booked','visited')", [t, plot.id, k.id]);
       const takes = !plot.nightly_rate && (deal.state === 'agreed' ? plot.status === 'available' : ['active', 'completed'].includes(deal.state) && ['available', 'reserved'].includes(plot.status));
       if (takes && other) {
         await logEvent(q, t, k.id, 'clik', `Clik deal ${deal.state}, but ${plot.number} is held by deal ${other.ref}. Staff must decide which goes ahead.`);

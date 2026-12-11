@@ -6,6 +6,7 @@ const tx = (fn) => db.tx(fn);
 
 /** Pipeline stages, in order. `checkout` is the short hold while the booking fee is being paid. */
 export const STAGES = [
+  { id: 'enquiry', label: 'Enquiry' },
   { id: 'visit_booked', label: 'Site visit booked' },
   { id: 'visited', label: 'Visited site' },
   { id: 'checkout', label: 'Paying booking fee' },
@@ -18,6 +19,8 @@ export const STAGES = [
 ];
 const STAGE_IDS = new Set(STAGES.map((s) => s.id));
 export const isStage = (s) => STAGE_IDS.has(s);
+/** Leads: nothing chosen or paid yet. */
+export const LEAD_STAGES = ['enquiry', 'visit_booked', 'visited'];
 
 export const CHECKOUT_HOLD_MIN = 15;
 export const CASH_DAYS = 30;
@@ -156,9 +159,10 @@ export async function bookSiteVisit(t, { projectId, plotId, name, phone, email, 
   return tx(async (q) => {
     const customerId = await upsertCustomer(q, t, { name, phone, email });
     let deal = await q.get(
-      "SELECT * FROM deals WHERE tenant_id = ? AND customer_id = ? AND project_id = ? AND stage IN ('visit_booked','visited') ORDER BY id DESC",
+      "SELECT * FROM deals WHERE tenant_id = ? AND customer_id = ? AND project_id = ? AND stage IN ('enquiry','visit_booked','visited') ORDER BY id DESC",
       [t, customerId, project.id],
     );
+    if (deal?.stage === 'enquiry') await setStage(q, deal, 'visit_booked', 'Booked a site visit');
     if (!deal) {
       deal = await q.get(
         "INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, stage, source, campaign) VALUES (?, ?, ?, ?, ?, 'visit_booked', 'site_visit_form', ?) RETURNING *",
@@ -192,7 +196,7 @@ export async function startReservation(t, { plotId, months, name, phone, email, 
     const holdUntil = new Date(Date.now() + CHECKOUT_HOLD_MIN * 60000).toISOString();
     // Reuse the buyer's open lead for this project so the pipeline shows one deal.
     const lead = await q.get(
-      "SELECT * FROM deals WHERE tenant_id = ? AND customer_id = ? AND project_id = ? AND stage IN ('visit_booked','visited') ORDER BY id DESC",
+      "SELECT * FROM deals WHERE tenant_id = ? AND customer_id = ? AND project_id = ? AND stage IN ('enquiry','visit_booked','visited') ORDER BY id DESC",
       [t, customerId, project.id],
     );
     let deal;
@@ -377,11 +381,11 @@ export async function recordManualPayment(t, dealId, { amount, method, receipt }
 export async function staffSetStage(t, dealId, stage, note) {
   if (!isStage(stage)) throw new SalesError('Unknown stage');
   const allowed = {
-    visited: ['visit_booked'],
+    visited: ['visit_booked', 'enquiry'],
     visit_booked: ['visited', 'lost'],
     title_processing: ['paid_in_full'],
     title_issued: ['title_processing'],
-    lost: ['visit_booked', 'visited', 'reserved'],
+    lost: ['enquiry', 'visit_booked', 'visited', 'reserved'],
   };
   return tx(async (q) => {
     const deal = await getDeal(q, t, dealId);
@@ -394,6 +398,75 @@ export async function staffSetStage(t, dealId, stage, note) {
     if (stage === 'visited') await q.run("UPDATE site_visits SET status = 'attended' WHERE tenant_id = ? AND deal_id = ? AND status = 'booked'", [t, deal.id]);
     await setStage(q, deal, stage, note);
   });
+}
+
+/** A question from the site: a lead at the Enquiry stage (or a note on the buyer's open lead). */
+export async function enquire(t, { projectId, plotId, name, phone, email, message, campaign }) {
+  const project = await getProject(db, t, projectId);
+  phone = normalizePhone(phone);
+  message = String(message ?? '').replace(/\s+/g, ' ').trim().slice(0, 1000);
+  if (plotId) {
+    const plot = await getPlot(db, t, plotId);
+    if (plot.project_id !== project.id) throw new SalesError('Listing not found', 404);
+  }
+  return tx(async (q) => {
+    const customerId = await upsertCustomer(q, t, { name, phone, email });
+    let deal = await q.get(
+      "SELECT * FROM deals WHERE tenant_id = ? AND customer_id = ? AND project_id = ? AND stage IN ('enquiry','visit_booked','visited') ORDER BY id DESC",
+      [t, customerId, project.id]);
+    if (!deal) {
+      deal = await q.get(
+        "INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, stage, source, campaign) VALUES (?, ?, ?, ?, ?, 'enquiry', 'enquiry_form', ?) RETURNING *",
+        [t, newRef(), customerId, project.id, plotId || null, tagOf(campaign)]);
+      await logEvent(q, t, deal.id, 'created', 'Lead from the enquiry form');
+    }
+    await logEvent(q, t, deal.id, 'enquiry', message || '(no message)');
+    return { ref: deal.ref, project: project.name };
+  });
+}
+
+/** Who looks after a lead, and when to call them next. */
+export async function setFollowUp(t, dealId, { assignedTo, followUpOn, followUpNote } = {}, by = '') {
+  const deal = await getDeal(db, t, dealId);
+  if (!deal) throw new SalesError('Deal not found', 404);
+  const next = {};
+  if (assignedTo !== undefined) {
+    if (assignedTo === null || assignedTo === '') next.assigned_to = null;
+    else {
+      const u = await db.get('SELECT id, name, email FROM staff_users WHERE tenant_id = ? AND id = ?', [t, Number(assignedTo) || 0]);
+      if (!u) throw new SalesError('Pick someone on your team');
+      next.assigned_to = u.id;
+    }
+  }
+  if (followUpOn !== undefined) {
+    if (followUpOn === null || followUpOn === '') next.follow_up_on = null;
+    else if (!/^\d{4}-\d{2}-\d{2}$/.test(String(followUpOn)) || Number.isNaN(Date.parse(followUpOn))) throw new SalesError('Pick a follow-up date');
+    else next.follow_up_on = followUpOn;
+  }
+  if (followUpNote !== undefined) next.follow_up_note = String(followUpNote ?? '').trim().slice(0, 300);
+  const keys = Object.keys(next);
+  if (!keys.length) return { ok: true };
+  await db.run(`UPDATE deals SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = now() WHERE tenant_id = ? AND id = ?`, [...keys.map((k) => next[k]), t, deal.id]);
+  const who = next.assigned_to !== undefined ? (next.assigned_to ? (await db.get('SELECT name, email FROM staff_users WHERE id = ?', [next.assigned_to])) : null) : undefined;
+  const parts = [];
+  if (who !== undefined) parts.push(who ? `assigned to ${who.name || who.email}` : 'unassigned');
+  if (next.follow_up_on !== undefined) parts.push(next.follow_up_on ? `follow up on ${next.follow_up_on}${next.follow_up_note ? `: ${next.follow_up_note}` : ''}` : 'follow-up cleared');
+  if (parts.length) await logEvent(db, t, deal.id, 'follow_up', `${parts.join('; ')}${by ? ` (by ${by})` : ''}`);
+  return { ok: true };
+}
+
+/** Calls to make: leads and buyers with a follow-up date up to `days` ahead, overdue first. */
+export async function followUps(t, { userId, days = 7 } = {}) {
+  return db.all(
+    `SELECT d.id, d.ref, d.stage, to_char(d.follow_up_on, 'YYYY-MM-DD') AS follow_up_on, d.follow_up_note, d.assigned_to, c.name AS customer, c.phone, p.name AS project, pl.number AS plot, s.name AS assignee
+     FROM deals d JOIN customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id
+     JOIN projects p ON p.tenant_id = d.tenant_id AND p.id = d.project_id
+     LEFT JOIN plots pl ON pl.tenant_id = d.tenant_id AND pl.id = d.plot_id
+     LEFT JOIN staff_users s ON s.tenant_id = d.tenant_id AND s.id = d.assigned_to
+     WHERE d.tenant_id = ? AND d.follow_up_on IS NOT NULL AND d.follow_up_on <= current_date + make_interval(days => ?::int)
+       AND d.stage NOT IN ('lost', 'title_issued') ${userId ? 'AND d.assigned_to = ?' : ''}
+     ORDER BY d.follow_up_on, d.id`,
+    userId ? [t, Math.min(60, Number(days) || 7), userId] : [t, Math.min(60, Number(days) || 7)]);
 }
 
 /** Staff note on a deal. */

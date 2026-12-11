@@ -25,12 +25,12 @@ function int(v, label, min, max) {
 }
 
 /** Units whose sale is under way can't be withdrawn or put back by hand. */
-const LIVE_DEAL = "SELECT 1 FROM deals WHERE tenant_id = ? AND plot_id = ? AND stage NOT IN ('visit_booked', 'visited', 'lost') LIMIT 1";
+const LIVE_DEAL = "SELECT 1 FROM deals WHERE tenant_id = ? AND plot_id = ? AND stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost') LIMIT 1";
 
 export async function list(tenantId) {
   const projects = await db.all('SELECT * FROM projects WHERE tenant_id = ? ORDER BY seq', [tenantId]);
   const plots = await db.all(`SELECT id, project_id, number, size_label, area_m2, price, rent_monthly, nightly_rate, status, floor, unit_type, aspect, frontage, title_no,
-      EXISTS (SELECT 1 FROM deals d WHERE d.tenant_id = plots.tenant_id AND d.plot_id = plots.id AND d.stage NOT IN ('visit_booked', 'visited', 'lost')) AS in_deal
+      EXISTS (SELECT 1 FROM deals d WHERE d.tenant_id = plots.tenant_id AND d.plot_id = plots.id AND d.stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost')) AS in_deal
     FROM plots WHERE tenant_id = ? ORDER BY project_id, floor NULLS FIRST, number`, [tenantId]);
   return projects.map((p) => ({
     id: p.id, name: p.name, location: p.location, county: p.county, description: p.description, amenities: JSON.parse(p.amenities), directions: p.directions,

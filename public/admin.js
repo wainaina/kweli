@@ -87,12 +87,12 @@ function kpis() {
   const open = data.deals.filter((d) => ['reserved', 'deposit_paid'].includes(d.stage));
   const receivable = open.reduce((s, d) => s + (d.price + d.title_fee - d.paid), 0);
   const arrears = data.deals.reduce((s, d) => s + (d.arrears || 0), 0);
-  const leads = data.deals.filter((d) => ['visit_booked', 'visited'].includes(d.stage)).length;
+  const leads = data.deals.filter((d) => ['enquiry', 'visit_booked', 'visited'].includes(d.stage)).length;
   return `<div class="kpis">
     <div class="card kpi"><b>${(plots.available?.n || 0)}</b><span>Plots and apartments available (${esc(kes(plots.available?.v))})</span></div>
     <div class="card kpi"><b>${(plots.reserved?.n || 0) + (plots.held?.n || 0)}</b><span>Reserved</span></div>
     <div class="card kpi"><b>${plots.sold?.n || 0}</b><span>Sold</span></div>
-    <div class="card kpi"><b>${leads}</b><span>Open leads (site visits)</span></div>
+    <div class="card kpi"><b>${leads}</b><span>Open leads</span></div>
     <div class="card kpi"><b>${esc(kes(data.collected30))}</b><span>Collected, last 30 days</span></div>
     <div class="card kpi"><b>${esc(kes(receivable))}</b><span>Still to collect on open sales</span></div>
     <div class="card kpi"><b style="color:${arrears ? 'var(--bad)' : 'inherit'}">${esc(kes(arrears))}</b><span>Overdue instalments</span></div>
@@ -103,6 +103,7 @@ function kpis() {
 // Desktop: always there on the left, folds down to icons (remembered). Phone and tablet: slides in over the page.
 const SECTIONS = [
   { id: 'pipeline', label: 'Pipeline', icon: 'board' },
+  { id: 'followups', label: 'Follow-ups', icon: 'bell' },
   { id: 'visits', label: 'Site visits', icon: 'calendar' },
   { id: 'arrears', label: 'Arrears', icon: 'alert' },
   { id: 'stock', label: 'Projects and prices', icon: 'home' },
@@ -191,6 +192,7 @@ function render() {
   if ($('newoffer')) $('newoffer').onclick = () => newOffer();
   if (tab === 'pipeline') renderBoard();
   else if (tab === 'visits') renderVisits();
+  else if (tab === 'followups') renderFollowUps();
   else if (tab === 'settings') renderSettings();
   else if (tab === 'plan') renderPlan();
   else if (tab === 'activity') renderActivity();
@@ -212,6 +214,7 @@ function card(d) {
     ${d.arrears ? `<div class="arrears">${esc(kes(d.arrears))} overdue</div>` : ''}
     ${d.stage === 'lost' ? `<div class="small muted">${esc(d.lost_reason)}</div>` : ''}
     ${d.cameFrom ? `<div class="xs muted">From ${esc(d.cameFrom)}</div>` : ''}
+    ${d.follow_up_on || d.assignee ? `<div class="xs ${d.follow_up_on && d.follow_up_on <= localDay() ? 'st-overdue' : 'muted'}">${d.follow_up_on ? `Call ${esc(date(d.follow_up_on))}` : ''}${d.follow_up_on && d.assignee ? ' · ' : ''}${esc(d.assignee || '')}</div>` : ''}
     ${d.clik ? `<div class="row" style="margin-top:.35rem;gap:.3rem"><span class="badge b-clik">Clik</span>${stateBadge(d.clik)}${d.clik.progress ? `<span class="xs muted">${d.clik.progress}%</span>` : ''}</div>` : ''}
   </button>`;
 }
@@ -226,6 +229,27 @@ function renderBoard() {
   document.querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
 }
 
+// Follow-ups: calls to make, overdue first. "Only mine" shows the leads assigned to me.
+let onlyMine = false;
+/** Today as YYYY-MM-DD where the user is (not UTC). */
+const localDay = () => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; };
+async function renderFollowUps() {
+  const rows = await call(`/api/admin/follow-ups?days=14${onlyMine ? '&mine=1' : ''}`);
+  const today = localDay();
+  const due = (d) => String(d).slice(0, 10);
+  const group = (label, list) => (list.length ? `<h3 style="margin:1rem 0 .4rem">${esc(label)} <span class="muted small">${list.length}</span></h3>
+    <div class="card"><table><tbody>${list.map((r) => `<tr><td style="width:7rem">${esc(date(due(r.follow_up_on)))}</td><td><b>${esc(r.customer)}</b><br><span class="small muted">${esc(r.project)}${r.plot ? ` · ${esc(r.plot)}` : ''}</span></td>
+      <td class="small">${esc(r.follow_up_note || '')}</td><td class="small">${esc(r.assignee || 'Not assigned')}</td>
+      <td>${String(r.phone).startsWith('clik:') ? '' : `<a class="btn btn-ghost btn-sm" href="tel:+${esc(r.phone)}">Call</a>`} <button class="btn btn-ghost btn-sm" data-deal="${r.id}">Open</button></td></tr>`).join('')}</tbody></table></div>` : '');
+  $('tabbody').innerHTML = `<label class="small check" style="margin:0 0 .4rem"><input type="checkbox" id="fu-mine" ${onlyMine ? 'checked' : ''}/> Only leads assigned to me</label>
+    ${group('Overdue', rows.filter((r) => due(r.follow_up_on) < today))}${group('Today', rows.filter((r) => due(r.follow_up_on) === today))}${group('Coming up', rows.filter((r) => due(r.follow_up_on) > today))}
+    ${rows.length ? '' : '<div class="card muted">No follow-ups in the next two weeks. Set one on any lead from the pipeline.</div>'}`;
+  $('fu-mine').onchange = (e) => { onlyMine = e.target.checked; renderFollowUps(); };
+  document.querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
+  $('tabnote').textContent = `${rows.filter((r) => due(r.follow_up_on) <= today).length} due`;
+}
+
+let team = null;
 async function renderVisits() {
   const visits = await call('/api/admin/site-visits');
   $('tabbody').innerHTML = `<div class="card"><table>
@@ -246,6 +270,7 @@ function renderArrears() {
 }
 
 const NEXT_ACTIONS = {
+  enquiry: [['visited', 'Met them (visited)'], ['lost', 'Mark lost']],
   visit_booked: [['visited', 'Mark visit attended'], ['lost', 'Mark lost']],
   visited: [['lost', 'Mark lost']],
   reserved: [['lost', 'Cancel reservation (release it)']],
@@ -258,6 +283,7 @@ async function openDeal(id) {
   const opener = $('modal').hidden ? document.activeElement : lastOpener;
   lastOpener = opener;
   const d = await call(`/api/admin/deals/${id}`);
+  team ||= await call('/api/admin/team').catch(() => []);
   const onClik = Boolean(d.clikDeal);
   const actions = canEdit() && !onClik ? NEXT_ACTIONS[d.stage] || [] : [];
   const realPhone = d.customer.phone && !String(d.customer.phone).startsWith('clik:');
@@ -270,6 +296,11 @@ async function openDeal(id) {
     <p class="small">${esc(d.project.name)}${d.plot ? ` · ${esc(d.noun.toLowerCase())} <b>${esc(d.plot.number)}</b> (${esc(d.plot.sizeLabel)})` : ' · nothing chosen yet'}
       ${d.price && !onClik ? `${d.planMonths != null ? ` · ${esc(planLabel(d.planMonths))}` : ''} · price ${esc(kes(d.price))}` : ''}</p>
     ${d.cameFrom ? `<p class="small muted">Came from: ${esc(d.cameFrom)}</p>` : ''}
+    ${canEdit() ? `<form id="fu" class="fu-form">
+      <label>Looked after by <select name="assignedTo"><option value="">No one yet</option>${(team || []).map((u) => `<option value="${u.id}" ${String(u.id) === String(d.assignedTo) ? 'selected' : ''}>${esc(u.name || u.email)}</option>`).join('')}</select></label>
+      <label>Call back on <input name="followUpOn" type="date" value="${esc(d.followUpOn || '')}"></label>
+      <label style="flex:2">About <input name="followUpNote" maxlength="300" value="${esc(d.followUpNote || '')}" placeholder="e.g. send the price list, ask about the deposit"></label>
+      <button class="btn btn-sm">Save</button></form>` : ''}
     ${onClik ? '<section id="clikpart" class="card card-quiet" style="margin:.8rem 0"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></section>' : ''}
     ${d.price && !onClik ? `<div class="figures">
       <div class="figure"><b>${esc(kes(d.paid))}</b><span>Paid</span></div>
@@ -293,6 +324,15 @@ async function openDeal(id) {
     ${canEdit() ? `<form id="note" class="row"><input name="note" aria-label="Add a note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>` : ''}
     <div class="events">${d.events.map((e) => `<div><span class="muted small">${esc(date(e.created_at))}</span> <b>${esc(e.kind)}</b> ${esc(e.note)}</div>`).join('')}</div>`;
   $('modal').hidden = false;
+  if ($('fu')) $('fu').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await call(`/api/admin/deals/${id}/follow-up`, { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+      toast('Saved', 'ok');
+      await load();
+      openDeal(id);
+    } catch (err) { toast(err.message, 'error'); }
+  };
   $('mclose').onclick = () => closeModal(opener);
   $('mclose').focus();
   if (d.clikDeal) renderClikPart(id);

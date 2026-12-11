@@ -42,6 +42,33 @@ if (form) {
   };
 }
 
+const ask = document.getElementById('askform');
+if (ask) {
+  const msg = document.getElementById('askmsg');
+  ask.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = ask.querySelector('button');
+    btn.disabled = true;
+    msg.className = 'l-msg';
+    msg.textContent = 'Sending…';
+    try {
+      const res = await fetch('/api/enquiries', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...Object.fromEntries(new FormData(ask)), projectId: ask.dataset.project, plotId: ask.dataset.plot || undefined, campaign: cameFrom() }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(out.error || 'That did not work. Please try again.');
+      ask.querySelectorAll('label, button').forEach((x) => (x.style.display = 'none'));
+      msg.className = 'l-msg l-ok';
+      msg.textContent = 'Thank you. We will call you back shortly.';
+    } catch (err) {
+      msg.className = 'l-msg l-bad';
+      msg.textContent = err.message;
+      btn.disabled = false;
+    }
+  };
+}
+
 // The floating WhatsApp button shows once the page's own buttons have scrolled away.
 const float = document.querySelector('.l-float');
 const actions = document.querySelector('.l-actions');

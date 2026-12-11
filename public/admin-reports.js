@@ -10,12 +10,13 @@ const EXPORTS = [
   ['payments', 'Payments', 'Every payment with its M-Pesa or bank receipt'],
   ['arrears', 'Arrears', 'Buyers behind on their plan, most overdue first'],
   ['customers', 'Customers', 'Names and contacts, deals and total paid'],
-  ['monthly', 'Monthly by project', 'The table below, for each project'],
+  ['monthly', 'Monthly by project', 'The month-by-month table, for each project'],
+  ['agents', 'Team and commission', 'Leads, sales and commission per person, last 12 months'],
 ];
 
 export async function renderReports(c, months = 12, project = '') {
   ctx = c;
-  const r = await call(`/api/admin/reports?months=${months}`);
+  const [r, ag] = await Promise.all([call(`/api/admin/reports?months=${months}`), call(`/api/admin/reports/agents?months=${months}`)]);
   const rows = project ? r.projects.find((p) => p.id === project)?.rows || r.total : r.total;
   const sum = (k) => rows.reduce((s, x) => s + x[k], 0);
   const max = Math.max(1, ...rows.map((x) => x.collected));
@@ -37,10 +38,24 @@ export async function renderReports(c, months = 12, project = '') {
         <td><span class="rp-bar" style="width:${Math.round((x.collected / max) * 100)}%" aria-hidden="true"></span></td></tr>`).join('')}
       </tbody></table>
       <p class="xs muted">A sale counts in the month its booking fee was paid. Collected is every successful payment that month, booking fees and deposits included.</p></div>
+    <div class="card" style="margin-top:1rem;overflow:auto"><h3>Team</h3>
+      <table class="rp-table"><thead><tr><th>Person</th><th>Leads looked after</th><th>Sales</th><th>Value sold</th><th>Commission rate</th><th>Commission</th></tr></thead><tbody>
+      ${ag.people.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.leads}</td><td>${p.sales}</td><td>${esc(kes(p.sold))}</td>
+        <td>${ctx.isOwner() ? `<input class="stk-num" type="number" min="0" max="20" step="0.25" value="${p.rate}" data-rate="${p.id}" aria-label="Commission % for ${esc(p.name)}" style="width:5.5rem"> %` : `${p.rate}%`}</td>
+        <td><b>${esc(kes(p.commission))}</b></td></tr>`).join('')}
+      <tr class="muted"><td>Not assigned</td><td>${ag.unassigned.leads}</td><td>${ag.unassigned.sales}</td><td colspan="3"></td></tr></tbody></table>
+      <p class="xs muted">Sales and leads are counted for whoever looks after the lead (set on each lead). Commission is the rate on the price of each sale once its deposit is paid. These figures cover all projects.</p></div>
     <div class="card" style="margin-top:1rem"><h3>Download for Excel</h3>
       ${ctx.isOwner() ? `<div class="rp-dl">${EXPORTS.map(([k, label, note]) => `<div><button class="btn btn-ghost btn-sm" data-dl="${k}">${esc(label)} (CSV)</button><div class="xs muted">${esc(note)}</div></div>`).join('')}</div>`
         : '<p class="small muted">Downloads include customers\' phone numbers, so only an owner can make them.</p>'}
     </div>`;
+  ctx.body.querySelectorAll('[data-rate]').forEach((i) => (i.onchange = async () => {
+    try {
+      await call(`/api/admin/staff/${i.dataset.rate}/commission`, { method: 'PUT', body: { rate: i.value } });
+      toast('Commission rate saved', 'ok');
+      renderReports(ctx, months, project);
+    } catch (e) { toast(e.message, 'error'); }
+  }));
   document.getElementById('rp-project').onchange = (e) => renderReports(ctx, months, e.target.value);
   document.getElementById('rp-months').onchange = (e) => renderReports(ctx, Number(e.target.value), project);
   ctx.body.querySelectorAll('[data-dl]').forEach((b) => (b.onclick = async () => {
