@@ -7,6 +7,7 @@ import { createApp } from './app.js';
 import * as sales from './sales.js';
 import * as mpesa from './mpesa.js';
 import * as clik from './clik.js';
+import * as clikWebhooks from './clik-webhooks.js';
 import { getTenant, PLATFORM_HOST, BASE_DOMAIN } from './tenants.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -23,6 +24,9 @@ setInterval(() => {
     .then((n) => n && console.log(`[sweep] released ${n} expired hold(s)/reservation(s)`))
     .catch((e) => console.error('[sweep]', e.message));
 }, 30000).unref();
+
+// Clik webhooks that failed to apply (Clik unreachable, say) are retried every minute, up to 5 times.
+setInterval(() => clikWebhooks.drain(), 60000).unref();
 
 // Optional: a fictional land-company website that embeds Kweli, for demos.
 if (process.env.DEMO_CLIENT_PORT) {

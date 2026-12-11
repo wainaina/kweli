@@ -272,6 +272,32 @@ CREATE TABLE IF NOT EXISTS clik_customers (
 ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_receipt_key;
 CREATE UNIQUE INDEX IF NOT EXISTS payments_receipt_tenant ON payments (tenant_id, receipt);
 CREATE UNIQUE INDEX IF NOT EXISTS payments_receipt_stk ON payments (receipt) WHERE method = 'mpesa_stk';
+-- Phase 2: listing types, Clik deals and platform webhooks.
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS property_type TEXT NOT NULL DEFAULT '';   -- '' (land) | apartment | house | office | shop | warehouse
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS nightly_rate INTEGER;                     -- short stays: KES a night (Book with Clik)
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_action TEXT NOT NULL DEFAULT '';     -- commit | rent | book: which Clik button
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_status TEXT NOT NULL DEFAULT '';     -- the listing's status on Clik, last we heard
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_deal TEXT NOT NULL DEFAULT '';       -- deal_… when the deal runs on Clik
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_state TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS deals_clik_deal ON deals (tenant_id, clik_deal) WHERE clik_deal <> '';
+
+-- Every webhook Clik sent us, once. The event id makes a retried or replayed delivery a no-op.
+CREATE TABLE IF NOT EXISTS clik_events (
+  id TEXT PRIMARY KEY,                           -- evt_…
+  tenant_id TEXT REFERENCES tenants(id) ON DELETE SET NULL,   -- from the event's business; NULL if unknown
+  business TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL,
+  livemode BOOLEAN NOT NULL DEFAULT false,
+  payload TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',        -- pending | done | ignored | failed
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  occurred_at TIMESTAMPTZ,
+  received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  done_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS clik_events_pending ON clik_events (status, received_at) WHERE status = 'pending';
+
 CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (tenant_id, deal_id);
 CREATE INDEX IF NOT EXISTS events_deal ON events (tenant_id, deal_id);

@@ -8,6 +8,7 @@ import * as sales from './sales.js';
 import * as mpesa from './mpesa.js';
 import * as clik from './clik.js';
 import * as clikPlatform from './clik-platform.js';
+import * as clikWebhooks from './clik-webhooks.js';
 import * as tenants from './tenants.js';
 import { buildProject, signUp } from './onboarding.js';
 
@@ -19,6 +20,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Paths are matched exactly as written, so role checks on req.path can't be dodged with /STAFF.
   app.set('case sensitive routing', true);
   // Bigger bodies only where a logo or a CSV is uploaded.
+  // Clik webhooks are verified against the exact bytes Clik signed, so keep them raw.
+  app.use('/api/clik/webhooks', express.raw({ type: '*/*', limit: '256kb' }));
   app.use(['/api/platform/signup', '/api/platform/preview', '/api/admin/settings'], express.json({ limit: '1mb' }));
   app.use(express.json({ limit: '64kb' }));
 
@@ -118,7 +121,46 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   };
   app.use('/api/super', limit('super', 60, 60000), superAuth);
   app.get('/api/super/tenants', wrap(() => tenants.usage()));
-  app.post('/api/super/tenants/:id/status', wrap((req) => tenants.setStatus(req.params.id, String(req.body?.status || ''))));
+  app.post('/api/super/tenants/:id/status', wrap(async (req) => {
+    const status = String(req.body?.status || '');
+    const r = await tenants.setStatus(req.params.id, status);
+    // A company linked through Kweli's Clik platform is suspended (or resumed) on Clik too, so its key stops.
+    const t = await tenants.getTenant(req.params.id);
+    if (t.clik_link === 'platform' && clikPlatform.available()) {
+      try {
+        await clikPlatform.setBusinessStatus(t, status === 'suspended' ? 'suspend' : 'resume');
+        r.clik = status === 'suspended' ? 'suspended' : 'resumed';
+      } catch (e) {
+        r.clik = `not changed on Clik: ${e.message}`;
+      }
+    }
+    return r;
+  }));
+  // Kweli's own Clik platform: linked businesses as Clik sees them, and recent webhook deliveries.
+  app.get('/api/super/clik', wrap(async () => {
+    let businesses = null;
+    let error = '';
+    if (clikPlatform.available()) {
+      try {
+        businesses = await clikPlatform.listBusinesses();
+      } catch (e) {
+        error = e.message;
+      }
+    }
+    return { platform: clikPlatform.available(), webhooks: clikWebhooks.configured(), businesses, error, events: await clikWebhooks.recent(30) };
+  }));
+
+  // ---------------- Clik platform webhooks (platform host only; see src/clik-webhooks.js) ----------------
+  app.post('/api/clik/webhooks', limit('clik-webhooks', 600, 60000), async (req, res) => {
+    if (!req.platform) return res.status(404).json({ error: 'Not found' });
+    try {
+      const r = await clikWebhooks.receive(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), req.headers);
+      res.status(r.status).json(r.body);
+    } catch (e) {
+      console.error('[clik webhooks]', e);
+      res.status(500).json({ error: 'server_error' });
+    }
+  });
 
   // ---------------- public: catalogue ----------------
   // Everything below needs an active tenant, except Daraja's platform-wide callbacks.
@@ -309,17 +351,32 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (!r) throw new sales.SalesError('Not found', 404);
     return { ok: true };
   }));
-  app.put('/api/admin/clik/key', wrap((req) => clik.setManualKey(req.tenant, req.body?.key)));
+  app.put('/api/admin/clik/key', wrap(async (req) => {
+    // Disconnecting a business linked through the platform revokes the link on Clik as well.
+    if (!req.body?.key && req.tenant.clik_link === 'platform' && clikPlatform.available()) await clikPlatform.setBusinessStatus(req.tenant, 'revoke');
+    return clik.setManualKey(req.tenant, req.body?.key);
+  }));
   // "Connect your business to Clik" (platform provisioning; see src/clik-platform.js).
   app.post('/api/admin/clik/link', wrap((req) => clikPlatform.startLink(req.tenant, { returnUrl: `${origin(req)}/clik/platform/return`, contactEmail: req.user.email })));
+  /** Finish a link (the query string Clik adds is never trusted: we read the session), then list everything on Clik. */
+  async function finishLink(tenant) {
+    const r = await clikPlatform.completeLink(tenant);
+    if (r.status === 'completed' && r.business) {
+      const fresh = await tenants.getTenant(tenant.id);
+      clik.syncListings(fresh).catch((e) => console.error(`Clik (${tenant.id}): sync after link failed:`, e.message));
+    }
+    return r;
+  }
   app.get('/clik/platform/return', async (req, res) => {
     try {
-      await clikPlatform.completeLink(req.tenant);
+      await finishLink(req.tenant);
     } catch (e) {
       console.error('[clik platform]', e.message);
     }
     res.redirect(303, '/admin.html#settings');
   });
+  // The same check by hand, for when the owner didn't come back through the return link.
+  app.post('/api/admin/clik/link/check', wrap((req) => finishLink(req.tenant)));
 
   // Clik (staff): sync listings, see connected customers, offer a deal, and chat on it.
   app.post('/api/admin/clik/sync', wrap((req) => clik.syncListings(req.tenant)));

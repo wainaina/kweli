@@ -64,26 +64,47 @@ export async function setManualKey(tenant, key, { verify = true } = {}) {
 }
 
 // ---------- listings ----------
-const STATUS = { available: 'available', held: 'reserved', reserved: 'reserved', sold: 'sold', not_for_sale: 'unavailable' };
+const STATUS = { available: 'available', held: 'reserved', reserved: 'reserved', sold: 'sold', let: 'let', not_for_sale: 'unavailable' };
 const bedrooms = (unitType) => Number(String(unitType).match(/\d+/)?.[0]) || undefined;
 
-/** One plot or apartment unit as a Clik listing feed item (Clik's field names; it maps the rest). */
+/**
+ * Which Clik listing class a plot or unit is (Clik: land_sale, property_sale, long_rental, short_stay):
+ *   land plots                          land_sale      Commit with Clik
+ *   a unit or house with nightly_rate   short_stay     Book with Clik
+ *   a unit, house or shop with rent     long_rental    Rent with Clik
+ *   a unit, house or shop for sale      property_sale  Commit with Clik (once Clik runs property sales, #687)
+ * Commercial units (offices, shops, warehouses) are the same classes with their property_type.
+ */
+export function listingClass(plot, project) {
+  if (project.kind === 'land') return 'land_sale';
+  if (plot.nightly_rate) return 'short_stay';
+  if (plot.rent_monthly) return 'long_rental';
+  return 'property_sale';
+}
+export const propertyType = (plot, project) => plot.property_type || (project.kind === 'houses' ? 'house' : project.kind === 'apartments' ? 'apartment' : undefined);
+const ACTION = { land_sale: 'commit', property_sale: 'commit', long_rental: 'rent', short_stay: 'book' };
+
+/** One plot or unit as a Clik listing feed item (Clik's field names; it maps the rest). */
 export function feedItem(plot, project) {
+  const cls = listingClass(plot, project);
   const common = {
-    external_id: plot.id, county: project.county, location: project.location,
+    external_id: plot.id, listing_class: cls, county: project.county, location: project.location,
     status: STATUS[plot.status] || 'unavailable', currency: 'KES',
   };
-  if (project.kind !== 'apartments') {
-    return { ...common, listing_class: 'land_sale', title: `Plot ${plot.number}, ${project.name}`, price: plot.price,
+  if (cls === 'land_sale') {
+    return { ...common, title: `Plot ${plot.number}, ${project.name}`, price: plot.price,
       lr_number: plot.title_no || undefined, size_sqm: Math.round(plot.area_m2), description: plot.frontage || undefined };
   }
-  const attributes = { property_type: 'apartment', bedrooms: bedrooms(plot.unit_type) };
-  if (plot.rent_monthly) {
-    return { ...common, listing_class: 'long_rental', title: `${plot.unit_type} apartment ${plot.number}, ${project.name}`, price: plot.rent_monthly,
-      attributes: { ...attributes, deposit_amount: plot.rent_monthly * 2, min_term_months: 12, notice_days: 30 } };
+  const type = propertyType(plot, project);
+  const what = type === 'apartment' ? `${plot.unit_type} apartment` : plot.unit_type || type;
+  const attributes = { property_type: type, bedrooms: bedrooms(plot.unit_type) };
+  const title = `${what} ${plot.number}, ${project.name}`;
+  if (cls === 'short_stay') return { ...common, title, price: plot.nightly_rate, attributes: { ...attributes, min_nights: 1 } };
+  if (cls === 'long_rental') {
+    return { ...common, title, price: plot.rent_monthly,
+      attributes: { ...attributes, deposit_amount: plot.rent_monthly * 2, min_term_months: 12, notice_days: type === 'apartment' || type === 'house' ? 30 : 90 } };
   }
-  return { ...common, listing_class: 'property_sale', title: `${plot.unit_type} apartment ${plot.number}, ${project.name}`, price: plot.price,
-    attributes: { ...attributes, floor_area_sqm: Math.round(plot.area_m2) } };
+  return { ...common, title, price: plot.price, attributes: { ...attributes, floor_area_sqm: Math.round(plot.area_m2) } };
 }
 
 /** Send every plot and unit of one tenant to Clik (100 per request), then store each listing's Clik id and link. */
@@ -101,18 +122,26 @@ export async function syncListings(tenant) {
   let after = null;
   do {
     const page = await call(tenant, 'GET', `/api/v1/listings?limit=100${after ? `&starting_after=${after}` : ''}`);
-    for (const l of page.data) await db.run('UPDATE plots SET clik_listing = ?, clik_url = ? WHERE tenant_id = ? AND id = ?', [l.id, l.commit_url || l.book_url || '', t, l.external_id]);
+    for (const l of page.data) {
+      const url = l.commit_url || l.book_url || '';
+      await db.run('UPDATE plots SET clik_listing = ?, clik_url = ?, clik_action = ?, clik_status = ? WHERE tenant_id = ? AND id = ?',
+        [l.id, url, url ? ACTION[l.listing_class] || (l.book_url ? 'book' : 'commit') : '', String(l.status || ''), t, l.external_id]);
+    }
     after = page.has_more ? page.data.at(-1)?.id : null;
   } while (after);
   return counts;
 }
 
-/** { plotId: url } for the site: plots Clik can take a deal for. */
+/** { plotId: { url, action } } for the site: listings Clik can take a deal or booking for. */
 export async function links(tenant) {
   if (!enabled(tenant)) return {};
-  const rows = await db.all("SELECT id, clik_url FROM plots WHERE tenant_id = ? AND clik_url != ''", [tenant.id]);
-  return Object.fromEntries(rows.map((r) => [r.id, r.clik_url]));
+  const rows = await db.all("SELECT id, clik_url, clik_action FROM plots WHERE tenant_id = ? AND clik_url != ''", [tenant.id]);
+  return Object.fromEntries(rows.map((r) => [r.id, { url: r.clik_url, action: r.clik_action || 'commit' }]));
 }
+
+/** Read one listing back from Clik (lst_… id). */
+export const getListing = (tenant, id) => call(tenant, 'GET', `/api/v1/listings/${encodeURIComponent(id)}`);
+export const getCustomer = (tenant, id) => call(tenant, 'GET', `/api/v1/customers/${encodeURIComponent(id)}`);
 
 // ---------- Connect with Clik ----------
 /** Start a consent request; returns the Clik URL to send the customer to. */

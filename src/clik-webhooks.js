@@ -1,0 +1,174 @@
+// Platform webhooks from Clik (Clik PR #686, /developers/platforms#webhooks).
+//
+// Kweli registers ONE endpoint on its own Clik account: POST /api/clik/webhooks on the platform.
+// Clik sends it the events of every linked business, each tagged `business: biz_…`:
+//   listing.created|updated, deal.created|updated|sent|withdrawn, payment.due|paid|released|refunded,
+//   chat.message.created.
+// Payloads are thin ({ id, type, livemode, business, occurred_at, data: { object, id, … } }): we
+// read the current state from Clik with that business's own key, so an old or reordered event can
+// never move anything backwards on its own.
+//
+// Safety:
+//   - Signature: header `Clik-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`,
+//     keyed with the endpoint secret (CLIK_WEBHOOK_SECRET; several comma-separated during rotation).
+//     Older than 5 minutes (or more than 5 minutes ahead) is refused, so a captured delivery can't be
+//     replayed later.
+//   - Idempotent: each event id is stored once; a repeat is acknowledged and ignored.
+//   - Routing: the tenant is the one whose clik_business matches `business`. Unknown → stored, ignored.
+//   - Work happens after we answer (Clik waits 5 s); failures retry up to 5 times.
+import crypto from 'node:crypto';
+import { db } from './db.js';
+import * as clik from './clik.js';
+import { getTenant } from './tenants.js';
+import { newRef, logEvent } from './sales.js';
+
+export const TOLERANCE_SECONDS = 300;
+const MAX_ATTEMPTS = 5;
+const secretsList = () => String(process.env.CLIK_WEBHOOK_SECRET || '').split(',').map((s) => s.trim()).filter(Boolean);
+export const configured = () => secretsList().length > 0;
+
+/** Check a Clik-Signature header against the raw body. */
+export function verify(rawBody, header, now = Date.now()) {
+  const parts = String(header || '').split(',').map((p) => p.trim().split('='));
+  const t = Number(parts.find(([k]) => k === 't')?.[1]);
+  const sigs = parts.filter(([k, v]) => k === 'v1' && /^[0-9a-f]{64}$/.test(v || '')).map(([, v]) => v);
+  if (!Number.isInteger(t) || !sigs.length) return { ok: false, reason: 'malformed_header' };
+  if (Math.abs(now / 1000 - t) > TOLERANCE_SECONDS) return { ok: false, reason: 'timestamp_out_of_tolerance' };
+  for (const secret of secretsList()) {
+    const want = Buffer.from(crypto.createHmac('sha256', secret).update(`${t}.`).update(rawBody).digest('hex'));
+    if (sigs.some((s) => crypto.timingSafeEqual(Buffer.from(s), want))) return { ok: true };
+  }
+  return { ok: false, reason: 'signature_mismatch' };
+}
+
+/**
+ * Take one delivery. Returns { status, body } for the HTTP reply. Stores the event, then processes it
+ * in the background (call drain() to wait for it, as the tests do).
+ */
+export async function receive(rawBody, headers) {
+  if (!configured()) return { status: 404, body: { error: 'Not found' } };
+  const v = verify(rawBody, headers['clik-signature']);
+  if (!v.ok) return { status: 400, body: { error: v.reason } };
+  let ev;
+  try {
+    ev = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return { status: 400, body: { error: 'invalid_json' } };
+  }
+  if (!/^evt_[A-Za-z0-9]{6,64}$/.test(String(ev.id || '')) || typeof ev.type !== 'string') return { status: 400, body: { error: 'invalid_event' } };
+  const business = /^biz_[0-9a-f]{24}$/.test(String(ev.business || '')) ? ev.business : '';
+  const tenant = business ? await db.get('SELECT id FROM tenants WHERE clik_business = ?', [business]) : null;
+  const row = await db.get(
+    `INSERT INTO clik_events (id, tenant_id, business, type, livemode, payload, status, occurred_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING RETURNING id`,
+    [ev.id, tenant?.id ?? null, business, ev.type.slice(0, 60), ev.livemode === true, rawBody.toString('utf8'),
+      tenant ? 'pending' : 'ignored', ev.occurred_at && !Number.isNaN(Date.parse(ev.occurred_at)) ? ev.occurred_at : null],
+  );
+  if (!row) return { status: 200, body: { received: true, duplicate: true } };
+  if (tenant) schedule();
+  return { status: 200, body: { received: true } };
+}
+
+// One worker at a time, so events for a deal are applied in the order they were received.
+let running = Promise.resolve();
+const schedule = () => (running = running.then(processPending).catch((e) => console.error('[clik webhooks]', e.message)));
+/** Wait for every stored event to be processed (tests; also run every minute to retry failures). */
+export const drain = () => schedule();
+
+async function processPending() {
+  const rows = await db.all(
+    "SELECT * FROM clik_events WHERE status = 'pending' AND attempts < ? ORDER BY received_at, id LIMIT 200", [MAX_ATTEMPTS]);
+  for (const row of rows) {
+    try {
+      const tenant = await getTenant(row.tenant_id);
+      const note = tenant && tenant.status === 'active' && clik.enabled(tenant) ? await handle(tenant, JSON.parse(row.payload)) : 'tenant not connected';
+      await db.run("UPDATE clik_events SET status = ?, error = ?, attempts = attempts + 1, done_at = now() WHERE id = ?",
+        [note === true ? 'done' : 'ignored', note === true ? '' : String(note), row.id]);
+    } catch (e) {
+      await db.run("UPDATE clik_events SET attempts = attempts + 1, error = ?, status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE 'pending' END WHERE id = ?",
+        [String(e.message).slice(0, 300), MAX_ATTEMPTS, row.id]);
+    }
+  }
+}
+
+/** Apply one event for its tenant. Returns true, or a reason it was ignored. */
+async function handle(tenant, ev) {
+  const d = ev.data || {};
+  if (ev.type.startsWith('listing.')) return d.id ? syncListing(tenant, await clik.getListing(tenant, d.id)) : 'no listing id';
+  if (ev.type.startsWith('deal.') || ev.type.startsWith('payment.') || ev.type.startsWith('chat.')) {
+    const dealId = d.object === 'deal' ? d.id : d.deal;
+    if (!/^deal_[0-9a-f]{24}$/.test(String(dealId || ''))) return 'no deal id';
+    const deal = await clik.getDeal(tenant, dealId);
+    const note = ev.type.startsWith('payment.') ? `Clik: ${ev.type.replace('.', ' ')}` : ev.type === 'chat.message.created' ? 'Clik: new message on the deal chat' : '';
+    return syncDeal(tenant, deal, note);
+  }
+  return `unhandled type ${ev.type}`;
+}
+
+/** Where a plot can go when Clik's listing changes. Kweli stays the source of truth for its listings:
+ * Clik can mark one taken (it ran the deal), never put a taken one back on the market. */
+async function syncListing(tenant, l) {
+  const t = tenant.id;
+  const plot = await db.get('SELECT * FROM plots WHERE tenant_id = ? AND (clik_listing = ? OR id = ?)', [t, String(l.id || ''), String(l.external_id || '')]);
+  if (!plot) return 'unknown listing';
+  const url = l.commit_url || l.book_url || '';
+  await db.run('UPDATE plots SET clik_listing = ?, clik_url = ?, clik_status = ? WHERE tenant_id = ? AND id = ?', [l.id, url, String(l.status || ''), t, plot.id]);
+  const next = { sold: 'sold', let: 'let', reserved: 'reserved' }[l.status];
+  const rank = { available: 0, held: 1, reserved: 2, let: 3, sold: 3, not_for_sale: 3 };
+  if (next && rank[next] > rank[plot.status]) await db.run('UPDATE plots SET status = ? WHERE tenant_id = ? AND id = ?', [next, t, plot.id]);
+  return true;
+}
+
+// Clik deal state → Kweli pipeline stage. Clik: draft | in_review | agreed | active | completed | cancelled | expired | closed.
+const STAGE_FOR = { draft: 'visited', in_review: 'visited', agreed: 'reserved', active: 'deposit_paid', completed: 'paid_in_full', cancelled: 'lost', expired: 'lost', closed: 'lost' };
+const ORDER = ['visit_booked', 'visited', 'checkout', 'reserved', 'deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
+
+/** Create or move the Kweli pipeline deal that mirrors a Clik deal. */
+async function syncDeal(tenant, deal, note) {
+  const t = tenant.id;
+  const stage = STAGE_FOR[deal.state];
+  if (!stage) return `unknown deal state ${deal.state}`;
+  const plot = await db.get('SELECT * FROM plots WHERE tenant_id = ? AND (clik_listing = ? OR id = ?)', [t, String(deal.listing || ''), String(deal.listing_external_id || '')]);
+  if (!plot) return 'unknown listing';
+  const name = deal.customer ? (await clik.getCustomer(tenant, deal.customer).catch(() => null))?.name : '';
+  return db.tx(async (q) => {
+    let k = await q.get('SELECT * FROM deals WHERE tenant_id = ? AND clik_deal = ? FOR UPDATE', [t, deal.id]);
+    if (!k) {
+      // Customers who come through Clik are known by their Clik id; Clik holds their details.
+      const phone = `clik:${deal.customer || deal.id}`;
+      let c = await q.get('SELECT id FROM customers WHERE tenant_id = ? AND phone = ?', [t, phone]);
+      if (!c) c = await q.get('INSERT INTO customers (tenant_id, name, phone) VALUES (?, ?, ?) RETURNING id', [t, String(name || 'Clik customer').slice(0, 120), phone]);
+      k = await q.get(
+        `INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, price, stage, source, clik_deal, clik_state)
+         VALUES (?, ?, ?, ?, ?, ?, 'visited', 'clik', ?, '') RETURNING *`,
+        [t, newRef('CK'), c.id, plot.project_id, plot.id, plot.rent_monthly || plot.price, deal.id],
+      );
+      await logEvent(q, t, k.id, 'created', `Deal ${deal.id} started on Clik for ${plot.number}`);
+    }
+    if (note) await logEvent(q, t, k.id, 'clik', note);
+    if (k.clik_state !== deal.state) {
+      await q.run('UPDATE deals SET clik_state = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [deal.state, t, k.id]);
+      // Move forward only (or to lost); stages staff set later (title steps) are kept.
+      const forward = stage === 'lost' ? k.stage !== 'lost' : ORDER.indexOf(stage) > ORDER.indexOf(k.stage);
+      if (forward) {
+        await q.run('UPDATE deals SET stage = ?, lost_reason = ?, updated_at = now() WHERE tenant_id = ? AND id = ?',
+          [stage, stage === 'lost' ? `Clik deal ${deal.state}` : '', t, k.id]);
+        await logEvent(q, t, k.id, 'stage', `${k.stage} → ${stage}: Clik deal ${deal.state}`);
+      }
+      // The plot follows the deal: held while agreed, taken once it runs, free again if it falls through.
+      const rental = Boolean(plot.rent_monthly || plot.nightly_rate);
+      if (deal.state === 'agreed' && plot.status === 'available') await q.run("UPDATE plots SET status = 'reserved' WHERE tenant_id = ? AND id = ?", [t, plot.id]);
+      if (['active', 'completed'].includes(deal.state) && ['available', 'reserved'].includes(plot.status))
+        await q.run('UPDATE plots SET status = ? WHERE tenant_id = ? AND id = ?', [rental ? 'let' : 'sold', t, plot.id]);
+      if (stage === 'lost' && plot.status === 'reserved') {
+        const other = await q.get("SELECT 1 FROM deals WHERE tenant_id = ? AND plot_id = ? AND id <> ? AND stage NOT IN ('lost','visit_booked','visited')", [t, plot.id, k.id]);
+        if (!other) await q.run("UPDATE plots SET status = 'available' WHERE tenant_id = ? AND id = ?", [t, plot.id]);
+      }
+    }
+    return true;
+  });
+}
+
+/** For the super-admin console: recent deliveries. */
+export const recent = (limit = 50) =>
+  db.all('SELECT id, tenant_id, business, type, status, attempts, error, received_at FROM clik_events ORDER BY received_at DESC LIMIT ?', [limit]);
