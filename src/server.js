@@ -40,7 +40,9 @@ setInterval(() => clikWebhooks.drain(), 60000).unref();
 // Rent charges for each month of each tenancy, once the month starts.
 setInterval(() => lettings.chargeAll().catch((e) => console.error('[lettings]', e.message)), 3600000).unref();
 lettings.chargeAll().catch(() => {});
-// Automatic SMS and email to buyers (simulated: see src/messages.js).
+// Queued messages go to each company's provider (only when KWELI_MESSAGES_LIVE=1; see src/providers.js).
+setInterval(() => messages.deliver().catch((e) => console.error('[messages] deliver', e.message)), 30000).unref();
+// Automatic SMS and email to buyers and tenants (simulated unless live: see src/messages.js).
 setInterval(() => messages.run().then((n) => n && console.log(`[messages] ${n} message(s) to the outbox (simulated)`)).catch((e) => console.error('[messages]', e.message)), 5 * 60000).unref();
 
 // Billing: end trials, issue invoices and suspend for overdue ones. Hourly; each run is idempotent.

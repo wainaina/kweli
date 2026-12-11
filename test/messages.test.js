@@ -50,6 +50,16 @@ test('automatic: a payment gets one SMS and one email, never twice; all simulate
   const pay = await h.request(MLI, 'POST', `/api/admin/deals/${dealId}/payments`, { token: own, body: { amount: 50000, method: 'bank', receipt: 'BNK-MSG-1' } });
   assert.equal(pay.status, 200, JSON.stringify(pay.body));
   await messages.run();
+  // That payment reserved the plot: the buyer gets "reservation confirmed", not a plain receipt.
+  let all = (await h.request(MLI, 'GET', `/api/admin/messages?deal=${dealId}`, { token: view })).body.outbox;
+  assert.deepEqual(all.filter((m) => m.kind === 'reservation_made').map((m) => m.channel).sort(), ['email', 'sms']);
+  assert.equal(all.filter((m) => m.kind === 'payment_received').length, 0);
+  assert.match(all.find((m) => m.kind === 'reservation_made' && m.channel === 'sms').body, /reserved for you/);
+  // A later payment that completes no stage gets the receipt.
+  await h.db.run("UPDATE payments SET completed_at = now() - interval '1 hour' WHERE deal_id = ?", [dealId]);
+  await h.db.run("UPDATE events SET created_at = now() - interval '1 hour' WHERE deal_id = ? AND kind = 'stage'", [dealId]);
+  assert.equal((await h.request(MLI, 'POST', `/api/admin/deals/${dealId}/payments`, { token: own, body: { amount: 50000, method: 'bank', receipt: 'BNK-MSG-2' } })).status, 200);
+  await messages.run();
   await messages.run();
   const box = (await h.request(MLI, 'GET', `/api/admin/messages?deal=${dealId}`, { token: view })).body.outbox.filter((m) => m.kind === 'payment_received');
   assert.equal(box.length, 2, JSON.stringify(box));
@@ -88,7 +98,8 @@ test('one-off messages from staff; opted-out buyers and other companies get noth
   const m = (await messages.outbox('mlima', { dealId }))[0];
   assert.equal(m.kind, 'custom');
   assert.equal(m.subject, 'Your title');
-  assert.equal(m.body, 'Hello,\n\nYour title is being processed.');
+  assert.ok(m.body.startsWith('Hello,\n\nYour title is being processed.'), 'the text part keeps the words');
+  assert.match((await h.request(MLI, 'GET', `/api/admin/outbox/${m.id}/html`, { token: view })).body.html, /Your title is being processed/);
   const t = await h.request(MLI, 'POST', `/api/admin/deals/${dealId}/messages`, { token: sales, body: { channel: 'text', kind: 'due_soon' } });
   assert.equal(t.status, 200, JSON.stringify(t.body));
   assert.equal((await h.request(MLI, 'POST', `/api/admin/deals/${dealId}/messages`, { token: view, body: { channel: 'text', text: 'hi' } })).status, 403);

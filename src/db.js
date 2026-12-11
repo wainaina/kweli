@@ -304,6 +304,17 @@ CREATE TABLE IF NOT EXISTS outbox (
   UNIQUE (tenant_id, dedupe)
 );
 CREATE INDEX IF NOT EXISTS outbox_tenant ON outbox (tenant_id, id DESC);
+-- Outbox for tenancies and tests too, and real delivery through each company's provider.
+ALTER TABLE outbox ALTER COLUMN deal_id DROP NOT NULL;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS tenancy_id BIGINT;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS html TEXT NOT NULL DEFAULT '';           -- the email as sent (branded layout)
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS provider_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS error TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS next_try_at TIMESTAMPTZ;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS outbox_queued ON outbox (status, next_try_at) WHERE status = 'queued';
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS charges INTEGER NOT NULL DEFAULT 0;        -- approved late-payment charges, KES
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS plan_start TIMESTAMPTZ;                    -- a new payment plan starts here (else reserved_at)
 CREATE TABLE IF NOT EXISTS deal_changes (

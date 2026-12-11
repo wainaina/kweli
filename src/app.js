@@ -735,13 +735,29 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   });
 
   // Messages to buyers (simulated until an SMS and email provider is connected).
-  app.get('/api/admin/messages', wrap(async (req) => ({ settings: await messages.settings(req.tenant.id), sample: messages.sample({ company: req.tenant.name, ...req.tenant.brand }), outbox: await messages.outbox(req.tenant.id, { dealId: req.query.deal, limit: req.query.limit }) })));
+  app.get('/api/admin/messages', wrap(async (req) => ({ settings: await messages.settings(req.tenant.id), sample: await messages.sampleFor(req.tenant.id), outbox: await messages.outbox(req.tenant.id, { dealId: req.query.deal, limit: req.query.limit }) })));
   app.put('/api/admin/messages/settings', wrap(async (req) => {
     ownerOnly(req, 'change messages');
     const r = await messages.saveSettings(req.tenant.id, req.body || {});
     await audit.fromReq(req, 'messages.settings', '', { channels: r.channels, textVia: r.textVia, auto: r.auto });
     return r;
   }));
+  app.put('/api/admin/messages/providers/:channel', wrap(async (req) => {
+    ownerOnly(req, 'change message providers');
+    const r = await messages.saveProvider(req.tenant.id, req.params.channel, req.body || {});
+    const p = r.providers[req.params.channel];
+    await audit.fromReq(req, 'messages.provider', req.params.channel, { type: p.type, enabled: p.enabled, from: p.from, secretsSaved: Object.keys(p.saved || {}) });
+    return r;
+  }));
+  app.post('/api/admin/messages/preview', wrap((req) => messages.previewEmail(req.tenant.id, req.body || {})));
+  app.post('/api/admin/messages/test', wrap(async (req) => {
+    ownerOnly(req, 'send test messages');
+    const r = await messages.sendTest(req.tenant.id, req.body || {}, req.user.name || req.user.email);
+    await audit.fromReq(req, 'messages.test', req.body?.channel || '', { kind: req.body?.kind, sent: r.sent });
+    return r;
+  }));
+  app.get('/api/admin/outbox/:id/html', wrap(async (req) => ({ html: await messages.outboxHtml(req.tenant.id, req.params.id) })));
+  app.post('/api/admin/outbox/:id/retry', wrap((req) => messages.retry(req.tenant.id, req.params.id)));
   app.post('/api/admin/deals/:id/messages', wrap(async (req) => {
     const r = await messages.sendOne(req.tenant.id, req.params.id, req.body || {}, req.user.name || req.user.email);
     await audit.fromReq(req, 'message.send', String(req.params.id), { kind: req.body?.kind || 'custom', channel: req.body?.channel });
