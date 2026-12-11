@@ -10,6 +10,7 @@ import * as clik from './clik.js';
 import * as clikPlatform from './clik-platform.js';
 import * as clikWebhooks from './clik-webhooks.js';
 import { mountClik, mountSuperClik } from './routes-clik.js';
+import * as clikDeals from './clik-deals.js';
 import * as tenants from './tenants.js';
 import { buildProject, signUp } from './onboarding.js';
 import * as audit from './audit.js';
@@ -501,6 +502,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
         id: d.id, ref: d.ref, stage: d.stage, plan_months: d.plan_months, price: d.price, title_fee: d.title_fee, updated_at: d.updated_at, created_at: d.created_at,
         reserved_until: d.reserved_until, lost_reason: d.lost_reason, customer: d.customer, phone: d.phone, project: d.project, plot: d.plot, paid: d.paid, visit_date: d.visit_date,
         arrears: d.plot ? (await sales.dealSummary(d)).arrears : 0,
+        clik: d.clik_deal ? (({ state, stateLabel, progress, templateLabel, terms }) => ({ state, stateLabel, progress, templateLabel, turn: terms.approvals }))(clikDeals.timeline(clikDeals.snapshotOf(d)) || { terms: {} }) : null,
       });
     }
     const plots = await db.all('SELECT status, COUNT(*) AS n, SUM(price) AS v FROM plots WHERE tenant_id = ? GROUP BY status', [t]);
@@ -513,7 +515,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     const deal = await db.get('SELECT * FROM deals WHERE tenant_id = ? AND id = ?', [req.tenant.id, Number(req.params.id) || 0]);
     if (!deal) throw new sales.SalesError('Not found', 404);
     return {
-      id: deal.id, ...(await sales.dealSummary(deal)),
+      id: deal.id, ...(await sales.dealSummary(deal)), clikDeal: deal.clik_deal || '',
       events: await db.all('SELECT kind, note, created_at FROM events WHERE tenant_id = ? AND deal_id = ? ORDER BY id DESC', [req.tenant.id, deal.id]),
     };
   }));

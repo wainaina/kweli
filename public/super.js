@@ -18,7 +18,7 @@ function login(error = '') {
   };
 }
 
-const TABS = { companies: 'Companies', invoices: 'Invoices', domains: 'Domains', clik: 'Clik platform', audit: 'Audit log' };
+const TABS = { companies: 'Companies', invoices: 'Invoices', domains: 'Domains', usage: 'Clik usage', clik: 'Clik platform', audit: 'Audit log' };
 
 async function load() {
   let rows;
@@ -42,7 +42,10 @@ async function load() {
     <div class="tabs" role="tablist">${Object.entries(TABS).map(([k, l]) => `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === k}" data-tab="${k}">${l}</button>`).join('')}</div>
     <div id="tabbody"></div>`;
   document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => ((tab = b.dataset.tab), load())));
-  ({ companies, invoices, domains, clik, audit })[tab](rows).catch((e) => toast(e.message, 'error'));
+  $('tabbody').innerHTML = '<div class="card"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></div>';
+  ({ companies, invoices, domains, usage, clik, audit })[tab](rows).catch((e) => {
+    $('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`;
+  });
 }
 
 const act = async (fn, ok) => {
@@ -166,6 +169,42 @@ async function clik() {
     ${c.events.map((e) => `<tr><td class="small">${esc(new Date(e.received_at).toLocaleString())}</td><td><code>${esc(e.type)}</code></td><td>${esc(e.tenant_id || e.business)}</td>
       <td>${esc(e.status)}${e.attempts > 1 ? ` (${e.attempts} tries)` : ''}</td><td class="small bad">${esc(e.error || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">None yet.</td></tr>'}
     </tbody></table></div>`;
+}
+
+// ---------- Clik usage per company (#691) ----------
+let usageMonth = new Date().toISOString().slice(0, 7);
+async function usage() {
+  const [y, m] = usageMonth.split('-').map(Number);
+  const to = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  const u = await call(`/api/super/clik/usage?from=${usageMonth}-01&to=${to}`);
+  if (!u.available) {
+    $('tabbody').innerHTML = `<div class="card empty"><div class="icon">📊</div><h3>No usage from Clik</h3><p class="small">${esc(u.reason)}</p></div>`;
+    return;
+  }
+  const t = u.totals;
+  const CLASS = { land_sale: 'Land', property_sale: 'Homes for sale', long_rental: 'Rentals', short_stay: 'Stays' };
+  $('tabbody').innerHTML = `<div class="card">
+    <div class="spread"><div><h3 style="margin:0">Clik usage per company</h3><p class="small muted" style="margin:.2rem 0 0">What each company did on Clik through Kweli, ${esc(date(u.period.from))} to ${esc(date(u.period.to))} (${esc(u.period.timezone)}). Read from Clik's platform usage API.</p></div>
+      <label class="row" style="margin:0;font-weight:500">Month <input type="month" id="umonth" value="${esc(usageMonth)}" style="width:auto" /></label></div>
+    <div class="totals" style="margin-top:1rem">
+      <div class="card card-quiet"><b>${t.businesses}</b><span>Businesses (${t.businesses_by_status.active} active, ${t.businesses_by_status.suspended} suspended, ${t.businesses_by_status.revoked} disconnected)</span></div>
+      <div class="card card-quiet"><b>${t.listings_active}</b><span>Live listings: ${Object.entries(CLASS).map(([k, l]) => `${t.listings_by_class[k]} ${l.toLowerCase()}`).join(', ')}</span></div>
+      <div class="card card-quiet"><b>${t.deals_started}</b><span>Deals started</span></div>
+      <div class="card card-quiet"><b>${t.deals_enacted}</b><span>Deals running (agreed)</span></div>
+      <div class="card card-quiet"><b>${t.deals_completed}</b><span>Deals completed</span></div>
+    </div>
+    <div class="table-wrap"><table><thead><tr><th>Company</th><th>Status</th><th class="num">Live listings</th>${Object.values(CLASS).map((l) => `<th class="num">${l}</th>`).join('')}<th class="num">Started</th><th class="num">Running</th><th class="num">Completed</th></tr></thead><tbody>
+    ${u.businesses.map((b) => `<tr><td><b>${esc(b.tenant || b.external_id || '—')}</b><div class="xs muted"><code>${esc(b.business)}</code>${b.kweli ? '' : ' · not a Kweli company'}</div></td>
+      <td><span class="badge b-${b.status === 'active' ? 'ok' : b.status === 'suspended' ? 'warn' : 'bad'}">${esc(b.status)}</span></td>
+      <td class="num">${b.listings_active ?? '—'}</td>${Object.keys(CLASS).map((k) => `<td class="num">${b.listings_by_class?.[k] ?? 0}</td>`).join('')}
+      <td class="num">${b.deals_started}</td><td class="num">${b.deals_enacted}</td><td class="num">${b.deals_completed}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No company has linked to Clik yet.</td></tr>'}
+    </tbody></table></div></div>`;
+  $('umonth').onchange = (e) => {
+    if (/^\d{4}-\d{2}$/.test(e.target.value)) {
+      usageMonth = e.target.value;
+      usage();
+    }
+  };
 }
 
 // ---------- audit ----------

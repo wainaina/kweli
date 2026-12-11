@@ -327,8 +327,13 @@ async function create(skip) {
     $('body').innerHTML = `
       <h2>Your site is ready</h2>
       <p>${r.listings ? `${r.listings} listings are live on ` : 'Your site is live at '}<a href="${esc(r.site)}" target="_blank" rel="noopener">${esc(r.site)}</a>.</p>
-      <p>Next, in your staff area: connect your business to Clik, add your team, and check the brand.</p>
-      <p><a class="btn" href="${esc(r.admin)}">Open my staff area</a></p>
+      <div class="card card-quiet" style="margin:1rem 0">
+        <div class="eyebrow">Next step</div>
+        <h3 style="margin:.2rem 0">Connect your business to Clik</h3>
+        <p class="small">Clik runs identity, consent, deals and chat for your buyers. Connect once and every listing syncs to Clik, buyers can commit, rent or book with Clik, and their deals show live in your pipeline.</p>
+        <div class="row"><a class="btn btn-clik" href="${esc(r.admin)}&connect=clik">Connect your business to Clik</a><a class="btn btn-ghost" href="${esc(r.admin)}">Skip for now</a></div>
+      </div>
+      <p class="small muted">You can also add your team and adjust the brand in the staff area.</p>
       <p class="hint">The button signs you in once and works for 5 minutes. After that, sign in with your email and password at ${esc(r.site)}/admin.html.</p>`;
   } catch (e) {
     toast(e.message, 'error');

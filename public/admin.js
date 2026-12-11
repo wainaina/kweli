@@ -1,8 +1,10 @@
 import { api, esc, kes, date, planLabel, loadBrand, toast } from './common.js';
+import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem('kweli-staff') || '';
-let tab = ['#settings', '#plan', '#activity'].includes(location.hash) ? location.hash.slice(1) : 'pipeline';
+let tab = ['#settings', '#plan', '#activity', '#clik'].includes(location.hash) ? location.hash.slice(1) : 'pipeline';
+let brand = {};
 let data = null;
 let me = null;
 
@@ -18,17 +20,23 @@ const call = (path, opts = {}) =>
 
 function login(error = '') {
   $('logout').hidden = true;
+  $('bell').hidden = true;
   $('page').innerHTML = `
-    <div class="card" style="max-width:380px;margin:3rem auto">
-      <h2>Staff sign in</h2>
+    <div class="card" style="max-width:400px;margin:3rem auto;padding:1.6rem">
+      <div class="eyebrow">Staff area</div>
+      <h2 style="margin-top:.2rem">Sign in</h2>
+      ${brand.signInWithClik ? `<a class="btn btn-clik btn-block" href="/clik/auth/start?for=staff">Sign in with Clik</a>
+        <div class="row" style="margin:1rem 0 .2rem;color:var(--muted)"><hr style="flex:1;border:0;border-top:1px solid var(--line)"><span class="xs">or with your password</span><hr style="flex:1;border:0;border-top:1px solid var(--line)"></div>` : ''}
       <form id="login">
         <label for="em">Email</label><input id="em" type="email" required autocomplete="username" />
         <label for="pw">Password</label><input id="pw" type="password" required autocomplete="current-password" />
         <div class="error" role="alert">${esc(error)}</div><button class="btn btn-block">Sign in</button></form>
+      ${brand.signInWithClik ? '<p class="hint">Sign in with Clik works for staff whose Clik email matches their staff email.</p>' : ''}
     </div>`;
   $('login').onsubmit = async (e) => {
     e.preventDefault();
     try {
+      e.submitter && (e.submitter.disabled = true);
       const r = await api('/api/admin/login', { method: 'POST', body: { email: $('em').value, password: $('pw').value } });
       token = r.token;
       sessionStorage.setItem('kweli-staff', token);
@@ -43,8 +51,11 @@ async function load() {
   me = await call('/api/admin/me');
   $('logout').hidden = false;
   $('who').textContent = `${me.name || me.email} · ${me.role}`;
+  $('bell').hidden = false;
+  refreshBell();
   // Paused for an unpaid invoice: only the plan and invoices are open, so the owner can settle it.
   if (me.suspended === 'billing') return renderSuspended();
+  if (!data) $('page').innerHTML = `<div class="kpis">${'<div class="card"><div class="skeleton sk-line short"></div><div class="skeleton sk-line"></div></div>'.repeat(4)}</div><div class="skeleton sk-block"></div>`;
   data = await call('/api/admin/pipeline');
   render();
 }
@@ -90,17 +101,22 @@ function render() {
       <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'pipeline'}" data-tab="pipeline">Pipeline</button>
       <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'visits'}" data-tab="visits">Site visits</button>
       <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'arrears'}" data-tab="arrears">Arrears</button>
-      ${me.role === 'owner' ? ['settings', 'plan', 'activity'].map((t) => `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === t}" data-tab="${t}">${{ settings: 'Settings', plan: 'Plan', activity: 'Activity' }[t]}</button>`).join('') : ''}
-      <button class="btn btn-ghost btn-sm" id="refresh" style="margin-left:auto">Refresh</button>
+      ${me.role === 'owner' ? ['clik', 'settings', 'plan', 'activity'].map((t) => `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === t}" data-tab="${t}">${{ clik: 'Clik', settings: 'Settings', plan: 'Plan', activity: 'Activity' }[t]}</button>`).join('') : ''}
+    </div>
+    <div class="spread" style="margin:-.4rem 0 .8rem">
+      <span class="small muted" id="tabnote"></span>
+      <span class="row">${tab === 'pipeline' && canEdit() ? '<button class="btn btn-clik btn-sm" id="newoffer">New offer on Clik</button>' : ''}<button class="btn btn-ghost btn-sm" id="refresh">Refresh</button></span>
     </div>
     <div id="tabbody"></div>`;
   document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => ((tab = b.dataset.tab), render())));
   $('refresh').onclick = () => load();
+  if ($('newoffer')) $('newoffer').onclick = () => newOffer();
   if (tab === 'pipeline') renderBoard();
   else if (tab === 'visits') renderVisits();
   else if (tab === 'settings') renderSettings();
   else if (tab === 'plan') renderPlan();
   else if (tab === 'activity') renderActivity();
+  else if (tab === 'clik') renderClik();
   else renderArrears();
 }
 
@@ -113,6 +129,7 @@ function card(d) {
     ${d.stage === 'reserved' ? `<div class="small">Deposit due ${esc(date(d.reserved_until))}</div>` : ''}
     ${d.arrears ? `<div class="arrears">${esc(kes(d.arrears))} overdue</div>` : ''}
     ${d.stage === 'lost' ? `<div class="small muted">${esc(d.lost_reason)}</div>` : ''}
+    ${d.clik ? `<div class="row" style="margin-top:.35rem;gap:.3rem"><span class="badge b-clik">Clik</span>${stateBadge(d.clik)}${d.clik.progress ? `<span class="xs muted">${d.clik.progress}%</span>` : ''}</div>` : ''}
   </button>`;
 }
 
@@ -120,7 +137,7 @@ function renderBoard() {
   $('tabbody').innerHTML = `<div class="board">${data.stages
     .map((s) => {
       const ds = data.deals.filter((d) => d.stage === s.id);
-      return `<section class="col" aria-label="${esc(s.label)}"><h4><span>${esc(s.label)}</span><span>${ds.length}</span></h4>${ds.map(card).join('')}</section>`;
+      return `<section class="col" aria-label="${esc(s.label)}"><h4><span>${esc(s.label)}</span><span class="pill">${ds.length}</span></h4>${ds.map(card).join('') || '<p class="xs muted" style="text-align:center;margin:1.2rem 0">None</p>'}</section>`;
     })
     .join('')}</div>`;
   document.querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
@@ -155,12 +172,13 @@ const NEXT_ACTIONS = {
 };
 
 async function openDeal(id) {
+  const opener = document.activeElement;
   const d = await call(`/api/admin/deals/${id}`);
   const actions = canEdit() ? NEXT_ACTIONS[d.stage] || [] : [];
   $('modalcard').innerHTML = `
-    <button class="btn btn-ghost btn-sm" style="position:absolute;top:.5rem;right:.5rem" id="mclose" aria-label="Close">✕</button>
-    <div class="muted small">${esc(d.ref)} · ${esc(d.stageLabel)}</div>
-    <h2>${esc(d.customer.name)}</h2>
+    <button class="btn btn-ghost btn-sm" style="position:absolute;top:.7rem;right:.7rem" id="mclose" aria-label="Close">✕</button>
+    <div class="eyebrow">${esc(d.ref)} · ${esc(d.stageLabel)}</div>
+    <h2 id="mtitle" style="margin-top:.2rem">${esc(d.customer.name)}</h2>
     <p class="small"><a href="tel:+${esc(d.customer.phone)}">+${esc(d.customer.phone)}</a> ${d.customer.email ? `· <a href="mailto:${esc(d.customer.email)}">${esc(d.customer.email)}</a>` : ''}
       · <a href="https://wa.me/${esc(d.customer.phone)}" target="_blank" rel="noopener">WhatsApp</a></p>
     <p class="small">${esc(d.project.name)}${d.plot ? ` · ${esc(d.noun.toLowerCase())} <b>${esc(d.plot.number)}</b> (${esc(d.plot.sizeLabel)})` : ' · nothing chosen yet'}
@@ -183,11 +201,14 @@ async function openDeal(id) {
     </details>` : ''}
     ${d.schedule.length ? `<details><summary>Payment schedule</summary><table>${d.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td><td class="st-${esc(r.status)}">${esc(r.status)}</td></tr>`).join('')}</table></details>` : ''}
     <details ${d.payments.length ? 'open' : ''}><summary>Payments (${d.payments.length})</summary><table>${d.payments.map((p) => `<tr><td>${esc(date(p.completed_at || p.created_at))}</td><td>${esc(p.method)}</td><td>${esc(p.receipt || '')}</td><td class="num">${esc(kes(p.amount))}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>'}</table></details>
+    ${d.clikDeal ? '<section id="clikpart" class="card card-quiet" style="margin:.8rem 0"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></section>' : ''}
     <h4 style="margin-top:.8rem">Activity</h4>
     ${canEdit() ? `<form id="note" class="row"><input name="note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>` : ''}
     <div class="events">${d.events.map((e) => `<div><span class="muted small">${esc(date(e.created_at))}</span> <b>${esc(e.kind)}</b> ${esc(e.note)}</div>`).join('')}</div>`;
   $('modal').hidden = false;
-  $('mclose').onclick = () => ($('modal').hidden = true);
+  $('mclose').onclick = () => closeModal(opener);
+  $('mclose').focus();
+  if (d.clikDeal) renderClikPart(id);
   $('modalcard').querySelectorAll('[data-stage]').forEach(
     (b) =>
       (b.onclick = async () => {
@@ -227,7 +248,12 @@ async function openDeal(id) {
   };
 }
 
-$('modal').addEventListener('click', (e) => e.target === $('modal') && ($('modal').hidden = true));
+function closeModal(opener) {
+  $('modal').hidden = true;
+  if (opener && document.contains(opener)) opener.focus();
+}
+$('modal').addEventListener('click', (e) => e.target === $('modal') && closeModal());
+document.addEventListener('keydown', (e) => e.key === 'Escape' && !$('modal').hidden && closeModal());
 $('logout').onclick = async () => {
   await api('/api/admin/logout', { method: 'POST', token }).catch(() => {});
   sessionStorage.removeItem('kweli-staff');
@@ -235,6 +261,258 @@ $('logout').onclick = async () => {
   $('who').textContent = '';
   login();
 };
+
+// ---------------- Clik: a deal's timeline and chat ----------------
+async function renderClikPart(id) {
+  const box = $('clikpart');
+  let c;
+  try {
+    c = await call(`/api/admin/deals/${id}/clik`);
+  } catch (e) {
+    box.innerHTML = `<div class="alert alert-bad">Could not load this deal from Clik: ${esc(e.message)}</div>`;
+    return;
+  }
+  if (!c.linked || !document.contains(box)) return;
+  const t = c.timeline;
+  const draft = t && ['draft'].includes(t.state);
+  const open = t && ['draft', 'in_review'].includes(t.state);
+  box.innerHTML = `
+    ${c.live ? '' : `<div class="alert alert-warn" style="margin-bottom:.6rem">Showing the last copy Kweli saw${c.error ? ` (${esc(c.error)})` : ''}.</div>`}
+    ${t ? timelineHtml(t, { side: 'business' }) : '<p class="muted">No details from Clik yet.</p>'}
+    ${canEdit() && open ? `<div class="row" style="margin-top:.8rem">
+      ${draft ? '<button class="btn btn-clik btn-sm" data-clik="send">Send the offer on Clik</button>' : ''}
+      <button class="btn btn-danger btn-sm" data-clik="withdraw">Withdraw</button>
+      ${t.clikUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(t.clikUrl)}" target="_blank" rel="noopener">Open in Clik ↗</a>` : ''}</div>` : ''}
+    <div class="section-title"><h4>Chat on Clik</h4><span class="xs muted">Your replies show on Clik as the company, via Kweli</span></div>
+    ${c.chatError ? `<div class="alert alert-warn">${esc(c.chatError)}</div>` : chatHtml(c.messages, { mine: 'business', empty: 'No messages yet. Say hello to the buyer.' })}
+    ${canEdit() ? `<form class="composer" id="clikchat"><label class="sr-only" for="chattext">Message</label><input id="chattext" name="text" maxlength="4000" placeholder="Reply to the buyer…" autocomplete="off" required /><button class="btn btn-sm">Send</button></form>` : ''}`;
+  scrollChat(box);
+  box.querySelectorAll('[data-clik]').forEach((b) => (b.onclick = async () => {
+    if (b.dataset.clik === 'withdraw' && !confirm('Withdraw this offer on Clik? The buyer will see it is no longer open.')) return;
+    b.disabled = true;
+    try {
+      await call(`/api/admin/deals/${id}/clik/${b.dataset.clik}`, { method: 'POST' });
+      toast(b.dataset.clik === 'send' ? 'Sent to the buyer on Clik' : 'Offer withdrawn', 'ok');
+      await load();
+      openDeal(id);
+    } catch (e) {
+      toast(e.message, 'error');
+      b.disabled = false;
+    }
+  }));
+  const form = $('clikchat');
+  if (form) form.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    try {
+      await call(`/api/admin/deals/${id}/clik/messages`, { method: 'POST', body: { text: form.text.value } });
+      renderClikPart(id);
+    } catch (err) {
+      toast(err.message, 'error');
+      btn.disabled = false;
+    }
+  };
+}
+
+// ---------------- Clik: an offer to a connected customer ----------------
+async function newOffer() {
+  const opener = document.activeElement;
+  $('modalcard').innerHTML = '<div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div>';
+  $('modal').hidden = false;
+  let o;
+  try {
+    o = await call('/api/admin/clik/offer-options');
+  } catch (e) {
+    $('modalcard').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`;
+    return;
+  }
+  const kind = (p) => (p.clik_action === 'book' ? 'stay' : p.clik_action === 'rent' ? 'lease' : 'sale');
+  $('modalcard').innerHTML = `
+    <button class="btn btn-ghost btn-sm" style="position:absolute;top:.7rem;right:.7rem" id="mclose" aria-label="Close">✕</button>
+    <div class="eyebrow">Clik</div><h2 id="mtitle" style="margin-top:.2rem">New offer</h2>
+    <p class="small muted">Make a deal on Clik for a buyer who connected with Clik. It opens as a draft you can send, and shows in the pipeline at once.</p>
+    ${!o.customers.length ? '<div class="empty"><div class="icon">👤</div><h3>No connected buyers yet</h3><p class="small">Buyers appear here once they connect with Clik or commit to a listing.</p></div>'
+    : !o.plots.length ? '<div class="empty"><div class="icon">🏠</div><h3>Nothing free on Clik</h3><p class="small">Available listings appear here once they have synced to Clik.</p></div>'
+    : `<form id="offer">
+      <label for="oc">Buyer</label><select id="oc" name="customer" required>${o.customers.map((c) => `<option value="${esc(c.id)}">${esc(c.name || c.id)}${c.email ? ` · ${esc(c.email)}` : ''}</option>`).join('')}</select>
+      <label for="op">Listing</label><select id="op" name="plotId" required>${o.plots.map((p) => `<option value="${esc(p.id)}" data-kind="${kind(p)}">${esc(p.project)} · ${esc(p.number)} · ${esc(p.clik_action === 'book' ? `${kes(p.nightly_rate)} a night` : p.clik_action === 'rent' ? `${kes(p.rent_monthly)} a month` : kes(p.price))}</option>`).join('')}</select>
+      <div id="opts"></div>
+      <label for="om">How the buyer can respond</label>
+      <select id="om" name="drafting_mode"><option value="propose">They can propose changes</option><option value="review">They review and accept</option><option value="fixed">Fixed terms</option><option value="codraft">We draft it together</option></select>
+      <div class="error" role="alert"></div>
+      <div class="row" style="justify-content:flex-end;margin-top:.6rem"><button type="button" class="btn btn-ghost" id="ocancel">Cancel</button><button class="btn btn-clik">Create the offer</button></div>
+    </form>`}`;
+  $('mclose').onclick = () => closeModal(opener);
+  const f = $('offer');
+  if (!f) return;
+  $('ocancel').onclick = () => closeModal(opener);
+  const day = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+  const opts = () => {
+    const k = f.plotId.selectedOptions[0].dataset.kind;
+    $('opts').innerHTML = k === 'stay' ? `<div class="grid2"><div><label for="ci">Check in</label><input id="ci" type="date" name="check_in" value="${day(7)}" required /></div><div><label for="co">Check out</label><input id="co" type="date" name="check_out" value="${day(9)}" required /></div></div><label for="gu">Guests</label><input id="gu" type="number" name="guests" min="1" value="2" />`
+      : k === 'lease' ? `<label for="sd">Lease starts</label><input id="sd" type="date" name="start_date" value="${day(14)}" required />` : '';
+  };
+  f.plotId.onchange = opts;
+  opts();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const v = Object.fromEntries(new FormData(f));
+    const btn = e.submitter;
+    btn.disabled = true;
+    btn.textContent = 'Creating…';
+    try {
+      const r = await call('/api/admin/clik/offers', { method: 'POST', body: { plotId: v.plotId, customer: v.customer, drafting_mode: v.drafting_mode,
+        options: { start_date: v.start_date, check_in: v.check_in, check_out: v.check_out, guests: v.guests } } });
+      toast('Offer created on Clik', 'ok');
+      await load();
+      openDeal(r.deal.id);
+    } catch (err) {
+      f.querySelector('.error').textContent = err.message;
+      btn.disabled = false;
+      btn.textContent = 'Create the offer';
+    }
+  };
+}
+
+// ---------------- notifications ----------------
+let lastUnread = 0;
+async function refreshBell() {
+  if (!token) return;
+  const f = await call('/api/admin/notifications').catch(() => null);
+  if (!f) return;
+  setBell($('bell'), f.unread);
+  if (f.unread > lastUnread && lastUnread) toast(f.items[0]?.title || 'New on Clik');
+  lastUnread = f.unread;
+  return f;
+}
+setInterval(() => document.visibilityState === 'visible' && refreshBell(), 20000);
+$('bell').onclick = async () => {
+  const f = await refreshBell();
+  if (!f) return;
+  notesPanel($('bell'), f, {
+    onOpen: async (n) => {
+      await call('/api/admin/notifications/read', { method: 'POST', body: { upTo: n.id } }).catch(() => {});
+      refreshBell();
+      if (n.deal_id) openDeal(n.deal_id);
+    },
+    onReadAll: async () => {
+      await call('/api/admin/notifications/read', { method: 'POST', body: {} });
+      refreshBell();
+    },
+  });
+};
+
+// ---------------- Clik: the company's connection (owners) ----------------
+const LINK_BADGE = { not_connected: 'Not connected', waiting: 'Waiting for approval', connected: 'Connected', suspended: 'Suspended', revoked: 'Disconnected' };
+async function renderClik() {
+  $('tabbody').innerHTML = '<div class="settings-grid"><div class="card"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></div><div class="card"><div class="skeleton sk-block"></div></div></div>';
+  let s, st;
+  try {
+    [s, st] = await Promise.all([call('/api/admin/clik/state'), call('/api/admin/settings')]);
+  } catch (e) {
+    $('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`;
+    return;
+  }
+  const c = st.clik;
+  const on = s.state === 'connected';
+  const steps = [['not_connected', 'Start'], ['waiting', 'Approve on Clik'], ['connected', 'Connected']];
+  const at = { not_connected: 0, waiting: 1, connected: 2, suspended: 2, revoked: 0 }[s.state];
+  $('tabbody').innerHTML = `
+  <div class="settings-grid">
+    <section class="card" style="grid-column:1/-1">
+      <div class="spread"><div><div class="eyebrow">Your business on Clik</div><h3 style="margin:.2rem 0 0">Connect your business to Clik</h3></div>
+        <span class="badge b-${esc(s.state)}"><span class="dot"></span> ${esc(LINK_BADGE[s.state])}</span></div>
+      <p class="small muted" style="margin-top:.5rem">Clik runs identity, consent, deals and chat for your buyers. Once connected, every listing syncs to Clik by itself, buyers can commit, rent or book with Clik, and their deals show here live.</p>
+      <ol class="row" style="list-style:none;padding:0;margin:.8rem 0;gap:.4rem" aria-label="Connection steps">${steps.map(([k, l], i) => `<li class="pill" ${i === at ? 'aria-current="step" style="background:var(--brand);color:var(--on-brand);border-color:var(--brand)"' : i < at ? 'style="background:var(--ok-bg);color:var(--ok)"' : ''}>${i < at ? '✓' : i + 1}. ${l}</li>`).join('')}</ol>
+      <div class="alert ${{ connected: 'alert-ok', waiting: 'alert-info', suspended: 'alert-warn', revoked: 'alert-bad', not_connected: 'alert-info' }[s.state]}">${esc(s.words)}</div>
+      <div class="row" style="margin-top:.8rem">
+        ${!on && s.state !== 'suspended' ? `<button class="btn btn-clik" id="cliklink" ${s.platformAvailable ? '' : 'disabled'}>${s.state === 'waiting' ? 'Open the approval page again' : s.state === 'revoked' ? 'Connect again' : 'Connect your business to Clik'}</button>` : ''}
+        ${s.state === 'waiting' ? '<button class="btn btn-ghost" id="clikcheck">I approved it, check now</button>' : ''}
+        ${on ? '<button class="btn btn-ghost" id="cliksync">Sync listings now</button>' : ''}
+      </div>
+      ${s.platformAvailable ? '' : '<p class="hint">One-click connection needs Kweli\'s platform key on this server. Until then, paste a test key below.</p>'}
+      <details style="margin-top:.8rem" ${s.how === 'key' || !s.platformAvailable ? 'open' : ''}><summary class="small">Use a Clik API key instead</summary>
+        <form id="clikkey" class="row" style="align-items:flex-end">
+          <div style="flex:1;min-width:220px"><label for="ck">Clik API key</label><input id="ck" name="key" type="password" autocomplete="off" placeholder="clik_test_…" /></div>
+          <button class="btn btn-sm">Save key</button>
+          ${c.keyHint ? '<button type="button" class="btn btn-danger btn-sm" id="clikremove">Remove</button>' : ''}
+        </form>
+        ${c.keyHint ? `<p class="hint">Saved key ${esc(c.keyHint)} (${esc(c.mode)} mode).</p>` : ''}
+      </details>
+    </section>
+    <section class="card">
+      <h3>Listings on Clik</h3>
+      ${!s.sync ? '<div class="empty"><div class="icon">⇅</div><h4>Not syncing yet</h4><p class="small">Connect to Clik and every listing syncs by itself.</p></div>' : `
+      <div class="figures"><div class="figure"><b>${s.sync.synced} / ${s.sync.total}</b><span>Synced</span></div>
+        <div class="figure"><b style="color:${s.sync.errors ? 'var(--bad)' : 'inherit'}">${s.sync.errors}</b><span>Need attention</span></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Project</th><th class="num">Synced</th><th class="num">Commit</th><th class="num">Rent</th><th class="num">Book</th></tr></thead><tbody>
+        ${s.sync.projects.map((p) => `<tr><td>${esc(p.name)}${p.errors ? ` <span class="badge b-bad">${p.errors} failed</span>` : ''}</td><td class="num">${p.synced}/${p.total}</td><td class="num">${p.commit}</td><td class="num">${p.rent}</td><td class="num">${p.book}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${s.sync.failed.length ? `<details open><summary class="small">What failed</summary>${s.sync.failed.map((f) => `<div class="small"><b>${esc(f.project)} ${esc(f.number)}</b>: ${esc(f.error)}</div>`).join('')}</details>` : ''}
+      <p class="hint">Last sync ${esc(s.sync.lastSyncedAt ? new Date(s.sync.lastSyncedAt).toLocaleString() : 'not yet')}. Changes go to Clik within a minute.</p>`}
+    </section>
+    <section class="card">
+      <h3>Sign in with Clik</h3>
+      <p class="small muted">Buyers sign in to their account with Clik and see their deals; your staff can sign in with Clik too.</p>
+      ${s.signIn ? '<div class="alert alert-ok">On. Buyers see "Sign in with Clik" on your site.</div>' : `
+        <div class="alert alert-info">Off.</div>
+        ${on && s.how === 'platform' ? '<button class="btn btn-clik btn-sm" id="signinsetup" style="margin-top:.6rem">Turn on Sign in with Clik</button>' : ''}
+        <form id="signinpaste" class="row" style="align-items:flex-end;margin-top:.4rem">
+          <div style="flex:1;min-width:200px"><label for="sc">Or paste a client id from Clik</label><input id="sc" name="clientId" placeholder="oc_test_…" autocomplete="off" /></div><button class="btn btn-ghost btn-sm">Save</button></form>`}
+    </section>
+  </div>`;
+  const act = (el, fn) => el && (el.onclick = async (e) => {
+    el.disabled = true;
+    try {
+      await fn(e);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+    el.disabled = false;
+  });
+  act($('cliklink'), async () => (location.href = (await call('/api/admin/clik/link', { method: 'POST' })).url));
+  act($('clikcheck'), async () => {
+    const r = await call('/api/admin/clik/link/check', { method: 'POST' });
+    toast(r.status === 'completed' ? 'Connected to Clik. Your listings are syncing.' : r.status === 'open' ? 'Not approved on Clik yet.' : `The link was ${r.status}. Start again.`, r.status === 'completed' ? 'ok' : 'error');
+    renderClik();
+  });
+  act($('cliksync'), async () => {
+    const r = await call('/api/admin/clik/sync', { method: 'POST' });
+    toast(`Synced: ${Object.entries(r).map(([k, v]) => `${v} ${k}`).join(', ') || 'nothing to send'}`, 'ok');
+    renderClik();
+  });
+  act($('signinsetup'), async () => {
+    await call('/api/admin/clik/signin', { method: 'POST', body: {} });
+    toast('Sign in with Clik is on', 'ok');
+    renderClik();
+  });
+  if ($('signinpaste')) $('signinpaste').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await call('/api/admin/clik/signin', { method: 'POST', body: { clientId: e.target.clientId.value } });
+      toast('Saved', 'ok');
+      renderClik();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  $('clikkey').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await call('/api/admin/clik/key', { method: 'PUT', body: { key: new FormData(e.target).get('key') } });
+      toast('Clik key saved', 'ok');
+      renderClik();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  act($('clikremove'), async () => {
+    if (!confirm('Disconnect Clik? Listings stay on Clik until you remove them there.')) return;
+    await call('/api/admin/clik/key', { method: 'PUT', body: { key: '' } });
+    renderClik();
+  });
+}
 
 // ---------------- settings (owners) ----------------
 async function renderSettings() {
@@ -271,17 +549,8 @@ async function renderSettings() {
     </section>
     <section class="card">
       <h3>Clik</h3>
-      <p class="small muted">Clik runs identity, consent, deals and chat for your buyers. Your listings sync to your business on Clik.</p>
-      <p>${c.enabled ? `<b>Connected</b> (${c.link === 'platform' ? 'linked through Kweli' : 'with an API key'}, ${esc(c.mode)} mode) · key ${esc(c.keyHint)}` : '<b>Not connected</b>'}</p>
-      <button class="btn btn-block" id="cliklink" ${c.platformAvailable ? '' : 'disabled'}>Connect your business to Clik</button>
-      ${c.linkPending ? `<p class="small">Approved it on Clik but came back another way? <button type="button" class="btn btn-ghost btn-sm" id="clikcheck">Check the link now</button></p>` : ''}
-      ${c.platformAvailable ? '' : '<p class="small muted">One-click connection is coming soon. Until then, paste a Clik key from your business\'s Developers page on Clik (use a test key while you set up).</p>'}
-      <form id="clikkey" class="row" style="align-items:flex-end">
-        <div style="flex:1"><label>Clik API key</label><input name="key" type="password" autocomplete="off" placeholder="clik_test_…" /></div>
-        <button class="btn btn-sm">Save key</button>
-        ${c.keyHint ? '<button type="button" class="btn btn-ghost btn-sm" id="clikremove">Remove</button>' : ''}
-      </form>
-      ${c.enabled ? '<button class="btn btn-ghost btn-sm" id="cliksync" style="margin-top:.6rem">Sync listings to Clik now</button>' : ''}
+      <p class="small muted">Connection, listing sync and Sign in with Clik are on the Clik tab.</p>
+      <button type="button" class="btn btn-clik btn-sm" data-tab="clik">Open the Clik tab</button>
     </section>
     <section class="card">
       <h3>Team</h3>
@@ -354,46 +623,7 @@ async function renderSettings() {
       toast(err.message, 'error');
     }
   };
-  $('cliklink').onclick = async () => {
-    try {
-      const r = await call('/api/admin/clik/link', { method: 'POST' });
-      location.href = r.url;
-    } catch (err) {
-      toast(err.message, 'error');
-    }
-  };
-  if ($('clikcheck')) $('clikcheck').onclick = async () => {
-    try {
-      const r = await call('/api/admin/clik/link/check', { method: 'POST' });
-      toast(r.status === 'completed' ? 'Connected to Clik. Your listings are syncing.' : r.status === 'open' ? 'Not approved on Clik yet.' : `The link was ${r.status}. Start again.`, r.status === 'completed' ? 'ok' : 'error');
-      renderSettings();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
-  };
-  $('clikkey').onsubmit = async (e) => {
-    e.preventDefault();
-    try {
-      await call('/api/admin/clik/key', { method: 'PUT', body: { key: new FormData(e.target).get('key') } });
-      toast('Clik key saved', 'ok');
-      renderSettings();
-    } catch (err) {
-      toast(err.message, 'error');
-    }
-  };
-  if ($('clikremove')) $('clikremove').onclick = async () => {
-    if (!confirm('Disconnect Clik? Listings stay on Clik until you remove them there.')) return;
-    await call('/api/admin/clik/key', { method: 'PUT', body: { key: '' } }).catch((err) => toast(err.message, 'error'));
-    renderSettings();
-  };
-  if ($('cliksync')) $('cliksync').onclick = async () => {
-    try {
-      const r = await call('/api/admin/clik/sync', { method: 'POST' });
-      toast(`Synced: ${Object.entries(r).map(([k, v]) => `${v} ${k}`).join(', ') || 'nothing to send'}`, 'ok');
-    } catch (err) {
-      toast(err.message, 'error');
-    }
-  };
+  $('tabbody').querySelector('[data-tab="clik"]').onclick = () => ((tab = 'clik'), render());
   $('addstaff').onsubmit = async (e) => {
     e.preventDefault();
     try {
@@ -412,16 +642,19 @@ async function renderSettings() {
 }
 
 (async () => {
-  await loadBrand().catch(() => {}); // a site paused for billing still lets staff in to see the invoice
-  // Arriving from onboarding: swap the one-use code in the URL for a session, then drop it from the address bar.
+  brand = await loadBrand().catch(() => ({})); // a site paused for billing still lets staff in to see the invoice
+  // Arriving from onboarding or Sign in with Clik: swap the one-use code in the URL for a session, then drop it from the address bar.
   const handoff = location.hash.match(/^#handoff=([\w-]+)/)?.[1];
+  const connect = /[#&]connect=clik/.test(location.hash);
+  const error = location.hash.match(/^#error=(.*)$/)?.[1];
+  if (handoff || error) history.replaceState(null, '', location.pathname);
+  if (error) return login(decodeURIComponent(error));
   if (handoff) {
-    history.replaceState(null, '', location.pathname);
     try {
       const r = await api('/api/admin/handoff', { method: 'POST', body: { code: handoff } });
       token = r.token;
       sessionStorage.setItem('kweli-staff', token);
-      tab = 'settings';
+      if (r.user?.role === 'owner' && connect) tab = 'clik';
     } catch (e) {
       return login(e.message);
     }

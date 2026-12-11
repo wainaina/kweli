@@ -17,9 +17,6 @@
     .deal:hover { border-color: var(--brand); }
     .deal .who { font-weight: 650; }
     .arrears { color: var(--bad); font-weight: 700; font-size: .75rem; }
-    .wide { max-width: 1400px; }
-    .tabs { display: flex; gap: .3rem; margin-bottom: .8rem; }
-    .tabs button[aria-selected="true"] { background: var(--brand); color: #fff; }
     .events { font-size: .82rem; max-height: 220px; overflow-y: auto; }
     .events div { padding: .25rem 0; border-bottom: 1px dashed var(--line); }
     .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: .8rem; align-items: start; }
@@ -31,10 +28,12 @@
   <header class="topbar">
     <div class="logo" data-brand="logo"></div>
     <div><div class="brandname" data-brand="name"></div><div class="tagline">Sales pipeline</div></div>
-    <nav><span class="small muted" id="who"></span><a class="btn btn-ghost btn-sm" href="/" target="_blank">Public site</a><button class="btn btn-ghost btn-sm" id="logout" hidden>Sign out</button></nav>
+    <nav><span class="small muted hide-sm" id="who"></span>
+      <button class="btn btn-ghost btn-icon bell" id="bell" hidden aria-label="Notifications" aria-haspopup="dialog">🔔</button>
+      <a class="btn btn-ghost btn-sm hide-sm" href="/" target="_blank">Public site</a><button class="btn btn-ghost btn-sm" id="logout" hidden>Sign out</button></nav>
   </header>
-  <main class="page wide" id="page"></main>
-  <div class="modal" id="modal" hidden><div class="card" id="modalcard" style="width:min(640px,100%)"></div></div>
+  <main class="page wide" id="page" tabindex="-1"></main>
+  <div class="modal" id="modal" hidden><div class="card" id="modalcard" role="dialog" aria-modal="true" aria-labelledby="mtitle" style="width:min(720px,100%)"></div></div>
   <script type="module" src="/admin.js"></script>
 </body>
 </html>

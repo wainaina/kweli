@@ -123,6 +123,19 @@ export function mountClik(app, { wrap, limit, origin }) {
     }));
   }
 
+  // What an offer can be made on: listings on Clik that are free, and customers who connected with Clik.
+  app.get('/api/admin/clik/offer-options', wrap(async (req) => {
+    const plots = await db.all(
+      `SELECT pl.id, pl.number, pl.price, pl.rent_monthly, pl.nightly_rate, pl.clik_action, pl.size_label, p.name AS project
+         FROM plots pl JOIN projects p ON p.tenant_id = pl.tenant_id AND p.id = pl.project_id
+        WHERE pl.tenant_id = ? AND pl.clik_listing <> '' AND pl.status = 'available' ORDER BY p.name, pl.number`, [req.tenant.id]);
+    const rows = await db.all(
+      `SELECT clik_customer AS id, name, email FROM customers WHERE tenant_id = ? AND clik_customer <> ''
+       UNION SELECT customer AS id, name, '' AS email FROM clik_customers WHERE tenant_id = ? AND status = 'completed' AND customer IS NOT NULL`, [req.tenant.id, req.tenant.id]);
+    const customers = [...new Map(rows.map((c) => [c.id, c])).values()].sort((a, b) => a.name.localeCompare(b.name));
+    return { plots, customers };
+  }));
+
   // An offer to a connected customer: a draft deal on Clik that lands in the pipeline at once.
   app.post('/api/admin/clik/offers', wrap(async (req) => {
     const b = req.body || {};
@@ -280,7 +293,8 @@ export function mountSuperClik(app, { wrap }) {
     if (!clikPlatform.available()) return { available: false, reason: 'Set CLIK_PLATFORM_KEY to read usage from Clik.' };
     let u;
     try {
-      u = await clikPlatform.usage({ from: String(req.query.from || '') || undefined, to: String(req.query.to || '') || undefined });
+      const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : undefined);
+      u = await clikPlatform.usage({ from: day(req.query.from), to: day(req.query.to) });
     } catch (e) {
       return { available: false, reason: e.status === 404 ? 'This Clik has no usage API yet (Clik PR #691).' : e.message };
     }

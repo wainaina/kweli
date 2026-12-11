@@ -37,7 +37,8 @@ function clikButton(plot) {
   const [label, blurb] = CLIK_BUTTON[link.action] || CLIK_BUTTON.commit;
   return `<div class="clik-commit">
         <a class="btn btn-block btn-clik" id="clikbtn" href="${esc(link.url)}" target="_blank" rel="noopener">${esc(label)}</a>
-        <p class="small muted">${esc(blurb)}</p></div>`;
+        <p class="small muted">${esc(blurb)}</p>
+        ${state.brand.signInWithClik ? '<p class="xs muted">Then follow every step in <a href="/account.html">My account</a> with Sign in with Clik.</p>' : ''}</div>`;
 }
 
 // ---------- map ----------
