@@ -9,7 +9,7 @@ import { campaignLabel } from './campaign.js';
 const SOLD = ['reserved', 'deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
 const day = (d) => (d ? new Date(d).toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' }) : '');
 const stageLabel = (s) => STAGES.find((x) => x.id === s)?.label || s;
-const METHOD = { mpesa_stk: 'M-Pesa (prompt)', mpesa_paybill: 'M-Pesa Paybill', bank: 'Bank', cash: 'Cash' };
+const METHOD = { mpesa_stk: 'M-Pesa (prompt)', mpesa_paybill: 'M-Pesa Paybill', bank: 'Bank', cash: 'Cash', refund: 'Refund paid out' };
 
 /** Month by month for the last n months: leads, sales, value sold and money collected, per project. */
 export async function monthly(tenantId, months = 12) {

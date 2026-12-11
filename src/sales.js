@@ -242,9 +242,17 @@ export async function dealSummary(deal, q = db) {
   if (plot && deal.plan_months != null) {
     const s = buildSchedule({
       price: deal.price, deposit: deal.deposit, bookingFee: deal.booking_fee, titleFee: deal.title_fee,
-      months: deal.plan_months, startIso: iso(deal.reserved_at || deal.created_at),
+      months: deal.plan_months, startIso: iso(deal.plan_start || deal.reserved_at || deal.created_at),
       depositDays: deal.deposit_days ?? (deal.plan_months === 0 ? CASH_DAYS : project.reservation_days), depositPct: project.deposit_pct,
     });
+    // Approved late-payment charges join the schedule on the day they were approved.
+    const charges = await q.all("SELECT amount, decided_at FROM deal_changes WHERE tenant_id = ? AND deal_id = ? AND kind = 'charge' AND status = 'approved' ORDER BY decided_at", [t, deal.id]);
+    if (charges.length) {
+      for (const c of charges) s.schedule.push({ label: 'Late-payment charge', amount: c.amount, due: iso(c.decided_at) });
+      s.schedule.sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
+      let cum = 0;
+      for (const r of s.schedule) r.cumulative = cum += r.amount;
+    }
     const now = Date.now();
     schedule = s.schedule.map((r) => {
       const status = paid >= r.cumulative ? 'paid' : paid > r.cumulative - r.amount ? 'part_paid' : Date.parse(r.due) < now ? 'overdue' : 'due';
@@ -254,7 +262,7 @@ export async function dealSummary(deal, q = db) {
     arrears = deal.stage === 'checkout' ? 0 : Math.max(0, dueByNow - paid);
     nextDue = schedule.find((r) => r.status !== 'paid') || null;
   }
-  const total = (deal.price || 0) + (deal.title_fee || 0);
+  const total = (deal.price || 0) + (deal.title_fee || 0) + (deal.charges || 0);
   return {
     ref: deal.ref,
     stage: deal.stage,
@@ -268,6 +276,7 @@ export async function dealSummary(deal, q = db) {
     deposit: deal.deposit,
     bookingFee: deal.booking_fee,
     titleFee: deal.title_fee,
+    charges: deal.charges || 0,
     total,
     paid,
     balance: Math.max(0, total - paid),
@@ -286,6 +295,12 @@ export async function dealSummary(deal, q = db) {
 }
 
 /** Move a deal forward after money arrives. Runs inside a transaction. */
+/** For changes to a sale (plans.js): move the stage on if what is paid now covers it. */
+export async function advanceForPaymentsFor(q, t, dealId) {
+  await advanceForPayments(q, await getDeal(q, t, dealId));
+}
+export const upsertCustomerFor = (q, t, c) => upsertCustomer(q, t, c);
+
 async function advanceForPayments(q, deal) {
   const t = deal.tenant_id;
   const paid = await paidTotal(q, t, deal.id);
@@ -307,7 +322,7 @@ async function advanceForPayments(q, deal) {
     await q.run("UPDATE plots SET status = 'sold' WHERE tenant_id = ? AND id = ?", [t, deal.plot_id]);
     await setStage(q, deal, 'deposit_paid', 'deposit paid, issue sale agreement');
   }
-  if (deal.stage === 'deposit_paid' && paid >= deal.price + deal.title_fee) {
+  if (deal.stage === 'deposit_paid' && paid >= deal.price + deal.title_fee + (deal.charges || 0)) {
     await setStage(q, deal, 'paid_in_full', 'start title transfer');
   }
 }

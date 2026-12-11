@@ -303,7 +303,27 @@ CREATE TABLE IF NOT EXISTS outbox (
   FOREIGN KEY (tenant_id, deal_id) REFERENCES deals(tenant_id, id),
   UNIQUE (tenant_id, dedupe)
 );
-CREATE INDEX IF NOT EXISTS outbox_tenant ON outbox (tenant_id, id DESC);                      -- days to pay the deposit, fixed at reservation
+CREATE INDEX IF NOT EXISTS outbox_tenant ON outbox (tenant_id, id DESC);
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS charges INTEGER NOT NULL DEFAULT 0;        -- approved late-payment charges, KES
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS plan_start TIMESTAMPTZ;                    -- a new payment plan starts here (else reserved_at)
+CREATE TABLE IF NOT EXISTS deal_changes (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  deal_id BIGINT NOT NULL,
+  kind TEXT NOT NULL,                            -- discount | charge | plan | refund | move_unit | move_buyer
+  amount INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '{}',
+  words TEXT NOT NULL,                           -- what it does, in words
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,                          -- pending | approved | rejected
+  asked_by TEXT NOT NULL,
+  decided_by TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at TIMESTAMPTZ,
+  FOREIGN KEY (tenant_id, deal_id) REFERENCES deals(tenant_id, id)
+);
+CREATE INDEX IF NOT EXISTS deal_changes_deal ON deal_changes (tenant_id, deal_id);                      -- days to pay the deposit, fixed at reservation
 ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS commission_pct NUMERIC(5,2) NOT NULL DEFAULT 0;  -- % of the price on sales they look after         -- JSON utm tags of the ad or link that brought the lead (campaign.js)
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS share TEXT NOT NULL DEFAULT '{}';       -- JSON listing page: headline, summary, photo, card, cardKey
 CREATE UNIQUE INDEX IF NOT EXISTS deals_clik_deal ON deals (tenant_id, clik_deal) WHERE clik_deal <> '';

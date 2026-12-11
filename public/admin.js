@@ -4,6 +4,7 @@ import { renderShare } from './admin-share.js';
 import { renderStock } from './admin-stock.js';
 import { renderReports } from './admin-reports.js';
 import { renderMessages, messageBox } from './admin-messages.js';
+import { changeBox, changeRows, wireDecisions } from './admin-changes.js';
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -237,7 +238,7 @@ let onlyMine = false;
 /** Today as YYYY-MM-DD where the user is (not UTC). */
 const localDay = () => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; };
 async function renderFollowUps() {
-  const rows = await call(`/api/admin/follow-ups?days=14${onlyMine ? '&mine=1' : ''}`);
+  const [rows, waiting] = await Promise.all([call(`/api/admin/follow-ups?days=14${onlyMine ? '&mine=1' : ''}`), call('/api/admin/changes?status=pending').catch(() => [])]);
   const today = localDay();
   const due = (d) => String(d).slice(0, 10);
   const group = (label, list) => (list.length ? `<h3 style="margin:1rem 0 .4rem">${esc(label)} <span class="muted small">${list.length}</span></h3>
@@ -245,9 +246,11 @@ async function renderFollowUps() {
       <td class="small">${esc(r.follow_up_note || '')}</td><td class="small">${esc(r.assignee || 'Not assigned')}</td>
       <td>${String(r.phone).startsWith('clik:') ? '' : `<a class="btn btn-ghost btn-sm" href="tel:+${esc(r.phone)}">Call</a>`} <button class="btn btn-ghost btn-sm" data-deal="${r.id}">Open</button></td></tr>`).join('')}</tbody></table></div>` : '');
   $('tabbody').innerHTML = `<label class="small check" style="margin:0 0 .4rem"><input type="checkbox" id="fu-mine" ${onlyMine ? 'checked' : ''}/> Only leads assigned to me</label>
+    ${waiting.length ? `<h3 style="margin:1rem 0 .4rem">Changes waiting for an owner <span class="muted small">${waiting.length}</span></h3><div class="card"><table><tbody>${changeRows(waiting, { isOwner: me?.role === 'owner', showDeal: true })}</tbody></table></div>` : ''}
     ${group('Overdue', rows.filter((r) => due(r.follow_up_on) < today))}${group('Today', rows.filter((r) => due(r.follow_up_on) === today))}${group('Coming up', rows.filter((r) => due(r.follow_up_on) > today))}
-    ${rows.length ? '' : '<div class="card muted">No follow-ups in the next two weeks. Set one on any lead from the pipeline.</div>'}`;
+    ${rows.length || waiting.length ? '' : '<div class="card muted">No follow-ups in the next two weeks. Set one on any lead from the pipeline.</div>'}`;
   $('fu-mine').onchange = (e) => { onlyMine = e.target.checked; renderFollowUps(); };
+  wireDecisions($('tabbody'), { token: () => token, after: () => renderFollowUps() });
   document.querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
   $('tabnote').textContent = `${rows.filter((r) => due(r.follow_up_on) <= today).length} due`;
 }
@@ -325,6 +328,7 @@ async function openDeal(id) {
     ${onClik && !d.payments.length ? '' : `<details ${d.payments.length ? 'open' : ''}><summary>Payments in Kweli (${d.payments.length})</summary><table>${d.payments.map((p) => `<tr><td>${esc(date(p.completed_at || p.created_at))}</td><td>${esc(p.method)}</td><td>${esc(p.receipt || '')}</td><td class="num">${esc(kes(p.amount))}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>'}</table></details>`}
     <div id="docs" class="row" style="flex-wrap:wrap;gap:.4rem;margin:.6rem 0"></div>
     ${canEdit() && !onClik ? '<div id="msgbox"></div>' : ''}
+    ${canEdit() && !onClik && d.plot && !['enquiry', 'visit_booked', 'visited', 'checkout'].includes(d.stage) ? '<div id="chgbox"></div>' : ''}
     <h4 style="margin-top:.8rem">Activity</h4>
     ${canEdit() ? `<form id="note" class="row"><input name="note" aria-label="Add a note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>` : ''}
     <div class="events">${d.events.map((e) => `<div><span class="muted small">${esc(date(e.created_at))}</span> <b>${esc(e.kind)}</b> ${esc(e.note)}</div>`).join('')}</div>`;
@@ -341,6 +345,7 @@ async function openDeal(id) {
   $('mclose').onclick = () => closeModal(opener);
   $('mclose').focus();
   if (d.clikDeal) renderClikPart(id);
+  if ($('chgbox')) changeBox($('chgbox'), { token: () => token, dealId: id, deal: d, isOwner: me?.role === 'owner', after: async () => { await load(); openDeal(id); } });
   if ($('msgbox')) messageBox($('msgbox'), { token: () => token, dealId: id, hasPhone: realPhone, hasEmail: Boolean(d.customer.email), after: () => openDeal(id) });
   call(`/api/admin/deals/${id}/documents`).then((docs) => {
     const items = [

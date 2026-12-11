@@ -25,6 +25,7 @@ import * as inventory from './inventory.js';
 import * as reports from './reports.js';
 import * as documents from './documents.js';
 import * as messages from './messages.js';
+import * as plans from './plans.js';
 import { campaignLabel } from './campaign.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -719,6 +720,21 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     await audit.fromReq(req, 'message.send', String(req.params.id), { kind: req.body?.kind || 'custom', channel: req.body?.channel });
     return r;
   }));
+
+  // Changes to a sale: sales staff ask, owners approve (see src/plans.js). No money moves.
+  app.get('/api/admin/changes', wrap((req) => plans.list(req.tenant.id, { dealId: req.query.deal, status: req.query.status })));
+  app.post('/api/admin/deals/:id/changes', wrap(async (req) => {
+    const r = await plans.request(req.tenant.id, req.params.id, req.body || {}, req.user);
+    await audit.fromReq(req, `deal.change.${r.status === 'approved' ? 'made' : 'asked'}`, String(req.params.id), { kind: req.body?.kind, words: r.words });
+    return r;
+  }));
+  for (const decision of ['approve', 'reject']) {
+    app.post(`/api/admin/changes/:id/${decision}`, wrap(async (req) => {
+      const r = await plans.decide(req.tenant.id, req.params.id, decision === 'approve', req.user, req.body?.reason);
+      await audit.fromReq(req, `deal.change.${r.status}`, String(req.params.id));
+      return r;
+    }));
+  }
 
   // Reports for everyone signed in; CSV downloads (customers' contacts) for owners.
   app.get('/api/admin/reports', wrap((req) => reports.monthly(req.tenant.id, req.query.months)));

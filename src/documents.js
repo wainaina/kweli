@@ -8,7 +8,7 @@ import { SalesError, dealSummary } from './sales.js';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const kes = (n) => `KES ${Math.round(Number(n) || 0).toLocaleString('en-KE')}`;
 const day = (d) => (d ? new Date(d).toLocaleDateString('en-KE', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Nairobi' }) : '');
-const METHOD = { mpesa_stk: 'M-Pesa', mpesa_paybill: 'M-Pesa Paybill', bank: 'Bank transfer', cash: 'Cash' };
+const METHOD = { mpesa_stk: 'M-Pesa', mpesa_paybill: 'M-Pesa Paybill', bank: 'Bank transfer', cash: 'Cash', refund: 'Refund to you' };
 const OWNED = ['deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
 
 const ONES = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
@@ -65,7 +65,7 @@ async function load(tenantId, deal) {
 
 /** What a buyer (or staff) can print for this deal now. */
 export async function available(deal) {
-  const pays = await db.all("SELECT id, amount, receipt, completed_at FROM payments WHERE tenant_id = ? AND deal_id = ? AND status = 'success' ORDER BY completed_at, id", [deal.tenant_id, deal.id]);
+  const pays = await db.all("SELECT id, amount, receipt, completed_at FROM payments WHERE tenant_id = ? AND deal_id = ? AND status = 'success' AND amount > 0 ORDER BY completed_at, id", [deal.tenant_id, deal.id]);
   return {
     receipts: pays.map((p, i) => ({ id: p.id, no: `${deal.ref}-${i + 1}`, amount: p.amount, date: p.completed_at, receipt: p.receipt })),
     statement: Boolean(deal.price),
@@ -108,6 +108,7 @@ export async function render(tenant, deal, kind, { paymentId, base } = {}) {
       <table><tbody>
         <tr><th>Price</th><td class="num">${esc(kes(s.price))}</td></tr>
         ${s.titleFee ? `<tr><th>Title fee</th><td class="num">${esc(kes(s.titleFee))}</td></tr>` : ''}
+        ${s.charges ? `<tr><th>Late-payment charges</th><td class="num">${esc(kes(s.charges))}</td></tr>` : ''}
         <tr><th>Total</th><td class="num"><b>${esc(kes(s.total))}</b></td></tr>
         <tr><th>Paid</th><td class="num">${esc(kes(s.paid))}</td></tr>
         <tr><th>Balance</th><td class="num"><b>${esc(kes(s.balance))}</b></td></tr>

@@ -205,7 +205,7 @@ export async function run({ now = new Date() } = {}) {
     if (!s.channels.text && !s.channels.email) continue;
     const send = async (deal, kind, key, extra) => { n += (await sendKind(t.id, deal, kind, extra, { key, by: 'automatic' })).length; };
     if (s.auto.payment_received) {
-      const pays = await db.all(`SELECT p.id, p.amount, p.completed_at, p.deal_id FROM payments p WHERE p.tenant_id = ? AND p.status = 'success'
+      const pays = await db.all(`SELECT p.id, p.amount, p.completed_at, p.deal_id FROM payments p WHERE p.tenant_id = ? AND p.status = 'success' AND p.amount > 0
         AND p.completed_at > now() - interval '2 days' AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.tenant_id = p.tenant_id AND o.dedupe LIKE 'pay:' || p.id || ':%')`, [t.id]);
       for (const p of pays) {
         const deal = await db.get('SELECT * FROM deals WHERE tenant_id = ? AND id = ?', [t.id, p.deal_id]);
