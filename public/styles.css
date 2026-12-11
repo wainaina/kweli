@@ -462,3 +462,5 @@ body.has-nav .topbar nav a[href="/"] { display: none; }
 .stk-saved{outline:2px solid var(--ok,#1f7a4d);transition:outline .3s}
 .stk-box{display:block}
 .stk-box table td{padding:.2rem .8rem .2rem 0}
+.rp-bar{display:block;height:.6rem;border-radius:99px;background:var(--brand,#1f7a4d);min-width:2px}
+.rp-dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(14rem,1fr));gap:.8rem}

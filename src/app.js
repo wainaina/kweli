@@ -22,6 +22,7 @@ import * as captureJobs from './capture-jobs.js';
 import * as compute from './compute.js';
 import * as listings from './listing-pages.js';
 import * as inventory from './inventory.js';
+import * as reports from './reports.js';
 import { campaignLabel } from './campaign.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -631,7 +632,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }));
 
   // Projects and prices. Everyone signed in can look; owners change prices, terms and what is on sale.
-  const ownerOnly = (req) => { if (req.user.role !== 'owner') throw new sales.SalesError('Only an owner can change prices and terms', 403); };
+  const ownerOnly = (req, what = 'change prices and terms') => { if (req.user.role !== 'owner') throw new sales.SalesError(`Only an owner can ${what}`, 403); };
   app.get('/api/admin/stock', wrap((req) => inventory.list(req.tenant.id)));
   app.post('/api/admin/projects', wrap(async (req) => {
     ownerOnly(req);
@@ -672,6 +673,21 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (r.applied) await audit.fromReq(req, 'prices.import', req.params.id, { units: r.changes.length, sample: r.changes.slice(0, 20) });
     return r;
   }));
+
+  // Reports for everyone signed in; CSV downloads (customers' contacts) for owners.
+  app.get('/api/admin/reports', wrap((req) => reports.monthly(req.tenant.id, req.query.months)));
+  app.get('/api/admin/exports/:file', async (req, res) => {
+    try {
+      const kind = String(req.params.file).replace(/\.csv$/, '');
+      if (!reports.EXPORTS.includes(kind)) throw new sales.SalesError('Not found', 404);
+      ownerOnly(req, 'download customer data');
+      const r = await reports.exportCsv(req.tenant.id, kind);
+      await audit.fromReq(req, 'export.csv', kind);
+      res.set('Content-Disposition', `attachment; filename="${r.name}"`).set('Cache-Control', 'no-store').type('text/csv').send(r.csv);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
 
   // Share and ads: every listing page, its preview and where leads came from.
   app.get('/api/admin/share', wrap(async (req) => ({ ...(await listings.overview(req.tenant.id, origin(req))), company: req.tenant.name })));
