@@ -78,22 +78,26 @@ function homeView(duration = 2) {
   if (!pts.length) return viewer.camera.flyTo({ destination: HOME, duration });
   const bs = Cesium.BoundingSphere.fromPoints(pts);
   bs.radius = Math.max(bs.radius, 2500);
-  viewer.camera.flyToBoundingSphere(bs, { offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-62), bs.radius * 4.2), duration });
+  viewer.camera.flyToBoundingSphere(bs, { offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-62), bs.radius * 9), duration });
 }
 
 function drawOverview() {
   clearEstate();
   // West of the middle: label to the left; east: to the right. Neighbours then point away from each other.
   const mid = state.projects.reduce((s, p) => s + p.center_lon, 0) / (state.projects.length || 1);
+  const byLat = [...state.projects].sort((a, b) => b.center_lat - a.center_lat).map((p) => p.id);
   for (const p of state.projects) {
     const left = p.center_lon < mid;
+    // Close neighbours: alternate the label above and below the pin.
+    const near = state.projects.some((o) => o !== p && Math.hypot(o.center_lon - p.center_lon, o.center_lat - p.center_lat) < 0.012);
+    const dy = near ? (byLat.indexOf(p.id) % 2 ? 11 : -11) : 0;
     state.entities.push(
       viewer.entities.add({
         position: Cesium.Cartesian3.fromDegrees(p.center_lon, p.center_lat),
         point: { pixelSize: 14, color: Cesium.Color.fromCssColorString(state.brand.primaryColor), outlineColor: Cesium.Color.WHITE, outlineWidth: 3 },
         label: {
-          text: `${p.name} · ${{ apartments: 'apartments ', houses: 'houses ', commercial: 'shops and offices ' }[p.kind] || ''}from ${kes(p.from_price)}`, font: '600 13px system-ui', fillColor: Cesium.Color.WHITE,
-          showBackground: true, backgroundColor: Cesium.Color.fromCssColorString('#17201bcc'), pixelOffset: new Cesium.Cartesian2(left ? -14 : 14, 0), horizontalOrigin: left ? Cesium.HorizontalOrigin.RIGHT : Cesium.HorizontalOrigin.LEFT,
+          text: p.name, font: '600 13px system-ui', fillColor: Cesium.Color.WHITE,
+          showBackground: true, backgroundColor: Cesium.Color.fromCssColorString('#17201bcc'), pixelOffset: new Cesium.Cartesian2(left ? -14 : 14, dy), horizontalOrigin: left ? Cesium.HorizontalOrigin.RIGHT : Cesium.HorizontalOrigin.LEFT,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
         properties: { projectId: p.id },
