@@ -36,7 +36,9 @@ export async function discovery() {
   } catch {
     throw new SalesError('Sign in with Clik is not available on this Clik yet.', 503);
   }
-  if (!doc.authorization_endpoint || !doc.token_endpoint || !doc.jwks_uri || !(doc.code_challenge_methods_supported || []).includes('S256')) {
+  const trim = (u) => String(u || '').replace(/\/+$/, '');
+  if (!doc.authorization_endpoint || !doc.token_endpoint || !doc.jwks_uri || !doc.userinfo_endpoint || trim(doc.issuer) !== trim(baseUrl())
+    || !(doc.code_challenge_methods_supported || []).includes('S256')) {
     throw new SalesError('Clik sign-in: unexpected discovery document', 502);
   }
   cache = { at: Date.now(), doc, jwks: null };

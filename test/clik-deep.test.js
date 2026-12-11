@@ -166,15 +166,18 @@ test('chat: staff reply through Kweli (shown as via Kweli on Clik); a customer m
 });
 
 /** Follow Sign in with Clik as a browser would, choosing a test person on the simulator's consent page. */
-async function signIn(forWhom, pid, host = MLI) {
+async function signIn(forWhom, pid, host = MLI, opts = {}) {
   const start = await h.request(host, 'GET', `/clik/auth/start?for=${forWhom}&return=/account.html`);
   assert.equal(start.status, 303);
+  const tie = start.headers['set-cookie'][0].split(';')[0];
+  assert.match(start.headers['set-cookie'][0], /HttpOnly/);
   const authorize = new URL(start.headers.location);
   assert.equal(authorize.searchParams.get('code_challenge_method'), 'S256');
   const consent = await fetch(`${clik.url}/oauth/authorize`, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ...Object.fromEntries(authorize.searchParams), pid }) });
   const back = new URL(consent.headers.get('location'));
   assert.ok(back.searchParams.get('code'));
-  return h.request(host, 'GET', `${back.pathname}${back.search}`);
+  if (opts.noCookie) return h.request(host, 'GET', `${back.pathname}${back.search}`);
+  return h.request(host, 'GET', `${back.pathname}${back.search}`, { headers: { Cookie: tie } });
 }
 
 test('Sign in with Clik: a buyer sees their deal, its timeline and chat, and can ask the company for help', async () => {
@@ -201,7 +204,8 @@ test('Sign in with Clik: a buyer sees their deal, its timeline and chat, and can
   // Nor can a forged or replayed callback.
   const bad = await h.request(MLI, 'GET', '/clik/auth/callback?code=clik_ac_x&state=nope');
   assert.match(decodeURIComponent(bad.headers.location), /expired/);
-  await h.request(MLI, 'POST', '/api/me/logout', { headers: { Cookie: cookie } });
+  assert.equal((await h.request(MLI, 'POST', '/api/me/logout', { headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded' } })).status, 415, 'no form posts');
+  await h.request(MLI, 'POST', '/api/me/logout', { headers: { Cookie: cookie }, body: {} });
   assert.equal((await h.request(MLI, 'GET', '/api/me', { headers: { Cookie: cookie } })).status, 401);
 });
 
@@ -228,15 +232,6 @@ test('super-admin: Clik usage per company, matched to Kweli companies', async ()
   assert.equal(row.deals_completed, 1);
 });
 
-test('the owner disconnects on Clik: Kweli notices and drops the dead key', async () => {
-  const b = clik.state.businesses.get(biz);
-  Object.assign(b, { status: 'revoked', revoked_by: 'business', key: null });
-  await h.db.run("UPDATE tenants SET clik_biz_checked_at = now() - interval '2 minutes' WHERE id = 'mlima'");
-  const s = (await h.request(MLI, 'GET', '/api/admin/clik/state', { token: own })).body;
-  assert.equal(s.state, 'revoked');
-  assert.match(s.words, /Disconnected by the owner/);
-  assert.equal((await tenant()).clik_key_enc, '');
-});
 
 test('permissions: viewers only look; another company cannot reach this deal; offer options list connected buyers', async () => {
   for (const [m, p, body] of [['POST', `/api/admin/deals/${kdeal}/clik/messages`, { text: 'hi (test)' }], ['POST', `/api/admin/deals/${kdeal}/clik/withdraw`], ['POST', '/api/admin/clik/signin', {}]]) {
@@ -248,4 +243,38 @@ test('permissions: viewers only look; another company cannot reach this deal; of
   const o = (await h.request(MLI, 'GET', '/api/admin/clik/offer-options', { token: sales })).body;
   assert.ok(o.customers.some((c) => c.name === 'Wanjiru Kamau (test)' && /^cus_/.test(c.id)));
   assert.ok(o.plots.every((p) => p.clik_action));
+});
+
+test('Sign in with Clik is tied to the browser that started it; return paths stay on the site', async () => {
+  const stolen = await signIn('buyer', 'p2', MLI, { noCookie: true });
+  assert.match(decodeURIComponent(stolen.headers.location), /another browser/);
+  assert.equal(stolen.headers['set-cookie'], undefined, 'no session');
+  for (const bad of ['//evil.example', '/\\evil.example', 'https://evil.example']) {
+    const r = await h.request(MLI, 'GET', `/clik/auth/start?for=buyer&return=${encodeURIComponent(bad)}`);
+    const row = await h.db.get('SELECT return_to FROM oidc_requests WHERE state = ?', [new URL(r.headers.location).searchParams.get('state')]);
+    assert.ok(!/evil/.test(row.return_to), bad);
+  }
+});
+
+test('a deal staff closed as lost stays lost when Clik reports it again', async () => {
+  const l = clik.listingFor(biz, 'menengai-view-MV007');
+  const d = clik.addDeal(biz, l, { pid: 'p4' });
+  await drain();
+  const k = await h.db.get('SELECT id FROM deals WHERE clik_deal = ?', [d.id || d.view?.id]);
+  assert.ok(k);
+  await h.db.run("UPDATE deals SET stage = 'lost', lost_reason = 'No answer (test)' WHERE id = ?", [k.id]);
+  const { syncDeal } = await import('../src/clik-webhooks.js');
+  const t = await h.db.get("SELECT * FROM tenants WHERE id = 'mlima'");
+  await syncDeal(t, (d.view || d));
+  assert.deepEqual(await h.db.get('SELECT stage, lost_reason FROM deals WHERE id = ?', [k.id]), { stage: 'lost', lost_reason: 'No answer (test)' });
+});
+
+test('the owner disconnects on Clik: Kweli notices and drops the dead key', async () => {
+  const b = clik.state.businesses.get(biz);
+  Object.assign(b, { status: 'revoked', revoked_by: 'business', key: null });
+  await h.db.run("UPDATE tenants SET clik_biz_checked_at = now() - interval '2 minutes' WHERE id = 'mlima'");
+  const s = (await h.request(MLI, 'GET', '/api/admin/clik/state', { token: own })).body;
+  assert.equal(s.state, 'revoked');
+  assert.match(s.words, /Disconnected by the owner/);
+  assert.equal((await tenant()).clik_key_enc, '');
 });

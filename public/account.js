@@ -223,7 +223,7 @@ async function renderDeal(ref) {
 }
 
 async function signOut() {
-  await api('/api/me/logout', { method: 'POST' }).catch(() => {});
+  await api('/api/me/logout', { method: 'POST', body: {} }).catch(() => {});
   mine = null;
   history.replaceState(null, '', location.pathname);
   login();

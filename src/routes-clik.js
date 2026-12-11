@@ -177,6 +177,8 @@ export function mountClik(app, { wrap, limit, origin }) {
     try {
       const purpose = req.query.for === 'staff' ? 'staff' : 'buyer';
       const url = await oidc.start(req.tenant, { purpose, redirectUri: callbackFor(req), returnTo: String(req.query.return || '') });
+      // Tie the sign-in to this browser: the callback must come back to the browser that started it.
+      res.setHeader('Set-Cookie', `kweli_oidc=${sha(new URL(url).searchParams.get('state'))}; Path=/clik/auth; HttpOnly; SameSite=Lax; Max-Age=600${req.secure ? '; Secure' : ''}`);
       res.redirect(303, url);
     } catch (e) {
       res.redirect(303, `${req.query.for === 'staff' ? '/admin.html' : '/account.html'}#error=${encodeURIComponent(e.message)}`);
@@ -186,6 +188,8 @@ export function mountClik(app, { wrap, limit, origin }) {
   app.get('/clik/auth/callback', limit('clik-auth', 20, 60000), async (req, res) => {
     let purpose = 'buyer';
     try {
+      if (!req.query.state || cookies(req).kweli_oidc !== sha(req.query.state)) throw new SalesError('This sign-in link has expired or was opened in another browser. Please try again.', 400);
+      res.append('Set-Cookie', 'kweli_oidc=; Path=/clik/auth; HttpOnly; SameSite=Lax; Max-Age=0');
       const r = await oidc.finish(req.tenant, req.query);
       purpose = r.purpose;
       const c = r.claims;
@@ -219,6 +223,11 @@ export function mountClik(app, { wrap, limit, origin }) {
   });
 
   // ---------------- the buyer's own area (signed in with Clik) ----------------
+  // Cookie-authenticated writes take JSON only, so a form on another site (even a sibling subdomain) can't post them.
+  app.use('/api/me', (req, res, next) => {
+    if (req.method !== 'GET' && !req.is('application/json')) return res.status(415).json({ error: 'Send JSON' });
+    next();
+  });
   async function buyer(req) {
     const token = cookies(req)[COOKIE];
     if (!token) throw new SalesError('Please sign in', 401);

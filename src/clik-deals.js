@@ -161,8 +161,12 @@ export async function notifyChanges(q, { tenantId, kweliDeal, customerId, label,
   };
   const state = next.withdrawn_at ? 'withdrawn' : next.state;
   const was = prev ? (prev.withdrawn_at ? 'withdrawn' : prev.state) : null;
-  if (!prev) await notify(q, { ...base, audience: 'staff', kind: 'deal', title: `${label}: new deal on Clik`, body: next.created_via === 'customer' ? 'The customer started it with Clik.' : 'Offer saved on Clik.', dedupe: `${kweliDeal}:created` });
-  if (prev && state !== was) await both({ kind: 'deal', title: `deal ${STATE_WORDS[state]?.toLowerCase() || state}`, body: nextStep(next, t, 'customer'), dedupe: `state:${state}` });
+  if (!prev) {
+    // The first time Kweli sees a deal (new, or already under way): one notice, not one per step already taken.
+    await notify(q, { ...base, audience: 'staff', kind: 'deal', title: `${label}: new deal on Clik`, body: next.created_via === 'customer' ? 'The customer started it with Clik.' : 'Offer saved on Clik.', dedupe: `${kweliDeal}:created` });
+    return;
+  }
+  if (prev && state !== was) await both({ kind: 'deal', title: `deal ${STATE_WORDS[state]?.toLowerCase() || state}`, body: nextStep(next, t, 'customer'), dedupe: `state:${state}:v${next.terms_version || 0}:${next.updated_at || ''}` });
   if (prev && next.terms_version > prev.terms_version) await both({ kind: 'deal', title: `new terms (v${next.terms_version}) proposed`, body: 'Read them and agree, or reply, in Clik.', dedupe: `terms:${next.terms_version}` });
   const before = new Map((prev?.stages || []).map((s) => [s.key, s.status]));
   for (const s of next.stages || []) {

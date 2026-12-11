@@ -187,17 +187,17 @@ async function usage() {
     <div class="spread"><div><h3 style="margin:0">Clik usage per company</h3><p class="small muted" style="margin:.2rem 0 0">What each company did on Clik through Kweli, ${esc(date(u.period.from))} to ${esc(date(u.period.to))} (${esc(u.period.timezone)}). Read from Clik's platform usage API.</p></div>
       <label class="row" style="margin:0;font-weight:500">Month <input type="month" id="umonth" value="${esc(usageMonth)}" style="width:auto" /></label></div>
     <div class="totals" style="margin-top:1rem">
-      <div class="card card-quiet"><b>${t.businesses}</b><span>Businesses (${t.businesses_by_status.active} active, ${t.businesses_by_status.suspended} suspended, ${t.businesses_by_status.revoked} disconnected)</span></div>
-      <div class="card card-quiet"><b>${t.listings_active}</b><span>Live listings: ${Object.entries(CLASS).map(([k, l]) => `${t.listings_by_class[k]} ${l.toLowerCase()}`).join(', ')}</span></div>
-      <div class="card card-quiet"><b>${t.deals_started}</b><span>Deals started</span></div>
-      <div class="card card-quiet"><b>${t.deals_enacted}</b><span>Deals running (agreed)</span></div>
-      <div class="card card-quiet"><b>${t.deals_completed}</b><span>Deals completed</span></div>
+      <div class="card card-quiet"><b>${Number(t.businesses) || 0}</b><span>Businesses (${Number(t.businesses_by_status.active) || 0} active, ${Number(t.businesses_by_status.suspended) || 0} suspended, ${Number(t.businesses_by_status.revoked) || 0} disconnected)</span></div>
+      <div class="card card-quiet"><b>${Number(t.listings_active) || 0}</b><span>Live listings: ${Object.entries(CLASS).map(([k, l]) => `${Number(t.listings_by_class[k]) || 0} ${l.toLowerCase()}`).join(', ')}</span></div>
+      <div class="card card-quiet"><b>${Number(t.deals_started) || 0}</b><span>Deals started</span></div>
+      <div class="card card-quiet"><b>${Number(t.deals_enacted) || 0}</b><span>Deals running (agreed)</span></div>
+      <div class="card card-quiet"><b>${Number(t.deals_completed) || 0}</b><span>Deals completed</span></div>
     </div>
     <div class="table-wrap"><table><thead><tr><th>Company</th><th>Status</th><th class="num">Live listings</th>${Object.values(CLASS).map((l) => `<th class="num">${l}</th>`).join('')}<th class="num">Started</th><th class="num">Running</th><th class="num">Completed</th></tr></thead><tbody>
     ${u.businesses.map((b) => `<tr><td><b>${esc(b.tenant || b.external_id || '—')}</b><div class="xs muted"><code>${esc(b.business)}</code>${b.kweli ? '' : ' · not a Kweli company'}</div></td>
       <td><span class="badge b-${b.status === 'active' ? 'ok' : b.status === 'suspended' ? 'warn' : 'bad'}">${esc(b.status)}</span></td>
-      <td class="num">${b.listings_active ?? '—'}</td>${Object.keys(CLASS).map((k) => `<td class="num">${b.listings_by_class?.[k] ?? 0}</td>`).join('')}
-      <td class="num">${b.deals_started}</td><td class="num">${b.deals_enacted}</td><td class="num">${b.deals_completed}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No company has linked to Clik yet.</td></tr>'}
+      <td class="num">${b.listings_active == null ? '—' : Number(b.listings_active)}</td>${Object.keys(CLASS).map((k) => `<td class="num">${Number(b.listings_by_class?.[k]) || 0}</td>`).join('')}
+      <td class="num">${Number(b.deals_started) || 0}</td><td class="num">${Number(b.deals_enacted) || 0}</td><td class="num">${Number(b.deals_completed) || 0}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No company has linked to Clik yet.</td></tr>'}
     </tbody></table></div></div>`;
   $('umonth').onchange = (e) => {
     if (/^\d{4}-\d{2}$/.test(e.target.value)) {

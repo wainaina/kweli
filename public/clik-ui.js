@@ -44,7 +44,7 @@ export function chatHtml(messages, { mine = 'business', empty = 'No messages yet
   return `<div class="chat" aria-live="polite">${messages.map((m) => {
     const who = m.from === mine ? 'mine' : m.from === 'system' ? 'system' : 'theirs';
     const name = m.from === 'business' ? (m.via ? `Company · via ${m.via}` : 'Company') : m.from === 'customer' ? 'Buyer' : '';
-    return `<div class="bubble ${who}">${esc(m.text)}${m.attachment ? ` <a href="${esc(m.attachment.url || '#')}" target="_blank" rel="noopener">${esc(m.attachment.name || 'attachment')}</a>` : ''}
+    return `<div class="bubble ${who}">${esc(m.text)}${m.attachment && /^https:\/\//.test(m.attachment.url || '') ? ` <a href="${esc(m.attachment.url)}" target="_blank" rel="noopener">${esc(m.attachment.name || 'attachment')}</a>` : ''}
       <div class="meta">${esc(name)}${name ? ' · ' : ''}${esc(when(m.createdAt || m.created_at))}</div></div>`;
   }).join('')}</div>`;
 }

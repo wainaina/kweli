@@ -74,7 +74,7 @@ const WORDS = {
 export async function setManualKey(tenant, key, { verify = true } = {}) {
   key = String(key || '').trim();
   if (!key) {
-    await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '' WHERE id = ?", [tenant.id]);
+    await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '', clik_biz_status = '', clik_revoked_by = '' WHERE id = ?", [tenant.id]);
     return status({ ...tenant, clik_key_enc: '', clik_link: 'none', clik_business: '' });
   }
   if (!KEY.test(key)) throw new SalesError('A Clik API key starts with clik_test_ or clik_live_');
@@ -84,7 +84,7 @@ export async function setManualKey(tenant, key, { verify = true } = {}) {
     if (!baseUrl()) throw new SalesError('Clik is not set up on this Kweli server (CLIK_URL)', 503);
     await call(next, 'GET', '/api/v1/listings?limit=1');
   }
-  await db.run("UPDATE tenants SET clik_key_enc = ?, clik_link = 'manual_key', clik_business = '' WHERE id = ?", [sealed, tenant.id]);
+  await db.run("UPDATE tenants SET clik_key_enc = ?, clik_link = 'manual_key', clik_business = '', clik_biz_status = '', clik_revoked_by = '' WHERE id = ?", [sealed, tenant.id]);
   return status(next);
 }
 

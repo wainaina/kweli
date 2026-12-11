@@ -181,9 +181,14 @@ export async function syncDeal(tenant, deal, note) {
     if (note) await logEvent(q, t, k.id, 'clik', note);
     // Keep Clik's latest picture of the deal (stages, payments, documents, approvals) and tell people what changed.
     const prev = clikDeals.snapshotOf(k);
+    // A slow read that finishes after a newer one must not take the deal back in time.
+    if (prev?.updated_at && deal.updated_at && String(deal.updated_at) < String(prev.updated_at)) return 'stale';
     await q.run('UPDATE deals SET clik_snapshot = ?, clik_synced_at = now() WHERE tenant_id = ? AND id = ?', [JSON.stringify(deal), t, k.id]);
     await clikDeals.notifyChanges(q, { tenantId: t, kweliDeal: k.id, customerId: k.customer_id, label: `${plot.number} (${k.ref})`, prev, next: deal });
-    if (k.clik_state !== dealState || stage !== k.stage) {
+    // On a change of Clik state, or a step on within the same state (the deposit paid while active).
+    // A deal staff closed as lost stays lost until Clik's state itself changes.
+    const stateChanged = k.clik_state !== dealState;
+    if (stateChanged || (stage !== k.stage && k.stage !== 'lost')) {
       await q.run('UPDATE deals SET clik_state = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [dealState, t, k.id]);
       // Move forward only, or to lost before the money is in; stages staff set later (title steps) are kept.
       const done = ORDER.indexOf(k.stage) >= ORDER.indexOf('paid_in_full');
@@ -196,10 +201,11 @@ export async function syncDeal(tenant, deal, note) {
       // The plot follows the deal: held while agreed, taken once it runs, free again if it falls through.
       // Only when no other live deal (site reservation or another Clik deal) holds the plot.
       // A stay books nights, not the unit: like Clik, it never changes the listing's status.
+      if (!stateChanged) return true; // the plot only follows changes of Clik's state
       const rental = Boolean(plot.rent_monthly);
       const other = await q.get("SELECT id, ref FROM deals WHERE tenant_id = ? AND plot_id = ? AND id <> ? AND stage NOT IN ('lost','visit_booked','visited')", [t, plot.id, k.id]);
       const takes = !plot.nightly_rate && (deal.state === 'agreed' ? plot.status === 'available' : ['active', 'completed'].includes(deal.state) && ['available', 'reserved'].includes(plot.status));
-      if (takes && other && k.clik_state !== dealState) {
+      if (takes && other) {
         await logEvent(q, t, k.id, 'clik', `Clik deal ${deal.state}, but ${plot.number} is held by deal ${other.ref}. Staff must decide which goes ahead.`);
         await logEvent(q, t, other.id, 'clik', `A Clik deal for ${plot.number} is ${deal.state} while this deal holds it. Staff must decide which goes ahead.`);
       } else if (takes && !other) {
