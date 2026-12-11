@@ -829,7 +829,16 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   // Reports for everyone signed in; CSV downloads (customers' contacts) for owners.
   app.get('/api/admin/reports', wrap((req) => reports.monthly(req.tenant.id, req.query.months)));
-  app.get('/api/admin/reports/agents', wrap((req) => reports.agents(req.tenant.id, req.query.months)));
+  app.get('/api/admin/reports/agents', wrap((req) => reports.agents(req.tenant.id, req.query.months, { type: req.query.type || '', project: req.query.project || '' })));
+  app.get('/api/admin/reports/overview', wrap((req) => reports.overview(req.tenant.id, { months: req.query.months, type: String(req.query.type || ''), project: String(req.query.project || '') })));
+  app.get('/api/admin/reports/summary', async (req, res) => {
+    try {
+      const html = await reports.summaryHtml(req.tenant, { type: String(req.query.type || ''), project: String(req.query.project || '') }, origin(req));
+      res.set('Cache-Control', 'no-store').type('html').send(html);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
   app.put('/api/admin/staff/:id/commission', wrap(async (req) => {
     const r = await reports.setRate(req.tenant.id, req.params.id, req.body?.rate);
     await audit.fromReq(req, 'staff.commission', r.email, { rate: r.rate });

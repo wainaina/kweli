@@ -33,7 +33,7 @@ export function inWords(n) {
   return `${s[0].toUpperCase()}${s.slice(1)} shillings only`;
 }
 
-function page(brand, base, title, body) {
+export function page(brand, base, title, body) {
   const logo = brand.logoUrl ? `<img src="${esc(new URL(brand.logoUrl, base).href)}" alt="" style="max-height:56px;max-width:180px">` : '';
   const contacts = [brand.phone && `Tel ${esc(brand.phone)}`, brand.email && esc(brand.email), brand.paybill && `Paybill ${esc(brand.paybill)}`].filter(Boolean).join(' · ');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
