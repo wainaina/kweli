@@ -10,6 +10,7 @@ import * as oidc from './oidc.js';
 import * as audit from './audit.js';
 import * as tenants from './tenants.js';
 import { syncDeal } from './clik-webhooks.js';
+import { check as clikCheck } from './clik-check.js';
 import { SalesError, logEvent } from './sales.js';
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -298,6 +299,11 @@ export function mountClik(app, { wrap, limit, origin }) {
 
 /** Super-admin: Clik usage per company (#691), joined to Kweli's own companies. */
 export function mountSuperClik(app, { wrap }) {
+  // What the Clik at CLIK_URL can do for Kweli now, feature by feature (read-only probes; no key is returned).
+  app.get('/api/super/clik/check', wrap(async () => {
+    const t = (await db.all("SELECT * FROM tenants WHERE status = 'active' AND clik_key_enc <> '' ORDER BY created_at")).find((x) => clik.enabled(x));
+    return clikCheck({ businessKey: t ? clik.keyFor(t) : '' });
+  }));
   app.get('/api/super/clik/usage', wrap(async (req) => {
     if (!clikPlatform.available()) return { available: false, reason: 'Set CLIK_PLATFORM_KEY to read usage from Clik.' };
     let u;

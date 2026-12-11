@@ -54,7 +54,7 @@ const PAY_WORDS = {
   not_started: 'Not started', pending: 'Later', awaiting_amount: 'Amount to agree', due: 'Due', held: 'Paid, held by Clik', paid_through: 'Paid',
   recorded: 'Recorded, to confirm', confirmed: 'Paid', disputed: 'Disputed', released: 'Paid out', refunded: 'Refunded', cancelled: 'Cancelled',
 };
-const PAID = ['held', 'released', 'paid_through', 'confirmed'];
+export const PAID = ['held', 'released', 'paid_through', 'confirmed'];
 const STAGE_WORDS = { not_started: 'Not started', locked: 'Waiting', open: 'In progress', complete: 'Done', failed: 'Failed' };
 export const MONEY_NOTE = 'Payments for this deal run in Clik, not on this site. They show here as Clik reports them.';
 
@@ -169,7 +169,7 @@ export async function notifyChanges(q, { tenantId, kweliDeal, customerId, label,
     await notify(q, { ...base, audience: 'staff', kind: 'deal', title: `${label}: new deal on Clik`, body: next.created_via === 'customer' ? 'The customer started it with Clik.' : 'Offer saved on Clik.', dedupe: `${kweliDeal}:created` });
     return;
   }
-  if (prev && state !== was) await both({ kind: 'deal', title: `deal ${STATE_WORDS[state]?.toLowerCase() || state}`, body: nextStep(next, t, 'customer'), dedupe: `state:${state}:v${next.terms_version || 0}:${next.updated_at || ''}` });
+  if (prev && state !== was) await both({ kind: 'deal', title: `deal ${STATE_WORDS[state]?.toLowerCase() || state}`, body: nextStep(next, t, 'customer'), dedupe: `state:${was}>${state}:v${next.terms_version || 0}` });
   if (prev && next.terms_version > prev.terms_version) await both({ kind: 'deal', title: `new terms (v${next.terms_version}) proposed`, body: 'Read them and agree, or reply, in Clik.', dedupe: `terms:${next.terms_version}` });
   const before = new Map((prev?.stages || []).map((s) => [s.key, s.status]));
   for (const s of next.stages || []) {

@@ -48,6 +48,9 @@ if (process.env.DEMO_CLIENT_PORT) {
 // Keep every connected tenant's listings in sync with Clik: what changed is sent within a minute
 // (sooner: changes nudge a sync), each tenant with its own key.
 clik.startSyncLoop();
+// Without webhooks reaching Kweli (a laptop, say), deals started on Clik are found by reading them.
+clikWebhooks.startDealPoll();
+if (clikWebhooks.pollWanted()) console.log('Clik: no webhook secret here, so Kweli reads deals from Clik every minute instead.');
 // Clik sends no event when an owner disconnects Kweli or ops suspends a business: look every five minutes.
 setInterval(async () => {
   for (const { id } of await db.all("SELECT id FROM tenants WHERE clik_link = 'platform' AND clik_business <> ''").catch(() => [])) {

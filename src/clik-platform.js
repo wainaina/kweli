@@ -38,6 +38,7 @@ const WORDS = {
   key_revoked: 'The business owner disconnected Kweli on Clik. Connect again to approve it.',
   revoked: 'This business was disconnected from Kweli on Clik. Connect again to approve it.',
   not_active: 'This business is suspended on Clik.',
+  already_connected: 'This business is already connected to Kweli on Clik. Disconnect it first to connect again.',
 };
 
 async function call(method, path, body) {
@@ -100,8 +101,19 @@ export async function completeLink(tenant) {
     await storeKey(tenant.id, s.business, s.api_key);
     return { status: 'completed', business: s.business };
   }
-  // Completed, but the one-time key was already read (and lost): ask for a new one.
-  const r = await call('POST', `/api/v1/platform/businesses/${s.business}/rotate-key`);
+  // Completed without a key: either Clik hasn't minted it yet (platform suspended, link not active, live not
+  // enabled, business not verified) or the one-time key was read and lost. Ask for a new one; if Clik
+  // can't give one yet, keep the session so a later look can still collect the key.
+  let r;
+  try {
+    r = await call('POST', `/api/v1/platform/businesses/${s.business}/rotate-key`);
+  } catch (e) {
+    if (['key_revoked', 'not_active', 'platform_suspended', 'live_not_enabled', 'revoked'].includes(e.clikType)) {
+      await db.run("UPDATE tenants SET clik_link_session = ? WHERE id = ? AND clik_link_session = ''", [sid, tenant.id]);
+      return { status: 'open', waitingFor: e.clikType };
+    }
+    throw e;
+  }
   await storeKey(tenant.id, r.business || s.business, r.api_key);
   return { status: 'completed', business: s.business, rotated: true };
 }
@@ -141,7 +153,7 @@ export async function refreshBusiness(tenant) {
 /** Register (once) the company's Sign in with Clik client for its own addresses (#692). Public client, PKCE. */
 export async function registerSignIn(tenant, redirectUris) {
   const r = await call('POST', `/api/v1/platform/businesses/${bizOf(tenant)}/sign-in-clients`, {
-    name: tenant.name, redirect_uris: redirectUris, scopes: ['profile', 'email', 'phone'], confidential: false,
+    name: String(tenant.name).slice(0, 80), redirect_uris: redirectUris, scopes: ['profile', 'email', 'phone'], confidential: false,
   });
   if (!/^oc_(test|live)_[0-9a-f]{24}$/.test(String(r.client_id || ''))) throw new SalesError('Clik returned an unexpected sign-in client', 502);
   await db.run('UPDATE tenants SET oidc_client_id = ?, oidc_redirects = ? WHERE id = ?', [r.client_id, JSON.stringify(r.redirect_uris || redirectUris), tenant.id]);

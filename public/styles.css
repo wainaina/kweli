@@ -132,6 +132,8 @@ input[aria-invalid="true"] { border-color: var(--bad); }
 .b-clik { background: #e6ebf8; color: var(--clik); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; display: inline-block; }
 .pill { display: inline-flex; align-items: center; gap: .3rem; font-size: var(--fs-xs); background: var(--bg); border: 1px solid var(--line); border-radius: 99px; padding: .12rem .55rem; color: var(--ink-2); }
+.pill.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; font-weight: 650; }
+.pill.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; font-weight: 650; }
 
 /* empty, loading and error states */
 .empty { text-align: center; padding: var(--s6) var(--s4); color: var(--muted); }

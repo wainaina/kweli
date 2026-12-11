@@ -26,6 +26,8 @@ const keyOf = (tenant) => {
   }
 };
 export const enabled = (tenant) => Boolean(baseUrl() && KEY.test(keyOf(tenant)));
+/** The tenant's key, for server-side probes only (src/clik-check.js). Never sent to a browser. */
+export const keyFor = (tenant) => keyOf(tenant);
 
 /** What staff may see about a tenant's Clik link. The key itself never leaves the server. */
 export function status(tenant) {
@@ -50,6 +52,7 @@ async function call(tenant, method, path, body) {
     }
     const e = new SalesError(`Clik: ${WORDS[type] || json?.error?.message || `HTTP ${res.status}`}`, res.status >= 500 ? 502 : res.status === 404 ? 404 : res.status === 409 ? 409 : 400);
     e.clikType = type;
+    e.clikStatus = res.status;
     e.problems = json?.problems || json?.error?.problems || [];
     throw e;
   }

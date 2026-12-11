@@ -61,25 +61,43 @@ The timeline refreshes when a `deal.updated` webhook arrives and whenever a deal
 |---|---|---|
 | Clik usage per company, per month | super-admin → *Clik usage* | `GET /api/v1/platform/usage?from&to` *(platform key)* (#691) |
 
-## What runs where in the demo
+## Live Clik or the sandbox
 
-`npm run demo` starts Kweli with a **Clik sandbox simulator** (`sim/clik-sim.js`, clearly labelled on
-every page) that speaks Clik's partner API, its platform API (#686, #691), OIDC (#692) and signs
-webhooks. It is needed because the live Clik test environment cannot yet do platform linking,
-Sign in with Clik, usage, or webhooks to `localhost`, and because staged money is off there.
-`npm run demo:setup` links both demo companies and plays deals into place.
+Kweli talks to the one Clik in `CLIK_URL`. Point it at live Clik (`npm start` with `.env`) and every feature
+switches on by itself as soon as live Clik can do it: there is no per-feature flag to flip. To see what live
+Clik can do right now:
 
-| | Live Clik (test key) | Clik sandbox |
+    npm run clik:check        # or super-admin → Clik platform → "What live Clik can do now"
+
+Both run read-only GETs with the test keys in `.env` and never print a key. As checked on 11 Dec 2026 against
+the live test environment (v0-clik master with #686–#692 deployed):
+
+| Feature | Live Clik (test keys) | What it waits for |
 |---|---|---|
-| Listings sync (all 103 of Savanna's listings) | ✓ | ✓ |
-| Commit / Rent / Book pages | ✓ | ✓ |
-| Platform link, business status | needs `CLIK_PLATFORM_KEY` | ✓ |
-| Sign in with Clik (OIDC) | not on live yet | ✓ |
-| Usage API | needs `CLIK_PLATFORM_KEY` | ✓ |
-| Deals running past draft | no: staged money is off, so `send` returns `not_ready` | ✓ with the console's staged-money switch |
-| Webhooks | need a public https endpoint, set up in Clik's dashboard | ✓ (signed, to localhost) |
+| Listing sync (Savanna's 103 listings, 0 errors) | ✓ live | |
+| Deals, offers, timeline, chat (business key) | ✓ live: 7 of Savanna's deals read into the pipeline | |
+| Deals running past draft | drafts only | Clik turns on `staged_money_enabled` |
+| Connect your business to Clik (platform link) | ✓ live: a link session opens on live Clik | the business owner approves it on Clik |
+| Clik usage per company | ✓ live | |
+| Sign in with Clik (OIDC) | waiting: Clik answers 503 "not configured" | Clik sets `CLIK_OIDC_SIGNING_KEY` (and `CLIK_OIDC_ISSUER` = `CLIK_URL`, if set) |
+| Webhooks | Clik can't reach Kweli on a laptop | a public https Kweli, its endpoint set up in Clik's dashboard |
+
+**Without webhooks** (Kweli on a laptop, or no `CLIK_WEBHOOK_SECRET`), Kweli finds deals by reading them: each
+connected company's Clik listings, 20 a minute, so a full pass over 103 listings takes about five minutes and
+stays well under Clik's 120 requests a minute per key. Clik has no list of all deals and no events API, so this
+is the only way to see a deal a buyer started on Clik. Opening a deal always reads it fresh from Clik.
+`CLIK_POLL_DEALS=on|off` overrides the default.
+
+**The sandbox** (`npm run demo`, `sim/clik-sim.js`, labelled on every page) stays for what live Clik can't do
+yet: Sign in with Clik, deals past draft (its console has a staged-money switch), and signed webhooks to
+localhost. `npm run demo:setup` links both demo companies and plays deals into place. The sandbox refuses what
+live Clik refuses (re-linking a linked business, sign-in client names over 80 characters), so tests that pass
+on it hold on live.
 
 ## What Kweli needs from Clik next
+
+None of these are in Clik yet (no PR as of 11 Dec 2026); Kweli works around each. `npm run clik:check` lists them too.
+
 
 1. **Listing media**: `POST /api/v1/listings` accepting `media: [{ url, kind: 'photo'|'tour'|'plan', caption }]`.
 2. **A return URL after Commit / Rent / Book**: `?return_url=https://…` on the action URL, or `return_url` on the listing, so buyers come back to the company's site.

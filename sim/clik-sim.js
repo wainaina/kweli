@@ -539,6 +539,8 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
           const GRANTABLE = ['listings:read', 'listings:write', 'deals:read', 'deals:write', 'chat:read', 'chat:write', 'customers:connect', 'customers:read'];
           const scopes = Array.isArray(data.scopes) && data.scopes.length ? data.scopes : GRANTABLE;
           if (scopes.some((s) => !GRANTABLE.includes(s) && s !== 'identity:sign_in')) return err(res, 400, 'invalid_scopes', 'Unknown or ungrantable scope.');
+          // Like Clik (0570): a business still linked to this platform can't be linked again until it is revoked.
+          if ([...state.businesses.values()].some((x) => x.external_id === data.external_id && x.status !== 'revoked')) return err(res, 409, 'already_connected', 'This business is already linked to your platform.');
           for (const s of state.sessions.values()) if (s.external_id === data.external_id && s.status === 'open') s.status = 'cancelled';
           const id = 'pls_' + hex(16);
           state.sessions.set(id, { id, external_id: data.external_id, business_name: data.business_name, return_url: data.return_url, scopes, status: 'open', business: null, keyRead: false, expires_at: new Date(Date.now() + 3600e3).toISOString() });
@@ -589,7 +591,8 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
             if (!b.scopes.includes('identity:sign_in')) return err(res, 403, 'sign_in_not_granted', 'The business has not allowed this platform to add Sign in with Clik.');
             const uris = data.redirect_uris || [];
             if (!uris.length || uris.some((u) => !/^https:\/\/|^http:\/\/(([a-z0-9-]+\.)*localhost|127\.0\.0\.1)(:\d+)?\//.test(u))) return err(res, 400, 'invalid_request', 'redirect_uris must be https (or localhost for test clients).');
-            const c = { object: 'sign_in_client', id: crypto.randomUUID(), client_id: 'oc_test_' + hex(12), name: String(data.name || b.name).slice(0, 80), livemode: false,
+            if (String(data.name || '').length > 80) return err(res, 400, 'invalid_request', 'name: at most 80 characters.'); // like Clik (lib/oidc/clients.ts)
+            const c = { object: 'sign_in_client', id: crypto.randomUUID(), client_id: 'oc_test_' + hex(12), name: String(data.name || b.name), livemode: false,
               redirect_uris: uris, scopes: ['openid', ...(data.scopes || []).filter((s) => ['profile', 'email', 'phone'].includes(s))], client_type: data.confidential ? 'confidential' : 'public',
               secret_prefix: null, status: 'active', registered_by: 'platform', platform: state.platformName, business: b.id, created_at: now(), revoked_at: null };
             state.clients.set(c.client_id, c);

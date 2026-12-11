@@ -158,8 +158,16 @@ async function domains() {
 
 // ---------- Clik platform ----------
 async function clik() {
-  const c = await call('/api/super/clik');
-  $('tabbody').innerHTML = `<div class="card"><h3>Clik platform</h3>
+  const [c, k] = await Promise.all([call('/api/super/clik'), call('/api/super/clik/check').catch((e) => ({ error: e.message, features: [] }))]);
+  const STATE = { live: ['ok', 'Live'], waiting: ['warn', 'Waiting'], missing: ['muted', 'Not in Clik yet'] };
+  $('tabbody').innerHTML = `<div class="card"><h3>What live Clik can do now</h3>
+    <p class="small muted">Checked ${esc(dateTime(k.checkedAt))} against ${esc(k.clik || 'no Clik')}. Each feature switches on by itself once Clik can do it.</p>
+    ${k.error ? `<p class="bad">${esc(k.error)}</p>` : ''}
+    <table><thead><tr><th>Feature</th><th>State</th><th>Detail</th></tr></thead><tbody>
+    ${k.features.map((f) => `<tr><td>${esc(f.label)}</td><td><span class="pill ${STATE[f.state][0]}">${STATE[f.state][1]}</span></td>
+      <td class="small">${esc(f.detail)}${f.needs ? `<br><span class="muted">Needs: ${esc(f.needs)}</span>` : ''}</td></tr>`).join('')}
+    </tbody></table></div>
+  <div class="card" style="margin-top:1rem"><h3>Clik platform</h3>
     <p>${c.platform ? 'Platform key set' : '<b>No platform key</b> (CLIK_PLATFORM_KEY)'} · ${c.webhooks ? 'webhook secret set' : '<b>No webhook secret</b> (CLIK_WEBHOOK_SECRET)'}</p>
     ${c.error ? `<p class="bad">${esc(c.error)}</p>` : ''}
     ${c.businesses ? `<table><thead><tr><th>Business</th><th>Company</th><th>Status</th><th>Mode</th></tr></thead><tbody>

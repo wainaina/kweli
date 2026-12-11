@@ -181,8 +181,9 @@ export async function syncDeal(tenant, deal, note) {
     if (note) await logEvent(q, t, k.id, 'clik', note);
     // Keep Clik's latest picture of the deal (stages, payments, documents, approvals) and tell people what changed.
     const prev = clikDeals.snapshotOf(k);
-    // A slow read that finishes after a newer one must not take the deal back in time.
-    if (prev?.updated_at && deal.updated_at && String(deal.updated_at) < String(prev.updated_at)) return 'stale';
+    // A slow read that finishes after a newer one must not take the deal back in time. Clik's deal has no
+    // updated_at, so compare what only moves forward: the terms version, stages done, payments made.
+    if (prev && isBehind(deal, prev)) return 'stale';
     await q.run('UPDATE deals SET clik_snapshot = ?, clik_synced_at = now() WHERE tenant_id = ? AND id = ?', [JSON.stringify(deal), t, k.id]);
     await clikDeals.notifyChanges(q, { tenantId: t, kweliDeal: k.id, customerId: k.customer_id, label: `${plot.number} (${k.ref})`, prev, next: deal });
     // On a change of Clik state, or a step on within the same state (the deposit paid while active).
@@ -225,3 +226,52 @@ export async function syncDeal(tenant, deal, note) {
 /** For the super-admin console: recent deliveries. */
 export const recent = (limit = 50) =>
   db.all('SELECT id, tenant_id, business, type, status, attempts, error, received_at FROM clik_events ORDER BY received_at DESC LIMIT ?', [limit]);
+
+/**
+ * Where Clik can't reach Kweli's webhook (Kweli on a laptop, or no endpoint set up on Clik yet),
+ * find deals by reading them: each connected tenant's Clik listings, a few at a time, so a
+ * whole pass stays well under Clik's 120 requests a minute per key. Clik has no list of all
+ * deals and no events API, so this is the only way to see a deal a buyer started on Clik.
+ * On when CLIK_POLL_DEALS=on, or when no webhook secret is set (CLIK_POLL_DEALS=off stops it).
+ */
+export const pollWanted = () => (process.env.CLIK_POLL_DEALS === 'on' || (!configured() && process.env.CLIK_POLL_DEALS !== 'off'));
+const cursor = new Map(); // tenant id -> offset into its listings
+export async function pollDeals({ perTenant = 20 } = {}) {
+  let seen = 0;
+  for (const { id } of await db.all("SELECT id FROM tenants WHERE status = 'active' AND clik_key_enc <> ''")) {
+    const tenant = await getTenant(id);
+    if (!tenant || !clik.enabled(tenant)) continue;
+    const plots = await db.all("SELECT id, clik_listing FROM plots WHERE tenant_id = ? AND clik_listing <> '' ORDER BY id", [id]);
+    if (!plots.length) continue;
+    const from = (cursor.get(id) || 0) % plots.length;
+    const batch = plots.slice(from, from + perTenant);
+    cursor.set(id, from + batch.length >= plots.length ? 0 : from + batch.length);
+    for (const p of batch) {
+      try {
+        const list = await clik.listingDeals(tenant, p.clik_listing);
+        for (const deal of list?.data || []) {
+          if (/^deal_[0-9a-f]{24}$/.test(String(deal.id || ''))) {
+            await syncDeal(tenant, deal, '');
+            seen++;
+          }
+        }
+      } catch (e) {
+        if (e.clikStatus === 429) break; // over Clik's rate: try the rest next minute
+      }
+    }
+  }
+  return seen;
+}
+export function startDealPoll(everyMs = 60000) {
+  const tick = () => (pollWanted() ? pollDeals().catch((e) => console.error('[clik deal poll]', e.message)) : null);
+  tick();
+  return setInterval(tick, everyMs).unref();
+}
+
+/** Is this read of a deal older than the one Kweli already has? (only-forward counters) */
+export function isBehind(next, prev) {
+  const done = (d) => (d.stages || []).filter((s) => s.status === 'complete').length;
+  const paid = (d) => (d.payments || []).filter((p) => clikDeals.PAID.includes(p.status)).length; // held, released, paid_through, confirmed
+  return Number(next.terms_version || 0) < Number(prev.terms_version || 0) || done(next) < done(prev) || paid(next) < paid(prev)
+    || (Boolean(prev.withdrawn_at) && !next.withdrawn_at && next.state === prev.state);
+}

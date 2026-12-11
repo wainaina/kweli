@@ -428,9 +428,14 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return { ok: true };
   }));
   app.put('/api/admin/clik/key', wrap(async (req) => {
-    // Disconnecting a business linked through the platform revokes the link on Clik as well.
-    const revoke = !req.body?.key && req.tenant.clik_link === 'platform' && clikPlatform.available();
-    if (revoke) await clikPlatform.setBusinessStatus(req.tenant, 'revoke');
+    // Leaving a platform link (disconnecting, or switching to a pasted key) revokes it on Clik as well:
+    // otherwise Clik keeps the business linked and refuses a later "Connect" as already_connected.
+    const revoke = req.tenant.clik_link === 'platform' && clikPlatform.available();
+    if (revoke) {
+      await clikPlatform.setBusinessStatus(req.tenant, 'revoke').catch((e) => {
+        if (!['revoked', 'key_revoked', 'not_found'].includes(e.clikType) && e.status !== 404) throw e; // already gone on Clik
+      });
+    }
     const r = await clik.setManualKey(req.tenant, req.body?.key);
     await audit.fromReq(req, req.body?.key ? 'clik.key_set' : 'clik.disconnect', '', { revokedOnClik: revoke });
     return r;

@@ -269,6 +269,66 @@ test('a deal staff closed as lost stays lost when Clik reports it again', async 
   assert.deepEqual(await h.db.get('SELECT stage, lost_reason FROM deals WHERE id = ?', [k.id]), { stage: 'lost', lost_reason: 'No answer (test)' });
 });
 
+test('no webhooks reach Kweli (a laptop): a deal a buyer starts on Clik is found by reading Clik', async () => {
+  const w = await import('../src/clik-webhooks.js');
+  const saved = process.env.CLIK_WEBHOOK_SECRET;
+  try {
+    assert.equal(w.pollWanted(), false, 'webhooks configured: no polling');
+    delete process.env.CLIK_WEBHOOK_SECRET;
+    assert.equal(w.pollWanted(), true, 'no webhook secret: Kweli reads deals instead');
+    process.env.CLIK_POLL_DEALS = 'off';
+    assert.equal(w.pollWanted(), false);
+    delete process.env.CLIK_POLL_DEALS;
+  } finally {
+    process.env.CLIK_WEBHOOK_SECRET = saved;
+  }
+  clik.setWebhook(null); // Clik can't reach this Kweli
+  try {
+    const plot = await h.db.get("SELECT id FROM plots WHERE tenant_id = 'mlima' AND project_id = 'menengai-view' AND number = 'MV010'");
+    const view = clik.addDeal(biz, clik.listingFor(biz, plot.id), { pid: 'p3' });
+    assert.equal(await h.db.get("SELECT id FROM deals WHERE tenant_id = 'mlima' AND clik_deal = ?", [view.id]), undefined);
+    for (let i = 0; i < 10 && !(await h.db.get("SELECT id FROM deals WHERE tenant_id = 'mlima' AND clik_deal = ?", [view.id])); i++) await w.pollDeals({ perTenant: 25 });
+    const row = await h.db.get("SELECT plot_id FROM deals WHERE tenant_id = 'mlima' AND clik_deal = ?", [view.id]);
+    assert.ok(row, 'the deal reached the pipeline without a webhook');
+    assert.equal(row.plot_id, plot.id);
+  } finally {
+    clik.setWebhook({ url: `http://${P}:${h.port}/api/clik/webhooks`, connect: '127.0.0.1', secret: SECRET });
+  }
+});
+
+test('Clik check: says per feature what this Clik can do, for super-admin only, without keys', async () => {
+  const { SUPER } = await import('./helpers.js');
+  assert.equal((await h.request(P, 'GET', '/api/super/clik/check')).status, 401);
+  const r = await h.request(P, 'GET', '/api/super/clik/check', { token: SUPER });
+  assert.equal(r.status, 200);
+  const st = Object.fromEntries(r.body.features.map((f) => [f.id, f.state]));
+  for (const id of ['listings', 'deals', 'platform', 'usage', 'signin']) assert.equal(st[id], 'live', id);
+  assert.equal(st['webhook-endpoints'], 'missing', 'not in Clik yet');
+  assert.equal(st.money, 'missing', 'staged money is off');
+  assert.doesNotMatch(JSON.stringify(r.body), /clik_test_/, 'no key leaves the server');
+  // A Clik without Sign in with Clik configured answers 503 + Retry-After: "waiting", with what Clik must do.
+  const { check } = await import('../src/clik-check.js');
+  const url = process.env.CLIK_URL;
+  const http = await import('node:http');
+  const fake = http.createServer((req, res) => {
+    if (req.url.startsWith('/.well-known/')) { res.writeHead(503, { 'Retry-After': '3600', 'Content-Type': 'application/json' }); return res.end('{"error":"temporarily_unavailable"}'); }
+    res.writeHead(403, { 'Content-Type': 'application/json' }); res.end('{"error":{"type":"not_a_platform"}}');
+  });
+  await new Promise((ok) => fake.listen(0, '127.0.0.1', ok));
+  try {
+    process.env.CLIK_URL = `http://127.0.0.1:${fake.address().port}`;
+    const c = await check({ platformKey: 'clik_test_' + 'p'.repeat(20) });
+    const f = Object.fromEntries(c.features.map((x) => [x.id, x]));
+    assert.equal(f.signin.state, 'waiting');
+    assert.match(f.signin.needs, /CLIK_OIDC_SIGNING_KEY/);
+    assert.equal(f.platform.state, 'waiting');
+    assert.match(f.platform.needs, /platform/);
+  } finally {
+    process.env.CLIK_URL = url;
+    await new Promise((ok) => fake.close(ok));
+  }
+});
+
 test('the owner disconnects on Clik: Kweli notices and drops the dead key', async () => {
   const b = clik.state.businesses.get(biz);
   Object.assign(b, { status: 'revoked', revoked_by: 'business', key: null });
@@ -277,4 +337,14 @@ test('the owner disconnects on Clik: Kweli notices and drops the dead key', asyn
   assert.equal(s.state, 'revoked');
   assert.match(s.words, /Disconnected by the owner/);
   assert.equal((await tenant()).clik_key_enc, '');
+});
+
+test('a slower, older read of a deal never takes it back (Clik sends no updated_at)', async () => {
+  const { isBehind } = await import('../src/clik-webhooks.js');
+  const d = (v, done, paid, extra = {}) => ({ terms_version: v, state: 'active', stages: [{ status: done ? 'complete' : 'open' }], payments: [{ status: paid ? 'held' : 'due' }], ...extra });
+  assert.equal(isBehind(d(1, false, false), d(1, true, false)), true, 'a stage done is not undone');
+  assert.equal(isBehind(d(1, true, false), d(1, true, true)), true, 'a payment made is not unmade');
+  assert.equal(isBehind(d(1, true, true), d(2, true, true)), true, 'older terms');
+  assert.equal(isBehind(d(2, true, true), d(1, true, true)), false, 'newer terms go through');
+  assert.equal(isBehind(d(1, true, false), d(1, true, false)), false, 'the same read again is fine');
 });

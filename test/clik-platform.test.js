@@ -75,6 +75,12 @@ test('a cancelled link clears the session and keeps the old state', async () => 
   const r = await h.request('baraka.localhost', 'GET', '/api/brand');
   assert.equal(r.status, 404); // (no such tenant in this suite)
   const before = await tenant('mlima');
+  // Like Clik, the sandbox refuses to link a business that is still linked: a connected company can't start over.
+  const again = await h.request(MLI, 'POST', '/api/admin/clik/link', { token: mliOwner });
+  assert.equal(again.status, 400);
+  assert.match(again.body.error, /already connected/i);
+  // Once revoked on Clik, connecting again starts a session; cancelling it keeps Kweli as it was.
+  clik.state.businesses.get(before.clik_business).status = 'revoked';
   const start = await h.request(MLI, 'POST', '/api/admin/clik/link', { token: mliOwner });
   const sid = start.body.url.split('/').pop();
   clik.state.sessions.get(sid).status = 'cancelled';
