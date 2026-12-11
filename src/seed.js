@@ -1,27 +1,17 @@
-// Demo data: fictional estates and plots. A real seller replaces this with their own
-// survey data (plot polygons from the subdivision scheme / mutation forms).
-import { db, tx } from './db.js';
+// Demo data: two fictional companies, each a tenant with its own estates, brand and staff.
+// A real company replaces this through the onboarding wizard (/start.html on the platform host), with
+// plot outlines from their surveyor (subdivision scheme / mutation forms), never drawn by eye.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { db, init } from './db.js';
+import { FT, toLonLat, rect } from './geo.js';
+import { createTenant, addStaff, cleanBrand } from './tenants.js';
+import * as secrets from './secrets.js';
 
-const FT = 0.3048;
 const EIGHTH = { w: 50 * FT, h: 100 * FT, label: '1/8 acre (50 × 100 ft)' };
 const QUARTER = { w: 100 * FT, h: 100 * FT, label: '1/4 acre (100 × 100 ft)' };
 const ROAD = 9; // metres, graded access road
-
-/** Convert local metres (x east, y north), rotated by `rot` degrees, to [lon, lat]. */
-function toLonLat(origin, rot, x, y) {
-  const r = (rot * Math.PI) / 180;
-  const ex = x * Math.cos(r) - y * Math.sin(r);
-  const ny = x * Math.sin(r) + y * Math.cos(r);
-  const lat = origin.lat + ny / 111320;
-  const lon = origin.lon + ex / (111320 * Math.cos((origin.lat * Math.PI) / 180));
-  return [+lon.toFixed(7), +lat.toFixed(7)];
-}
-const rect = (o, rot, x, y, w, h) => [
-  toLonLat(o, rot, x, y),
-  toLonLat(o, rot, x + w, y),
-  toLonLat(o, rot, x + w, y + h),
-  toLonLat(o, rot, x, y + h),
-];
 
 /**
  * Two rows of plots facing a central road. rows: [{ size, count, price }, { size, count, price }].
@@ -128,7 +118,78 @@ const APARTMENTS = [
   },
 ];
 
-function apartmentLayout(a) {
+// ---------- the second demo company ----------
+const MLIMA_PROJECTS = [
+  {
+    id: 'menengai-view',
+    name: 'Menengai View',
+    location: 'Bahati, 6 km from Nakuru town',
+    county: 'Nakuru',
+    description: 'Level 1/8-acre plots looking up at Menengai Crater. Ten minutes from Nakuru town on tarmac.',
+    amenities: ['Graded 9 m internal road', 'Water on site', 'Ready individual title deeds', 'Electricity along the boundary'],
+    directions: 'From Nakuru town take the Bahati road north for 6 km; the gate is on the right after the market.',
+    origin: { lat: -0.2318, lon: 36.1371 }, rot: 12,
+    rows: [{ size: EIGHTH, count: 9, price: 750000 }, { size: EIGHTH, count: 9, price: 750000 }], prefix: 'MV',
+    preset: { MV004: 'sold', MV005: 'sold', MV012: 'sold' },
+    deposit_pct: 20, booking_fee: 30000, title_fee: 25000, instalment_markup_pct: 0, plans: [0, 6, 12], status: 'for_sale',
+  },
+];
+const MLIMA_APARTMENTS = [
+  {
+    id: 'milimani-terraces',
+    name: 'Milimani Terraces',
+    location: 'Milimani, Nakuru',
+    county: 'Nakuru',
+    description: 'Six floors of 2-bedroom apartments on a quiet street, five minutes from the lake road. Finished and ready to move in.',
+    amenities: ['Lift and backup generator', 'Borehole', 'One parking bay per unit', 'CCTV and night guard'],
+    directions: 'From the Nakuru–Nairobi highway turn at the Milimani junction; the block is 400 m on the left.',
+    origin: { lat: -0.2969, lon: 36.0612 }, rot: 8,
+    floors: 6, floorHeight: 3.1, podiumHeight: 4.2,
+    units: [
+      { letter: 'A', face: -1, x: 0, w: 9, type: '2 bedroom', area: 92, base: 7400000, aspect: 'Corner unit, balcony faces the garden', tour: 'two-bed' },
+      { letter: 'B', face: -1, x: 9, w: 8, type: '2 bedroom', area: 88, base: 7100000, aspect: 'Balcony faces the garden', tour: 'two-bed' },
+      { letter: 'C', face: 1, x: 21, w: 8, type: '2 bedroom', area: 88, base: 7100000, aspect: 'Balcony faces the street', tour: 'two-bed' },
+      { letter: 'D', face: 1, x: 29, w: 9, type: '2 bedroom', area: 92, base: 7400000, aspect: 'Corner unit, balcony faces the street', tour: 'two-bed' },
+    ],
+    core: { x: 17, w: 4 }, depth: 13, prefix: 'MT',
+    preset: { '1A': 'sold', '2B': 'sold', '4C': 'sold' },
+    to_let: { '3D': 45000 },
+    deposit_pct: 10, booking_fee: 50000, title_fee: 150000, instalment_markup_pct: 0, plans: [0, 12], reservation_days: 14,
+    title_days: '90 days (sectional title)', completion: 'Ready to move in', status: 'for_sale',
+  },
+];
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const savannaBrand = () => {
+  const b = JSON.parse(fs.readFileSync(path.join(ROOT, 'brand.json'), 'utf8'));
+  delete b._note;
+  delete b.companyName;
+  return b;
+};
+
+/** The demo tenants. All parties are fictional and marked "(test)". */
+export const DEMO_TENANTS = [
+  {
+    id: 'savanna', name: 'Savanna Homes (test)', brand: savannaBrand,
+    land: PROJECTS, apartments: APARTMENTS,
+    elevation: { 'jacaranda-court': 1745, 'acacia-ridge': 1592, 'mugumo-heights': 1510, 'kijani-valley': 2000 },
+  },
+  {
+    id: 'mlima', name: 'Mlima Estates (test)',
+    brand: () => ({
+      tagline: 'Plots and apartments around Nakuru. See it in 3D, then visit.',
+      logoText: 'ME', primaryColor: '#24508f', accentColor: '#e0782f',
+      phone: '+254 700 000 111', whatsapp: '254700000111', email: 'sales@mlima.example', paybill: '174379',
+      legalFooter: 'Mlima Estates (test) is a fictional company used to demonstrate Kweli.',
+      siteVisitDays: [1, 3, 5, 6], siteVisitPickupPoints: ['Nakuru town, Kenyatta Avenue', 'Naivasha Total station', "At the property (I'll make my own way)"],
+      demoBanner: 'Demo company and demo listings. Payments are simulated.',
+    }),
+    land: MLIMA_PROJECTS, apartments: MLIMA_APARTMENTS,
+    elevation: { 'menengai-view': 1880, 'milimani-terraces': 1840 },
+  },
+];
+
+export function apartmentLayout(a) {
   const { origin: o, rot, depth } = a;
   const length = Math.max(...a.units.map((u) => u.x + u.w));
   const units = [];
@@ -154,86 +215,119 @@ function apartmentLayout(a) {
   };
 }
 
-function insertApartments(a) {
-  const l = apartmentLayout(a);
-  db.prepare(
-    `INSERT INTO projects (id, name, location, county, description, amenities, directions, center_lat, center_lon, boundary, roads,
-      deposit_pct, booking_fee, title_fee, instalment_markup_pct, plans, reservation_days, title_days, status, kind, building, completion)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'apartments', ?, ?)`,
-  ).run(a.id, a.name, a.location, a.county, a.description, JSON.stringify(a.amenities), a.directions, l.center[1], l.center[0],
-    JSON.stringify(l.boundary), JSON.stringify(l.roads), a.deposit_pct, a.booking_fee, a.title_fee, a.instalment_markup_pct,
-    JSON.stringify(a.plans), a.reservation_days, a.title_days, a.status, JSON.stringify(l.building), a.completion);
-  for (const u of l.units) {
-    db.prepare(
-      `INSERT INTO plots (id, project_id, number, size_label, area_m2, price, polygon, frontage, status, title_no, floor, unit_type, aspect, tour)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(`${a.id}-${u.number}`, a.id, u.number, `${u.type} · ${u.area} m²`, u.area, Math.round(u.price / 10000) * 10000,
-      JSON.stringify(u.polygon), `Floor ${u.floor}. ${u.aspect}`, a.preset[u.number] || 'available', `DEMO/${a.prefix}/${u.number}`,
-      u.floor, u.type, u.aspect, u.tour);
+/** Insert one project row. Shared by the seed and the onboarding wizard. */
+export async function insertProject(q, t, p) {
+  await q.run(
+    `INSERT INTO projects (tenant_id, id, name, location, county, description, amenities, directions, center_lat, center_lon, boundary, roads,
+      deposit_pct, booking_fee, title_fee, instalment_markup_pct, plans, reservation_days, title_days, status, kind, building, completion, elevation)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [t, p.id, p.name, p.location, p.county, p.description || '', JSON.stringify(p.amenities || []), p.directions || '', p.center_lat, p.center_lon,
+      JSON.stringify(p.boundary || []), JSON.stringify(p.roads || []), p.deposit_pct ?? 30, p.booking_fee ?? 50000, p.title_fee ?? 30000,
+      p.instalment_markup_pct ?? 0, JSON.stringify(p.plans || [0, 3, 6, 12]), p.reservation_days ?? 14, p.title_days || '30 working days',
+      p.status || 'for_sale', p.kind || 'land', JSON.stringify(p.building ?? null), p.completion || '', p.elevation || 0],
+  );
+}
+
+/** Insert one plot or unit row. */
+export async function insertPlot(q, t, projectId, u) {
+  await q.run(
+    `INSERT INTO plots (tenant_id, id, project_id, number, size_label, area_m2, price, polygon, frontage, status, title_no, floor, unit_type, aspect, tour, rent_monthly)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [t, `${projectId}-${u.number}`, projectId, u.number, u.size_label, u.area_m2, Math.round(u.price), JSON.stringify(u.polygon), u.frontage || '',
+      u.status || 'available', u.title_no || '', u.floor ?? null, u.unit_type || '', u.aspect || '', u.tour || '', u.rent_monthly ?? null],
+  );
+}
+
+async function insertLand(q, t, p) {
+  const l = layout(p.origin, p.rot, p.rows[0], p.rows[1], p.prefix);
+  await insertProject(q, t, { ...p, kind: 'land', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads });
+  for (const plot of l.plots) {
+    await insertPlot(q, t, p.id, {
+      number: plot.number, size_label: plot.size.label, area_m2: +(plot.size.w * plot.size.h).toFixed(1), price: Math.round(plot.price / 10000) * 10000,
+      polygon: plot.polygon, frontage: plot.frontage, status: p.preset[plot.number] || 'available', title_no: `DEMO/${p.prefix}/${plot.number.slice(2)}`,
+    });
   }
-  setRents(a);
+}
+
+async function insertApartments(q, t, a) {
+  const l = apartmentLayout(a);
+  await insertProject(q, t, { ...a, kind: 'apartments', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, building: l.building });
+  for (const u of l.units) {
+    await insertPlot(q, t, a.id, {
+      number: u.number, size_label: `${u.type} · ${u.area} m²`, area_m2: u.area, price: Math.round(u.price / 10000) * 10000, polygon: u.polygon,
+      frontage: `Floor ${u.floor}. ${u.aspect}`, status: a.preset[u.number] || 'available', title_no: `DEMO/${a.prefix}/${u.number}`,
+      floor: u.floor, unit_type: u.type, aspect: u.aspect, tour: u.tour,
+    });
+  }
 }
 
 /** Mark the units the developer lets (only where no rent is set yet). */
-function setRents(a) {
+async function setRents(q, t, a) {
   for (const [n, rent] of Object.entries(a.to_let || {}))
-    db.prepare("UPDATE plots SET rent_monthly = ? WHERE id = ? AND rent_monthly IS NULL AND status = 'available'").run(rent, `${a.id}-${n}`);
+    await q.run("UPDATE plots SET rent_monthly = ? WHERE tenant_id = ? AND id = ? AND rent_monthly IS NULL AND status = 'available'", [rent, t, `${a.id}-${n}`]);
 }
-
-const ELEVATION = { 'jacaranda-court': 1745, 'acacia-ridge': 1592, 'mugumo-heights': 1510, 'kijani-valley': 2000 };
 
 /** Keep existing demo projects on their current sites and shapes (sales status, deals and payments are untouched). */
-function syncGeometry() {
-  const setProject = db.prepare('UPDATE projects SET center_lat = ?, center_lon = ?, boundary = ?, roads = ? WHERE id = ?');
-  const setPlot = db.prepare('UPDATE plots SET polygon = ? WHERE id = ?');
-  for (const p of PROJECTS) {
+async function syncGeometry(q, t, spec) {
+  const setProject = 'UPDATE projects SET center_lat = ?, center_lon = ?, boundary = ?, roads = ? WHERE tenant_id = ? AND id = ?';
+  const setPlot = 'UPDATE plots SET polygon = ? WHERE tenant_id = ? AND id = ?';
+  for (const p of spec.land) {
     const l = layout(p.origin, p.rot, p.rows[0], p.rows[1], p.prefix);
-    setProject.run(l.center[1], l.center[0], JSON.stringify(l.boundary), JSON.stringify(l.roads), p.id);
-    for (const plot of l.plots) setPlot.run(JSON.stringify(plot.polygon), `${p.id}-${plot.number}`);
+    await q.run(setProject, [l.center[1], l.center[0], JSON.stringify(l.boundary), JSON.stringify(l.roads), t, p.id]);
+    for (const plot of l.plots) await q.run(setPlot, [JSON.stringify(plot.polygon), t, `${p.id}-${plot.number}`]);
   }
-  for (const a of APARTMENTS) {
+  for (const a of spec.apartments) {
     const l = apartmentLayout(a);
-    setProject.run(l.center[1], l.center[0], JSON.stringify(l.boundary), JSON.stringify(l.roads), a.id);
-    db.prepare('UPDATE projects SET building = ? WHERE id = ?').run(JSON.stringify(l.building), a.id);
+    await q.run(setProject, [l.center[1], l.center[0], JSON.stringify(l.boundary), JSON.stringify(l.roads), t, a.id]);
+    await q.run('UPDATE projects SET building = ? WHERE tenant_id = ? AND id = ?', [JSON.stringify(l.building), t, a.id]);
     for (const u of l.units) {
-      setPlot.run(JSON.stringify(u.polygon), `${a.id}-${u.number}`);
-      db.prepare('UPDATE plots SET frontage = ?, aspect = ? WHERE id = ?').run(`Floor ${u.floor}. ${u.aspect}`, u.aspect, `${a.id}-${u.number}`);
+      await q.run(setPlot, [JSON.stringify(u.polygon), t, `${a.id}-${u.number}`]);
+      await q.run('UPDATE plots SET frontage = ?, aspect = ? WHERE tenant_id = ? AND id = ?', [`Floor ${u.floor}. ${u.aspect}`, u.aspect, t, `${a.id}-${u.number}`]);
     }
-    setRents(a);
+    await setRents(q, t, a);
   }
+  for (const [id, m] of Object.entries(spec.elevation || {})) await q.run('UPDATE projects SET elevation = ? WHERE tenant_id = ? AND id = ? AND elevation = 0', [m, t, id]);
 }
 
-export function seed({ reset = false } = {}) {
-  const has = (id) => db.prepare('SELECT 1 FROM projects WHERE id = ?').get(id);
-  tx(() => {
-    if (reset) for (const t of ['events', 'payments', 'site_visits', 'deals', 'customers', 'plots', 'projects']) db.exec(`DELETE FROM ${t}`);
-    // Without --reset, only projects that are missing are added, so existing deals are kept.
-    for (const p of PROJECTS) {
-      if (has(p.id)) continue;
-      const l = layout(p.origin, p.rot, p.rows[0], p.rows[1], p.prefix);
-      db.prepare(
-        `INSERT INTO projects (id, name, location, county, description, amenities, directions, center_lat, center_lon, boundary, roads,
-          deposit_pct, booking_fee, title_fee, instalment_markup_pct, plans, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(p.id, p.name, p.location, p.county, p.description, JSON.stringify(p.amenities), p.directions, l.center[1], l.center[0],
-        JSON.stringify(l.boundary), JSON.stringify(l.roads), p.deposit_pct, p.booking_fee, p.title_fee, p.instalment_markup_pct, JSON.stringify(p.plans), p.status);
-      for (const plot of l.plots) {
-        db.prepare(
-          `INSERT INTO plots (id, project_id, number, size_label, area_m2, price, polygon, frontage, status, title_no)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(`${p.id}-${plot.number}`, p.id, plot.number, plot.size.label, +(plot.size.w * plot.size.h).toFixed(1),
-          Math.round(plot.price / 10000) * 10000, JSON.stringify(plot.polygon), plot.frontage,
-          p.preset[plot.number] || 'available', `DEMO/${p.prefix}/${plot.number.slice(2)}`);
+const TENANT_TABLES = ['events', 'payments', 'site_visits', 'deals', 'customers', 'clik_customers', 'plots', 'projects'];
+
+/**
+ * Create the demo tenants and their estates. Without reset, only what is missing is added, so existing
+ * deals are kept. With reset, the demo tenants' sales data is wiped (other tenants are never touched).
+ * Returns the staff password if one had to be made up (printed once by the caller).
+ */
+export async function seed({ reset = false } = {}) {
+  let madePassword = '';
+  const given = [process.env.DEMO_STAFF_PASSWORD, process.env.ADMIN_PASSWORD].find((p) => String(p || '').length >= 10);
+  const staffPassword = () => given || (madePassword ||= crypto.randomBytes(12).toString('base64url'));
+  await db.tx(async (q) => {
+    for (const spec of DEMO_TENANTS) {
+      const t = spec.id;
+      if (!(await q.get('SELECT 1 FROM tenants WHERE id = ?', [t]))) await createTenant(q, { id: t, name: spec.name, brand: cleanBrand(spec.brand()) });
+      if (reset) for (const table of TENANT_TABLES) await q.run(`DELETE FROM ${table} WHERE tenant_id = ?`, [t]);
+      const has = async (id) => q.get('SELECT 1 FROM projects WHERE tenant_id = ? AND id = ?', [t, id]);
+      for (const p of spec.land) if (!(await has(p.id))) await insertLand(q, t, p);
+      for (const a of spec.apartments) if (!(await has(a.id))) await insertApartments(q, t, a);
+      await syncGeometry(q, t, spec);
+      // Demo staff: one per role. Emails end in .test; the password comes from DEMO_STAFF_PASSWORD (or ADMIN_PASSWORD), if 10+ characters.
+      for (const role of ['owner', 'sales', 'viewer']) {
+        const email = `${role}@${t}.test`;
+        if (!(await q.get('SELECT 1 FROM staff_users WHERE tenant_id = ? AND email = ?', [t, email])))
+          await addStaff(q, t, { email, name: `${role[0].toUpperCase()}${role.slice(1)} (test)`, role, password: staffPassword() });
       }
     }
-    for (const a of APARTMENTS) if (!has(a.id)) insertApartments(a);
-    syncGeometry();
-    // Approximate site levels (ellipsoidal metres) so the 3D city view can place drawings at once.
-    for (const [id, m] of Object.entries(ELEVATION)) db.prepare('UPDATE projects SET elevation = ? WHERE id = ? AND elevation = 0').run(m, id);
+    // The single-site Kweli kept its Clik key in .env; it becomes Savanna's key, encrypted in the database.
+    const envKey = String(process.env.CLIK_API_KEY || '');
+    if (/^clik_(test|live)_/.test(envKey)) {
+      await q.run("UPDATE tenants SET clik_key_enc = ?, clik_link = 'manual_key' WHERE id = 'savanna' AND clik_key_enc = ''", [secrets.seal('savanna', envKey)]);
+    }
   });
+  return { madePassword };
 }
 
 if (process.argv[1] === import.meta.filename) {
-  seed({ reset: process.argv.includes('--reset') });
-  console.log('Seeded demo estates:', db.prepare('SELECT id, (SELECT COUNT(*) FROM plots WHERE project_id = projects.id) plots FROM projects').all());
+  await init();
+  await seed({ reset: process.argv.includes('--reset') });
+  console.log('Seeded demo tenants:', await db.all('SELECT tenant_id, id, (SELECT COUNT(*) FROM plots WHERE plots.tenant_id = projects.tenant_id AND project_id = projects.id) AS plots FROM projects ORDER BY tenant_id, seq'));
+  await db.close();
 }

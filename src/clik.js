@@ -1,28 +1,66 @@
-// Clik partner API client. Kweli lists its plots and apartments on Clik, sends buyers and tenants to
-// Clik's "Commit with Clik" page, connects customers with "Connect with Clik", and offers deals and
-// chats through Clik's deal API. Off unless CLIK_URL and CLIK_API_KEY are set (use a clik_test_ key
-// while building: test listings can only be used by Clik test accounts, and no real money moves).
+// Clik partner API client, one per tenant. Each tenant (company) is its own business on Clik with its
+// own API key, kept encrypted in tenants.clik_key_enc (src/secrets.js). Kweli lists the tenant's plots
+// and apartments on Clik, sends buyers and tenants to Clik's "Commit with Clik" page, connects customers
+// with "Connect with Clik", and offers deals and chats through Clik's deal API.
+//
+// How a tenant gets its key:
+//   - today: an owner pastes a clik_test_/clik_live_ key on the staff Settings tab (manual_key)
+//   - next:  "Connect your business to Clik" provisions it through Clik's platform-partner API
+//            (src/clik-platform.js), so nobody copies keys by hand (platform)
+// Every tenant talks to the same Clik host (CLIK_URL); tenants can't point Kweli at another address.
 //
 // Docs: <CLIK_URL>/developers/listings and <CLIK_URL>/developers/api
 import { db } from './db.js';
+import * as secrets from './secrets.js';
+import { SalesError } from './sales.js';
 
-const base = () => String(process.env.CLIK_URL || '').replace(/\/+$/, '');
-const key = () => String(process.env.CLIK_API_KEY || '');
-export const enabled = () => Boolean(base() && /^clik_(test|live)_/.test(key()));
+export const baseUrl = () => String(process.env.CLIK_URL || '').replace(/\/+$/, '');
+const KEY = /^clik_(test|live)_[A-Za-z0-9_-]{8,200}$/;
 
-async function call(method, path, body) {
-  const res = await fetch(base() + path, {
+const keyOf = (tenant) => {
+  try {
+    return secrets.open(tenant.id, tenant.clik_key_enc);
+  } catch {
+    return '';
+  }
+};
+export const enabled = (tenant) => Boolean(baseUrl() && KEY.test(keyOf(tenant)));
+
+/** What staff may see about a tenant's Clik link. The key itself never leaves the server. */
+export function status(tenant) {
+  const k = keyOf(tenant);
+  return { clikUrl: baseUrl(), link: tenant.clik_link, business: tenant.clik_business || '', keyHint: secrets.hint(k), mode: k.startsWith('clik_live_') ? 'live' : k ? 'test' : '', enabled: enabled(tenant) };
+}
+
+async function call(tenant, method, path, body) {
+  if (!enabled(tenant)) throw new SalesError('Clik is not connected for this company', 404);
+  const res = await fetch(baseUrl() + path, {
     method,
-    headers: { Authorization: `Bearer ${key()}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${keyOf(tenant)}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(20000),
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(`Clik: ${json?.error?.message || `HTTP ${res.status}`}`);
-    err.status = res.status >= 500 ? 502 : 400;
-    throw err;
-  }
+  if (!res.ok) throw new SalesError(`Clik: ${json?.error?.message || `HTTP ${res.status}`}`, res.status >= 500 ? 502 : 400);
   return json;
+}
+
+/** Save a key an owner pasted (manual path). Checks it against Clik first unless verify is false. */
+export async function setManualKey(tenant, key, { verify = true } = {}) {
+  key = String(key || '').trim();
+  if (!key) {
+    await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none' WHERE id = ?", [tenant.id]);
+    return status({ ...tenant, clik_key_enc: '', clik_link: 'none' });
+  }
+  if (!KEY.test(key)) throw new SalesError('A Clik API key starts with clik_test_ or clik_live_');
+  const sealed = secrets.seal(tenant.id, key);
+  const next = { ...tenant, clik_key_enc: sealed, clik_link: 'manual_key' };
+  if (verify) {
+    if (!baseUrl()) throw new SalesError('Clik is not set up on this Kweli server (CLIK_URL)', 503);
+    await call(next, 'GET', '/api/v1/listings?limit=1');
+  }
+  await db.run("UPDATE tenants SET clik_key_enc = ?, clik_link = 'manual_key' WHERE id = ?", [sealed, tenant.id]);
+  return status(next);
 }
 
 // ---------- listings ----------
@@ -48,57 +86,60 @@ export function feedItem(plot, project) {
     attributes: { ...attributes, floor_area_sqm: Math.round(plot.area_m2) } };
 }
 
-/** Send every plot and unit to Clik (100 per request), then store each listing's Clik id and link. */
-export async function syncListings() {
-  const projects = new Map(db.prepare('SELECT * FROM projects').all().map((p) => [p.id, p]));
-  const plots = db.prepare('SELECT * FROM plots ORDER BY rowid').all();
+/** Send every plot and unit of one tenant to Clik (100 per request), then store each listing's Clik id and link. */
+export async function syncListings(tenant) {
+  const t = tenant.id;
+  const projects = new Map((await db.all('SELECT * FROM projects WHERE tenant_id = ?', [t])).map((p) => [p.id, p]));
+  const plots = await db.all('SELECT * FROM plots WHERE tenant_id = ? ORDER BY project_id, number', [t]);
   const counts = {};
   for (let i = 0; i < plots.length; i += 100) {
     const batch = plots.slice(i, i + 100);
-    const out = await call('POST', '/api/v1/listings', { listings: batch.map((p) => feedItem(p, projects.get(p.project_id))) });
+    const out = await call(tenant, 'POST', '/api/v1/listings', { listings: batch.map((p) => feedItem(p, projects.get(p.project_id))) });
     for (const r of out.data) counts[r.result] = (counts[r.result] || 0) + 1;
   }
   // Read the listings back for their links: commit_url for land sales and rentals (null where Clik can't run the deal yet).
-  const save = db.prepare('UPDATE plots SET clik_listing = ?, clik_url = ? WHERE id = ?');
   let after = null;
   do {
-    const page = await call('GET', `/api/v1/listings?limit=100${after ? `&starting_after=${after}` : ''}`);
-    for (const l of page.data) save.run(l.id, l.commit_url || l.book_url || '', l.external_id);
+    const page = await call(tenant, 'GET', `/api/v1/listings?limit=100${after ? `&starting_after=${after}` : ''}`);
+    for (const l of page.data) await db.run('UPDATE plots SET clik_listing = ?, clik_url = ? WHERE tenant_id = ? AND id = ?', [l.id, l.commit_url || l.book_url || '', t, l.external_id]);
     after = page.has_more ? page.data.at(-1)?.id : null;
   } while (after);
   return counts;
 }
 
 /** { plotId: url } for the site: plots Clik can take a deal for. */
-export const links = () =>
-  Object.fromEntries(db.prepare("SELECT id, clik_url FROM plots WHERE clik_url != ''").all().map((r) => [r.id, r.clik_url]));
+export async function links(tenant) {
+  if (!enabled(tenant)) return {};
+  const rows = await db.all("SELECT id, clik_url FROM plots WHERE tenant_id = ? AND clik_url != ''", [tenant.id]);
+  return Object.fromEntries(rows.map((r) => [r.id, r.clik_url]));
+}
 
 // ---------- Connect with Clik ----------
 /** Start a consent request; returns the Clik URL to send the customer to. */
-export async function startConnect(returnUrl) {
-  const s = await call('POST', '/api/v1/connect-sessions', { fields: ['name', 'phone', 'email'], required_fields: ['name'], return_url: returnUrl });
-  db.prepare("INSERT OR IGNORE INTO clik_customers (session_id, status) VALUES (?, 'open')").run(s.id);
+export async function startConnect(tenant, returnUrl) {
+  const s = await call(tenant, 'POST', '/api/v1/connect-sessions', { fields: ['name', 'phone', 'email'], required_fields: ['name'], return_url: returnUrl });
+  await db.run("INSERT INTO clik_customers (session_id, tenant_id, status) VALUES (?, ?, 'open') ON CONFLICT (session_id) DO NOTHING", [s.id, tenant.id]);
   return s.url;
 }
 
 /** Read the outcome of open consent requests (never trust a redirect alone) and list connected customers. */
-export async function customers() {
-  for (const { session_id } of db.prepare("SELECT session_id FROM clik_customers WHERE status = 'open'").all()) {
-    const s = await call('GET', `/api/v1/connect-sessions/${encodeURIComponent(session_id)}`);
+export async function customers(tenant) {
+  const t = tenant.id;
+  for (const { session_id } of await db.all("SELECT session_id FROM clik_customers WHERE tenant_id = ? AND status = 'open'", [t])) {
+    const s = await call(tenant, 'GET', `/api/v1/connect-sessions/${encodeURIComponent(session_id)}`);
     if (s.status === 'open') continue;
     let name = '';
-    if (s.customer) name = (await call('GET', `/api/v1/customers/${encodeURIComponent(s.customer)}`).catch(() => ({})))?.name || '';
-    db.prepare('UPDATE clik_customers SET status = ?, customer = ?, name = ? WHERE session_id = ?').run(s.status, s.customer || null, name, session_id);
+    if (s.customer) name = (await call(tenant, 'GET', `/api/v1/customers/${encodeURIComponent(s.customer)}`).catch(() => ({})))?.name || '';
+    await db.run('UPDATE clik_customers SET status = ?, customer = ?, name = ? WHERE tenant_id = ? AND session_id = ?', [s.status, s.customer || null, name, t, session_id]);
   }
-  return db.prepare("SELECT customer, name, created_at FROM clik_customers WHERE status = 'completed' ORDER BY created_at DESC").all();
+  return db.all("SELECT customer, name, created_at FROM clik_customers WHERE tenant_id = ? AND status = 'completed' ORDER BY created_at DESC", [t]);
 }
 
 // ---------- deals and chat ----------
+// Clik scopes every call to the business that owns the key, so one tenant can never reach another's deals.
 /** Offer a connected customer a deal on one of our listings. It starts as a draft in their Clik; nothing is paid. */
-export function offerDeal({ plotId, customer, options, drafting_mode }) {
-  return call('POST', '/api/v1/deals', { listing: plotId, customer, options, drafting_mode });
-}
-export const listingDeals = (plotId) => call('GET', `/api/v1/listings/${encodeURIComponent(plotId)}/deals`);
-export const getDeal = (id) => call('GET', `/api/v1/deals/${encodeURIComponent(id)}`);
-export const listMessages = (id) => call('GET', `/api/v1/deals/${encodeURIComponent(id)}/messages`);
-export const postMessage = (id, text) => call('POST', `/api/v1/deals/${encodeURIComponent(id)}/messages`, { text });
+export const offerDeal = (tenant, { plotId, customer, options, drafting_mode }) => call(tenant, 'POST', '/api/v1/deals', { listing: plotId, customer, options, drafting_mode });
+export const listingDeals = (tenant, plotId) => call(tenant, 'GET', `/api/v1/listings/${encodeURIComponent(plotId)}/deals`);
+export const getDeal = (tenant, id) => call(tenant, 'GET', `/api/v1/deals/${encodeURIComponent(id)}`);
+export const listMessages = (tenant, id) => call(tenant, 'GET', `/api/v1/deals/${encodeURIComponent(id)}/messages`);
+export const postMessage = (tenant, id, text) => call(tenant, 'POST', `/api/v1/deals/${encodeURIComponent(id)}/messages`, { text });

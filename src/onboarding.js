@@ -1,0 +1,220 @@
+// Self-serve onboarding: a new company signs up with its details, brand and a first project.
+//
+// A first project is one of:
+//   land, layout      rows of plots along access roads, generated from a few numbers (a starting layout
+//                     to replace with the surveyor's plan)
+//   land, csv         one row per plot: number, size_label, area_m2, price[, polygon "lon lat; lon lat; …"]
+//   apartments, stack a stacking plan: floors × the units on a typical floor (type, size, price, rent)
+//   apartments, csv   one row per unit: floor, unit, type, area_m2, price[, rent_monthly]
+import { db } from './db.js';
+import { FT, toLonLat, rect } from './geo.js';
+import { SalesError } from './sales.js';
+import { createTenant, addStaff, cleanBrand, cleanEmail, issueToken, validPassword, initials } from './tenants.js';
+import { apartmentLayout, insertProject, insertPlot } from './seed.js';
+
+const ROAD = 9;
+const str = (v, max) => String(v ?? '').trim().slice(0, max);
+const num = (v, { min = -Infinity, max = Infinity, label = 'value', int = false } = {}) => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < min || n > max || (int && !Number.isInteger(n))) throw new SalesError(`Check the ${label}`);
+  return n;
+};
+const projectSlug = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'project';
+const MAX_UNITS = 2000;
+
+/** Parse simple CSV (header row, commas, optional double quotes). */
+export function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  text = String(text || '').replace(/\r\n?/g, '\n');
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') (cell += '"'), i++;
+      else if (c === '"') quoted = false;
+      else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') row.push(cell), (cell = '');
+    else if (c === '\n') row.push(cell), rows.push(row), (row = []), (cell = '');
+    else cell += c;
+  }
+  if (cell || row.length) row.push(cell), rows.push(row);
+  const clean = rows.filter((r) => r.some((c) => c.trim()));
+  if (clean.length < 2) throw new SalesError('The CSV needs a header row and at least one row');
+  const head = clean[0].map((h) => h.trim().toLowerCase());
+  return clean.slice(1).map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] ?? '').trim()])));
+}
+
+function site(input) {
+  return {
+    name: str(input.name, 80),
+    location: str(input.location, 120),
+    county: str(input.county, 40),
+    description: str(input.description, 600),
+    origin: { lat: num(input.lat, { min: -5, max: 5.5, label: 'latitude (Kenya is between -5 and 5.5)' }), lon: num(input.lon, { min: 33.5, max: 42, label: 'longitude (Kenya is between 33.5 and 42)' }) },
+    rot: num(input.rotation ?? 0, { min: -180, max: 180, label: 'rotation' }),
+  };
+}
+
+function landTerms(input) {
+  return {
+    deposit_pct: num(input.deposit_pct ?? 30, { min: 0, max: 100, int: true, label: 'deposit %' }),
+    booking_fee: num(input.booking_fee ?? 50000, { min: 0, max: 10_000_000, int: true, label: 'booking fee' }),
+    title_fee: num(input.title_fee ?? 30000, { min: 0, max: 10_000_000, int: true, label: 'title fee' }),
+    plans: [0, 3, 6, 12],
+  };
+}
+
+/** Rows of plots: each pair of rows faces one access road. */
+function landLayout(s, input) {
+  const rows = num(input.rows, { min: 1, max: 20, int: true, label: 'number of rows' });
+  const perRow = num(input.perRow, { min: 1, max: 60, int: true, label: 'plots per row' });
+  const w = num(input.plotWidthFt ?? 50, { min: 10, max: 1000, label: 'plot width' }) * FT;
+  const h = num(input.plotDepthFt ?? 100, { min: 10, max: 1000, label: 'plot depth' }) * FT;
+  const price = num(input.price, { min: 1000, max: 1e10, label: 'price' });
+  const prefix = (initials(s.name) + 'X').slice(0, 2);
+  const label = `${Math.round(w / FT)} × ${Math.round(h / FT)} ft`;
+  const plots = [];
+  const roads = [];
+  let y = 0;
+  let n = 1;
+  for (let r = 0; r < rows; r++) {
+    for (let i = 0; i < perRow; i++) {
+      const corner = i === 0 || i === perRow - 1;
+      plots.push({ number: `${prefix}${String(n++).padStart(3, '0')}`, size_label: label, area_m2: +(w * h).toFixed(1), price: Math.round((price * (corner ? 1.1 : 1)) / 10000) * 10000,
+        polygon: rect(s.origin, s.rot, i * w, y, w, h), frontage: corner ? 'Corner plot' : `${ROAD} m road frontage` });
+    }
+    y += h;
+    if (r % 2 === 0 && r < rows - 1) roads.push(rect(s.origin, s.rot, -ROAD, y, perRow * w + 2 * ROAD, ROAD)), (y += ROAD);
+  }
+  roads.push(rect(s.origin, s.rot, -ROAD, -2, ROAD, y + 4));
+  return { plots, roads, boundary: rect(s.origin, s.rot, -ROAD - 2, -2, perRow * w + ROAD + 4, y + 4), center: toLonLat(s.origin, s.rot, (perRow * w) / 2, y / 2) };
+}
+
+const parsePolygon = (txt) => {
+  const pts = String(txt).split(';').map((p) => p.trim().split(/\s+/).map(Number)).filter((p) => p.length === 2 && p.every(Number.isFinite));
+  if (pts.length < 3) throw new SalesError('Each polygon needs at least 3 "lon lat" points separated by ;');
+  return pts;
+};
+
+function landCsv(s, csv) {
+  const rows = parseCsv(csv);
+  if (rows.length > MAX_UNITS) throw new SalesError(`Import up to ${MAX_UNITS} plots at a time`);
+  const plots = [];
+  let x = 0;
+  const seen = new Set();
+  for (const [i, r] of rows.entries()) {
+    const at = `row ${i + 2}`;
+    const number = str(r.number, 20);
+    if (!number || seen.has(number)) throw new SalesError(`Check the plot number on ${at} (missing or repeated)`);
+    seen.add(number);
+    const area = num(r.area_m2, { min: 1, max: 1e7, label: `area_m2 on ${at}` });
+    let polygon;
+    if (r.polygon) polygon = parsePolygon(r.polygon);
+    else {
+      // No surveyed outline: stand the plots side by side as placeholders.
+      const w = 50 * FT;
+      polygon = rect(s.origin, s.rot, x, 0, w, area / w);
+      x += w;
+    }
+    plots.push({ number, size_label: str(r.size_label, 60) || `${Math.round(area)} m²`, area_m2: area, price: num(r.price, { min: 1000, max: 1e10, label: `price on ${at}` }),
+      polygon, frontage: str(r.frontage, 120), title_no: str(r.title_no, 60) });
+  }
+  const all = plots.flatMap((p) => p.polygon);
+  const lons = all.map((p) => p[0]);
+  const lats = all.map((p) => p[1]);
+  const pad = 0.0002;
+  const [w, e, so, no] = [Math.min(...lons) - pad, Math.max(...lons) + pad, Math.min(...lats) - pad, Math.max(...lats) + pad];
+  return { plots, roads: [], boundary: [[w, so], [e, so], [e, no], [w, no]], center: [(w + e) / 2, (so + no) / 2] };
+}
+
+/** A stacking plan: the same units on every floor; higher floors cost a little more. */
+function stackSpec(s, input) {
+  const floors = num(input.floors, { min: 1, max: 60, int: true, label: 'number of floors' });
+  const units = Array.isArray(input.units) ? input.units.slice(0, 12) : [];
+  if (!units.length) throw new SalesError('Add at least one unit to the typical floor');
+  const depth = 14;
+  let x = 0;
+  const half = Math.ceil(units.length / 2);
+  const template = units.map((u, i) => {
+    const area = num(u.area, { min: 15, max: 2000, label: 'unit size' });
+    const w = Math.max(5, Math.min(30, area / depth));
+    const out = { letter: String.fromCharCode(65 + i), face: i < half ? -1 : 1, x, w: +w.toFixed(2), type: str(u.type, 40) || 'Apartment', area,
+      base: num(u.price, { min: 1000, max: 1e10, label: 'unit price' }), rent: u.rent ? num(u.rent, { min: 1000, max: 1e8, label: 'rent' }) : null,
+      aspect: i < half ? 'Balcony faces the garden' : 'Balcony faces the street', tour: '' };
+    x += w + (i === half - 1 ? 4 : 0); // leave the lift core between the two sides
+    return out;
+  });
+  return { ...s, floors, floorHeight: 3.2, podiumHeight: 4.5, units: template, core: { x: template[half - 1].x + template[half - 1].w, w: 4 }, depth, preset: {}, to_let: {} };
+}
+
+function apartmentsCsv(s, csv) {
+  const rows = parseCsv(csv);
+  if (rows.length > MAX_UNITS) throw new SalesError(`Import up to ${MAX_UNITS} units at a time`);
+  const parsed = rows.map((r, i) => {
+    const at = `row ${i + 2}`;
+    const unit = str(r.unit, 6).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!unit) throw new SalesError(`Check the unit on ${at}`);
+    return { floor: num(r.floor, { min: 1, max: 100, int: true, label: `floor on ${at}` }), unit, type: str(r.type, 40), area: num(r.area_m2, { min: 15, max: 2000, label: `area_m2 on ${at}` }),
+      price: num(r.price, { min: 1000, max: 1e10, label: `price on ${at}` }), rent: r.rent_monthly ? num(r.rent_monthly, { min: 1000, max: 1e8, label: `rent_monthly on ${at}` }) : null };
+  });
+  const letters = [...new Set(parsed.map((p) => p.unit))].sort();
+  const sample = letters.map((l) => parsed.find((p) => p.unit === l));
+  const spec = stackSpec(s, { floors: Math.max(...parsed.map((p) => p.floor), 1), units: sample.map((p) => ({ type: p.type, area: p.area, price: p.price })) });
+  spec.units.forEach((u, i) => (u.letter = letters[i]));
+  return { spec, rows: parsed };
+}
+
+/** Build a project and its plots/units from wizard input, without saving. Used for the preview too. */
+export function buildProject(input = {}) {
+  const s = site(input);
+  if (s.name.length < 2) throw new SalesError('Name the project');
+  if (!s.location || !s.county) throw new SalesError('Enter where the project is (location and county)');
+  const id = projectSlug(s.name);
+  if (input.kind === 'apartments') {
+    let spec;
+    let rows = null;
+    if (input.source === 'csv') ({ spec, rows } = apartmentsCsv(s, input.csv));
+    else spec = stackSpec(s, input);
+    const l = apartmentLayout(spec);
+    const byKey = rows && new Map(rows.map((r) => [`${r.floor}${r.unit}`, r]));
+    const units = [];
+    for (const u of l.units) {
+      const r = byKey ? byKey.get(u.number) : { type: u.type, area: u.area, price: u.price, rent: u.rent };
+      if (!r) continue; // CSV: only the units it lists
+      units.push({ number: u.number, size_label: `${r.type || 'Apartment'} · ${Math.round(r.area)} m²`, area_m2: r.area, price: Math.round(r.price / 10000) * 10000,
+        polygon: u.polygon, frontage: `Floor ${u.floor}. ${u.aspect}`, floor: u.floor, unit_type: r.type || 'Apartment', aspect: u.aspect, rent_monthly: r.rent ?? null });
+    }
+    if (units.length > MAX_UNITS) throw new SalesError(`Up to ${MAX_UNITS} units per project`);
+    return {
+      project: { id, ...s, kind: 'apartments', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, building: l.building,
+        deposit_pct: 10, booking_fee: 100000, title_fee: 150000, plans: [0, 12], title_days: '90 days (sectional title)', completion: str(input.completion, 60) || 'Ready to move in' },
+      plots: units,
+    };
+  }
+  const l = input.source === 'csv' ? landCsv(s, input.csv) : landLayout(s, input);
+  if (l.plots.length > MAX_UNITS) throw new SalesError(`Up to ${MAX_UNITS} plots per project`);
+  return { project: { id, ...s, kind: 'land', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, ...landTerms(input) }, plots: l.plots };
+}
+
+/** Create the tenant, its owner, its brand and its first project in one transaction. */
+export async function signUp(input = {}) {
+  const company = input.company || {};
+  const owner = input.owner || {};
+  const email = cleanEmail(owner.email);
+  validPassword(owner.password);
+  const brand = cleanBrand({ ...input.brand, phone: company.phone, email: company.email || email, whatsapp: company.whatsapp });
+  const built = input.project ? buildProject(input.project) : null;
+  return db.tx(async (q) => {
+    const id = await createTenant(q, { id: company.slug, name: company.name, brand });
+    const userId = await addStaff(q, id, { email, name: owner.name, role: 'owner', password: owner.password });
+    if (built) {
+      await insertProject(q, id, built.project);
+      for (const p of built.plots) await insertPlot(q, id, built.project.id, p);
+    }
+    const handoff = await issueToken(q, id, userId, 'handoff');
+    return { tenant: id, handoff, project: built?.project.id || null, listings: built?.plots.length || 0 };
+  });
+}

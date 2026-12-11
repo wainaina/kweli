@@ -8,7 +8,7 @@
 //   PUBLIC_BASE_URL that Safaricom can reach for callbacks.
 import crypto from 'node:crypto';
 import { db } from './db.js';
-import { SalesError } from './sales.js';
+import { SalesError, addPendingPayment } from './sales.js';
 
 // Per-transaction M-Pesa limit for customers (KES). Check Safaricom's current limits before going live.
 export const MAX_PER_TRANSACTION = Number(process.env.MPESA_MAX_PER_TRANSACTION || 250000);
@@ -39,7 +39,8 @@ const timestamp = () => {
 };
 
 /** Ask the buyer's phone for a payment. Returns the checkout id to track it. */
-export async function stkPush({ dealId, ref, amount, phone, description }) {
+// Phase 1: one platform-wide Daraja account (or the simulator) for every tenant. Per-tenant Paybills are Phase 2.
+export async function stkPush(tenantId, { dealId, ref, amount, phone, description }) {
   amount = Math.round(Number(amount));
   if (!(amount >= 1)) throw new SalesError('Enter an amount');
   if (amount > MAX_PER_TRANSACTION)
@@ -72,7 +73,7 @@ export async function stkPush({ dealId, ref, amount, phone, description }) {
     if (!res.ok || body.ResponseCode !== '0') throw new SalesError(body.errorMessage || body.ResponseDescription || 'M-Pesa request failed', 502);
     checkoutId = body.CheckoutRequestID;
   }
-  db.prepare("INSERT INTO payments (deal_id, amount, method, phone, checkout_id) VALUES (?, ?, 'mpesa_stk', ?, ?)").run(dealId, amount, phone, checkoutId);
+  await addPendingPayment(tenantId, { dealId, amount, phone, checkoutId });
   return { checkoutId, simulated: MODE === 'simulate' };
 }
 
@@ -92,8 +93,8 @@ export function parseStkCallback(body) {
 }
 
 /** Build the callback the simulator "sends", in Daraja's own shape. */
-export function simulatedCallback(checkoutId, approve) {
-  const pay = db.prepare('SELECT * FROM payments WHERE checkout_id = ?').get(checkoutId);
+export async function simulatedCallback(tenantId, checkoutId, approve) {
+  const pay = await db.get('SELECT * FROM payments WHERE tenant_id = ? AND checkout_id = ?', [tenantId, String(checkoutId)]);
   if (!pay) throw new SalesError('Unknown payment request', 404);
   const receipt = 'SIM' + crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 7);
   return {
