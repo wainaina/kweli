@@ -142,3 +142,17 @@ test('staff adding a known phone do not rename that person', async () => {
   await letUnit('0712001212', 'Someone Else (test)', today());
   assert.equal((await h.db.get("SELECT name FROM customers WHERE tenant_id = 'mlima' AND phone = '254712001212'")).name, 'Original Name (test)');
 });
+
+test('optional exchange rates: off by default, owner sets them, listing page shows a guide', async () => {
+  const page = async () => (await h.request(MLI, 'GET', `/p/${land.id}`)).body;
+  assert.doesNotMatch(await page(), /l-fx/);
+  const bad = await h.request(MLI, 'PUT', '/api/admin/settings/brand', { token: own, body: { fx: { enabled: true, rates: {} } } });
+  assert.equal(bad.status, 400);
+  const ok = await h.request(MLI, 'PUT', '/api/admin/settings/brand', { token: own, body: { fx: { enabled: true, rates: { USD: '129.5', GBP: '' } } } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  const brand = (await h.request(MLI, 'GET', '/api/brand')).body;
+  assert.deepEqual(brand.fx.rates, { USD: 129.5 });
+  assert.match(await page(), /class="l-fx">≈ US\$[\d,]+ <span>guide at the company's rates of \d{4}-\d{2}-\d{2}; you pay in KES/);
+  await h.request(MLI, 'PUT', '/api/admin/settings/brand', { token: own, body: { fx: { enabled: false, rates: { USD: 129.5 } } } });
+  assert.doesNotMatch(await page(), /l-fx/);
+});

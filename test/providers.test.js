@@ -168,3 +168,37 @@ test('stage and tenancy messages; questions get a reply only with consent', asyn
   const box = (await h.request(MLI, 'GET', '/api/admin/messages', { token: view })).body.outbox;
   assert.ok(box.some((m) => m.customer === 'Tenant Msg (test)'));
 });
+
+test("Africa's Talking: sender ID optional; sent, then a delivery report marks it delivered or not", async () => {
+  process.env.KWELI_MESSAGES_LIVE = '1';
+  const r = await h.request(MLI, 'PUT', '/api/admin/messages/providers/sms', { token: own, body: { type: 'africastalking', enabled: true, from: '', config: { username: 'sandbox', apiKey: 'atsk_fake_test_key' } } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const path = r.body.providers.sms.deliveryPath;
+  assert.match(path, /^\/api\/messages\/delivery\/africastalking\/mlima\/[\w-]{20,}$/);
+  // Viewers don't see the report address
+  assert.equal((await h.request(MLI, 'GET', '/api/admin/messages', { token: view })).body.settings.providers.sms.deliveryPath, undefined);
+  const land = (await h.request(MLI, 'GET', '/api/projects')).body.find((p) => p.available > 0);
+  const plot = (await h.request(MLI, 'GET', `/api/projects/${land.id}`)).body.plots.find((x) => x.status === 'available');
+  const res = await (await import('../src/sales.js')).startReservation('mlima', { plotId: plot.id, months: 12, name: 'Text Buyer (test)', phone: '0712000931' });
+  const dealId = (await h.db.get('SELECT id FROM deals WHERE ref = ?', [res.ref])).id;
+  const sent = await h.request(MLI, 'POST', `/api/admin/deals/${dealId}/messages`, { token: sales, body: { channel: 'text', text: 'Habari' } });
+  const id = sent.body.ids[0];
+  const calls = [];
+  await messages.deliver({ fetchImpl: async (url, opts) => { calls.push({ url, opts }); return new Response(JSON.stringify({ SMSMessageData: { Recipients: [{ statusCode: 101, messageId: 'ATXid_123', status: 'Success' }] } }), { status: 201 }); } });
+  assert.equal(calls[0].url, 'https://api.sandbox.africastalking.com/version1/messaging');
+  const sentBody = new URLSearchParams(calls[0].opts.body);
+  assert.equal(sentBody.get('to'), '+254712000931');
+  assert.equal(sentBody.get('from'), null, 'no sender ID: Africa\'s Talking uses its shared number');
+  let row = await h.db.get('SELECT status, provider_id FROM outbox WHERE id = ?', [id]);
+  assert.deepEqual([row.status, row.provider_id], ['sent', 'ATXid_123']);
+  // Wrong token: ignored. Right token: delivered.
+  const post = (p, form) => h.request(MLI, 'POST', p, { raw: new URLSearchParams(form).toString(), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+  await post(path.replace(/[\w-]+$/, 'wrongtokenwrongtokenwrong'), { id: 'ATXid_123', status: 'Success' });
+  assert.equal((await h.db.get('SELECT delivery FROM outbox WHERE id = ?', [id])).delivery, '');
+  assert.equal((await post(path, { id: 'ATXid_123', status: 'Failed', failureReason: 'AbsentSubscriber' })).status, 200);
+  row = await h.db.get('SELECT delivery, delivery_note FROM outbox WHERE id = ?', [id]);
+  assert.equal(row.delivery, 'failed');
+  await post(path, { id: 'ATXid_123', status: 'Success' });
+  assert.equal((await h.db.get('SELECT delivery FROM outbox WHERE id = ?', [id])).delivery, 'delivered');
+  delete process.env.KWELI_MESSAGES_LIVE;
+});

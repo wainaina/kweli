@@ -2,6 +2,7 @@
 // Each page carries what WhatsApp, Facebook, Instagram, X, LinkedIn and Google read (Open Graph, a large
 // image card, schema.org data) and records which ad or post a lead came from (utm_* tags, see cleanCampaign).
 // No map or 3D on the page itself: it must open in a second on a phone. "Explore in 3D" goes to the full site.
+import * as fx from './fx.js';
 import crypto from 'node:crypto';
 import { db } from './db.js';
 import * as media from './media.js';
@@ -86,6 +87,7 @@ export async function listing(tenantId, projectId, unitNumber) {
   const cardKey = crypto.createHash('sha256').update(JSON.stringify([card, share.photo || '', tourPicture, look])).digest('hex').slice(0, 16);
   return {
     project: p, unit, plots, avail, forSale, share, title, place, price, facts, description, card,
+    priceKes: unit ? (unit.status === 'available' && unit.rent_monthly == null && unit.nightly_rate == null ? unit.price : null) : forSale.length ? lowest(forSale, 'price') : null,
     cardKey, cardFresh: !unit && Boolean(share.card) && share.cardKey === cardKey,
     image: (!unit && share.card && share.cardKey === cardKey ? share.card : '') || share.photo || tourPicture,
     picture: share.photo || tourPicture,
@@ -203,6 +205,7 @@ ${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}">Cal
     <h1>${esc(l.title)}</h1>
     <p class="l-place">${esc(l.place)}</p>
     <p class="l-price">${esc(l.price)}</p>
+    ${fx.abroad(l.priceKes, b.fx) ? `<p class="l-fx">${esc(fx.abroad(l.priceKes, b.fx))} <span>guide at the company's rates of ${esc(b.fx.asOf)}; you pay in KES</span></p>` : ''}
     <ul class="l-facts">${l.facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
   </section>
   <section class="l-actions">

@@ -315,6 +315,10 @@ ALTER TABLE outbox ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE outbox ADD COLUMN IF NOT EXISTS next_try_at TIMESTAMPTZ;
 ALTER TABLE outbox ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS outbox_queued ON outbox (status, next_try_at) WHERE status = 'queued';
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS delivery TEXT NOT NULL DEFAULT '';         -- from the provider's report: delivered | failed | pending
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS delivery_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS outbox_provider_id ON outbox (tenant_id, provider_id) WHERE provider_id <> '';
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS charges INTEGER NOT NULL DEFAULT 0;        -- approved late-payment charges, KES
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS plan_start TIMESTAMPTZ;                    -- a new payment plan starts here (else reserved_at)
 CREATE TABLE IF NOT EXISTS deal_changes (

@@ -26,7 +26,7 @@ export const PROVIDERS = {
     webhook: { label: 'Your own service (webhook)', fields: [f('url', 'HTTPS address', { required: true, placeholder: 'https://mail.example.co.ke/send' }), f('signingSecret', 'Signing secret', SECRET)] },
   },
   sms: {
-    africastalking: { label: "Africa's Talking", fields: [f('username', 'User name', { required: true, placeholder: 'sandbox for testing' }), f('apiKey', 'API key', SECRET)] },
+    africastalking: { label: "Africa's Talking (recommended in Kenya)", fields: [f('username', 'User name', { required: true, placeholder: 'sandbox for testing' }), f('apiKey', 'API key', SECRET)] },
     twilio: { label: 'Twilio', fields: [f('accountSid', 'Account SID', { required: true }), f('authToken', 'Auth token', SECRET), f('messagingServiceSid', 'Messaging service SID (optional)')] },
     vonage: { label: 'Vonage', fields: [f('apiKey', 'API key', { required: true }), f('apiSecret', 'API secret', SECRET)] },
     infobip: { label: 'Infobip', fields: [f('baseUrl', 'Base URL', { required: true, placeholder: 'xxxxx.api.infobip.com' }), f('apiKey', 'API key', SECRET)] },
@@ -59,7 +59,10 @@ export function store(tenantId, channel, input = {}, current = {}) {
     }
   }
   if (channel === 'email' && !/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(out.from)) throw new ProviderError('Enter the address emails come from, e.g. hello@example.co.ke');
-  if (channel === 'sms' && !out.from && input.type !== 'webhook' && !(input.type === 'twilio' && out.config.messagingServiceSid)) throw new ProviderError('Enter the sender ID or number texts come from');
+  // Africa's Talking can send from its shared short code until the company's own sender ID is approved.
+  if (channel === 'sms' && !out.from && !['webhook', 'africastalking'].includes(input.type) && !(input.type === 'twilio' && out.config.messagingServiceSid)) throw new ProviderError('Enter the sender ID or number texts come from');
+  // Africa's Talking posts delivery reports to an address with this company's own unguessable token.
+  if (input.type === 'africastalking') out.deliveryToken = same && current.deliveryToken ? current.deliveryToken : crypto.randomBytes(18).toString('base64url');
   if (out.config.url) checkUrl(out.config.url);
   if (out.config.baseUrl && !/^[a-z0-9.-]+\.infobip\.com$/i.test(out.config.baseUrl.replace(/^https:\/\//, ''))) throw new ProviderError('The Infobip base URL looks like xxxxx.api.infobip.com');
   return out;
@@ -72,7 +75,7 @@ export function masked(tenantId, p = {}) {
   for (const [k, v] of Object.entries(p.secrets || {})) {
     try { saved[k] = hint(open(tenantId, v)).replace(/^(.{4}).*(….{4})$/, '$1$2'); } catch { saved[k] = 'saved (unreadable: enter it again)'; }
   }
-  return { type: p.type, enabled: Boolean(p.enabled), from: p.from || '', config: p.config || {}, saved };
+  return { type: p.type, enabled: Boolean(p.enabled), from: p.from || '', config: p.config || {}, saved, ...(p.deliveryToken ? { deliveryPath: `/api/messages/delivery/africastalking/${encodeURIComponent(tenantId)}/${p.deliveryToken}` } : {}) };
 }
 
 const unseal = (tenantId, p) => Object.fromEntries(Object.entries(p.secrets || {}).map(([k, v]) => [k, open(tenantId, v)]));

@@ -729,6 +729,11 @@ async function renderSettings() {
           <div style="flex:1"><label>Email</label><input name="email" type="email" value="${esc(b.email)}" /></div>
           <div style="flex:1"><label>M-Pesa Paybill</label><input name="paybill" value="${esc(b.paybill)}" /></div>
         </div>
+        <fieldset class="card" style="margin:.6rem 0;padding:.6rem .8rem"><legend class="small"><b>Prices in other currencies</b> (optional)</legend>
+          <label class="check small"><input type="checkbox" name="fxOn" ${b.fx?.enabled ? 'checked' : ''}> Show buyers abroad a guide price in other currencies</label>
+          <div class="row" style="gap:.5rem;flex-wrap:wrap">${['USD', 'GBP', 'EUR'].map((c) => `<div style="flex:1;min-width:7rem"><label>KES for 1 ${c}</label><input name="fx_${c}" type="number" step="0.01" min="1" value="${esc(b.fx?.rates?.[c] ?? '')}" placeholder="leave empty to skip" /></div>`).join('')}</div>
+          <p class="xs muted" style="margin:.3rem 0 0">Your own rates; Kweli doesn't fetch any. Update them when they move. Prices and payments stay in KES.${b.fx?.asOf ? ` Last set ${esc(b.fx.asOf)}.` : ''}</p>
+        </fieldset>
         <label>Site-visit pickup points (one per line)</label><textarea name="pickups" rows="3">${esc(b.siteVisitPickupPoints.join('\n'))}</textarea>
         <label>Legal footer</label><textarea name="legalFooter" rows="2" maxlength="500">${esc(b.legalFooter)}</textarea>
         <label>Privacy notice <span class="xs muted">shown at /privacy and linked from every form. Leave empty for Kweli's first draft (have your lawyer check it). {company} and {contact} are filled in.</span></label><textarea name="privacyNotice" rows="6" maxlength="6000" placeholder="Kweli's first draft is used while this is empty">${esc(b.privacyNotice || '')}</textarea>
@@ -801,6 +806,8 @@ async function renderSettings() {
     const f = Object.fromEntries(new FormData(e.target));
     const body = { ...f, siteVisitPickupPoints: f.pickups.split('\n').map((x) => x.trim()).filter(Boolean) };
     delete body.pickups;
+    body.fx = { enabled: Boolean(f.fxOn), rates: { USD: f.fx_USD, GBP: f.fx_GBP, EUR: f.fx_EUR } };
+    for (const k of ['fxOn', 'fx_USD', 'fx_GBP', 'fx_EUR']) delete body[k];
     if (logoUrl !== undefined) body.logoUrl = logoUrl;
     try {
       await call('/api/admin/settings/brand', { method: 'PUT', body });

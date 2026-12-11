@@ -5,6 +5,7 @@
 //   2. <slug>.<KWELI_BASE_DOMAIN> (default base domain: localhost, so savanna.localhost works in a browser)
 //   3. localhost / 127.0.0.1 → KWELI_DEFAULT_TENANT (default: savanna), so the old single-site URLs keep working
 // KWELI_PLATFORM_HOST (default kweli.localhost) is Kweli's own site: onboarding and the super-admin console.
+import * as fx from './fx.js';
 import crypto from 'node:crypto';
 import { db } from './db.js';
 import { SalesError } from './sales.js';
@@ -103,6 +104,9 @@ export function cleanBrand(input = {}, base = DEFAULT_BRAND, { ownLogo = () => f
   }
   set('paybill', str(input.paybill, 10).replace(/\D/g, ''));
   set('legalFooter', str(input.legalFooter, 500));
+  if (input.fx !== undefined) {
+    try { b.fx = fx.parse(input.fx, new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' })); } catch (e) { throw new SalesError(e.message); }
+  }
   if (input.privacyNotice !== undefined) b.privacyNotice = String(input.privacyNotice ?? '').replace(/\r\n?/g, '\n').trim().slice(0, 6000);
   if (Array.isArray(input.siteVisitPickupPoints)) {
     const pts = input.siteVisitPickupPoints.map((p) => str(p, 80)).filter(Boolean).slice(0, 12);

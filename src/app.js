@@ -314,7 +314,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   // ---------------- public: catalogue ----------------
   // Everything below needs an active tenant, except Daraja's platform-wide callbacks.
-  app.use(['/api', '/clik'], (req, res, next) => (req.baseUrl === '/api' && /^\/mpesa\/(callback|c2b)\//.test(req.path) ? next() : needTenant(req, res, next)));
+  app.use(['/api', '/clik'], (req, res, next) => (req.baseUrl === '/api' && /^\/(mpesa\/(callback|c2b)|messages\/delivery)\//.test(req.path) ? next() : needTenant(req, res, next)));
   // Any change a company makes (a reservation, a stage, a price) reaches its Clik listings shortly.
   app.use('/api', (req, res, next) => {
     if (req.method !== 'GET' && req.tenant) res.on('finish', () => res.statusCode < 400 && clik.nudge(req.tenant.id));
@@ -463,6 +463,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (!p) throw new sales.SalesError('Not found', 404);
     return p;
   }));
+
+  // Delivery reports from Africa's Talking (form posts, platform-wide; the company and its token are in the address).
+  app.post('/api/messages/delivery/africastalking/:tenant/:token', limit('dlr', 600, 60000), express.urlencoded({ extended: false, limit: '16kb' }), async (req, res) => {
+    try { await messages.deliveryReport(req.params.tenant, req.params.token, req.body || {}); } catch (e) { console.error('[messages] delivery report', e.message); }
+    res.sendStatus(200);
+  });
 
   // ---------------- M-Pesa (platform-wide callbacks; the tenant comes from the payment or the reference) ----------------
   app.post('/api/mpesa/callback/:secret', async (req, res) => {
@@ -738,7 +744,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   });
 
   // Messages to buyers (simulated until an SMS and email provider is connected).
-  app.get('/api/admin/messages', wrap(async (req) => ({ settings: await messages.settings(req.tenant.id), sample: await messages.sampleFor(req.tenant.id), outbox: await messages.outbox(req.tenant.id, { dealId: req.query.deal, limit: req.query.limit }) })));
+  app.get('/api/admin/messages', wrap(async (req) => ({ settings: await messages.settings(req.tenant.id).then((s) => { if (req.user.role !== 'owner') delete s.providers.sms.deliveryPath; return s; }), sample: await messages.sampleFor(req.tenant.id), outbox: await messages.outbox(req.tenant.id, { dealId: req.query.deal, limit: req.query.limit }) })));
   app.put('/api/admin/messages/settings', wrap(async (req) => {
     ownerOnly(req, 'change messages');
     const r = await messages.saveSettings(req.tenant.id, req.body || {});

@@ -1,4 +1,4 @@
-import { api, esc, kes, date, planLabel, loadBrand, toast, paymentPrompt } from './common.js';
+import { api, esc, kes, abroad, date, planLabel, loadBrand, toast, paymentPrompt } from './common.js';
 import { remember, cameFrom } from './campaign.js';
 
 remember();
@@ -357,6 +357,7 @@ function renderResults() {
           : p.sizes.map((s) => `<span class="chip">${esc(s.split(' (')[0])}</span>`).join('')}</div>
         <div class="spread"><span>From <span class="price">${esc(kes(p.from_price))}</span></span>
           <span class="small"><b>${p.available}</b> of ${p.total} available</span></div>
+        ${abroad(p.from_price, state.brand.fx) ? `<div class="xs muted">${esc(abroad(p.from_price, state.brand.fx))}</div>` : ''}
         ${p.completion ? `<div class="small"><b>${esc(p.completion)}</b></div>` : ''}
         <div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on installments)` : ', no interest'}</div>
         ${(() => { const a = affordable(p); return a ? `<div class="small" style="color:var(--ok,#1f7a4d)">You could afford up to <b>${esc(kes(a.max))}</b> here${a.months ? ` over ${a.months} months` : ''}</div>` : ''; })()}
@@ -563,7 +564,7 @@ async function renderDrawer() {
         ${project.plans.map((m) => `<button data-months="${m}" aria-pressed="${m === state.months}">${esc(planLabel(m))}</button>`).join('')}
       </div>
       <div class="figures">
-        <div class="figure"><b>${esc(kes(q.price))}</b><span>${q.months ? 'Installment price' : 'Cash price'}</span></div>
+        <div class="figure"><b>${esc(kes(q.price))}</b><span>${q.months ? 'Installment price' : 'Cash price'}${abroad(q.price, state.brand.fx) ? `<br>${esc(abroad(q.price, state.brand.fx))}` : ''}</span></div>
         <div class="figure"><b>${esc(kes(q.months ? q.deposit : q.price))}</b><span>${q.months ? `${project.deposit_pct}% deposit` : `Pay within 30 days`}</span></div>
         ${q.months ? `<div class="figure"><b>${esc(kes(q.monthly))}</b><span>per month × ${q.months}</span></div>` : ''}
         <div class="figure"><b>${esc(kes(q.titleFee))}</b><span>${isApt() ? 'Legal and sectional-title fees' : isRow() ? 'Legal and title fees' : 'Title processing fee'}</span></div>
@@ -572,6 +573,7 @@ async function renderDrawer() {
         <table><tbody>${q.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td></tr>`).join('')}
         <tr><th colspan="2">Total</th><th class="num">${esc(kes(q.total))}</th></tr></tbody></table>
       </details>
+      ${abroad(q.price, state.brand.fx) ? `<p class="xs muted">Other currencies are a guide at ${esc(state.brand.companyName || 'the company')}'s rates of ${esc(state.brand.fx.asOf)}. You pay in KES.</p>` : ''}
       ${clikButton(plot) ? `${clikButton(plot)}
       <button class="btn btn-ghost btn-block" id="reservebtn" style="margin-top:.6rem">Or hold it with M-Pesa · ${esc(kes(q.bookingFee))} booking fee</button>`
       : `<button class="btn btn-block" id="reservebtn" style="margin-top:.8rem">Reserve now · pay ${esc(kes(q.bookingFee))} booking fee</button>`}

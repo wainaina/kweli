@@ -2,6 +2,13 @@
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export const kes = (n) => (n == null ? '—' : 'KES ' + Math.round(n).toLocaleString('en-KE'));
+// A guide in other currencies at the company's own rates (switched on in Settings); empty when off.
+const FX_SYMBOL = { USD: 'US$', GBP: '£', EUR: '€' };
+export const abroad = (n, fx) => {
+  if (!fx?.enabled || !n) return '';
+  const parts = Object.entries(FX_SYMBOL).filter(([c]) => fx.rates?.[c] > 0).map(([c, s]) => `${s}${Math.round(n / fx.rates[c]).toLocaleString('en-GB')}`);
+  return parts.length ? `≈ ${parts.join(' · ')}` : '';
+};
 export const date = (iso) => (iso ? new Date(iso).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 export const dateTime = (iso) => (iso ? new Date(iso).toLocaleString('en-KE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
 /** One icon set for the whole site: simple stroke icons that take the text colour. */

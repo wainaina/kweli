@@ -5,6 +5,7 @@
 //
 // Every message goes to the outbox first. It is only really sent when the server sets
 // KWELI_MESSAGES_LIVE=1 and the company switched its provider on; otherwise it stays "simulated".
+import crypto from 'node:crypto';
 import { db } from './db.js';
 import { SalesError, dealSummary, logEvent } from './sales.js';
 import * as providers from './providers.js';
@@ -347,7 +348,7 @@ export async function sendOne(tenantId, dealId, { kind, channel = 'text', subjec
 export async function outbox(tenantId, { dealId, limit = 100 } = {}) {
   const n = Math.min(500, Number(limit) || 100);
   return db.all(
-    `SELECT o.id, o.deal_id, o.tenancy_id, o.channel, o.to_addr, o.kind, o.subject, o.body, o.html <> '' AS has_html, o.status, o.error, o.provider, o.attempts, o.sent_at, o.created_at, o.created_by,
+    `SELECT o.id, o.deal_id, o.tenancy_id, o.channel, o.to_addr, o.kind, o.subject, o.body, o.html <> '' AS has_html, o.status, o.error, o.provider, o.attempts, o.sent_at, o.delivery, o.delivery_note, o.delivered_at, o.created_at, o.created_by,
        COALESCE(d.ref, x.ref, '') AS ref, COALESCE(c.name, c2.name, 'Test') AS customer
      FROM outbox o LEFT JOIN deals d ON d.tenant_id = o.tenant_id AND d.id = o.deal_id LEFT JOIN customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id
        LEFT JOIN tenancies x ON x.tenant_id = o.tenant_id AND x.id = o.tenancy_id LEFT JOIN customers c2 ON c2.tenant_id = x.tenant_id AND c2.id = x.customer_id
@@ -457,6 +458,29 @@ export async function deliver({ fetchImpl } = {}) {
     }
   }
   return sent;
+}
+
+// Africa's Talking's delivery statuses, in words staff understand.
+const AT_DELIVERY = { Success: 'delivered', Failed: 'failed', Rejected: 'failed', AbsentSubscriber: 'failed', Expired: 'failed', Sent: 'pending', Submitted: 'pending', Buffered: 'pending' };
+const AT_REASON = { InsufficientCredit: 'Not enough airtime', InvalidLinkId: 'Invalid link', UserIsInactive: 'Phone inactive', UserInBlackList: 'The person blocked these messages', UserAccountSuspended: 'Account suspended',
+  NotNetworkSubcriber: 'Not on that network', UserNotSubscribedToProduct: 'Not subscribed', UserDoesNotExist: 'No such number', DeliveryFailure: 'Could not be delivered', DNDReject: 'The person opted out of promotional texts' };
+
+/**
+ * A delivery report from Africa's Talking. The address carries the company's own token (Africa's Talking
+ * does not sign its reports), so only the company's account can report on its messages.
+ */
+export async function deliveryReport(tenantId, token, body = {}) {
+  const s = await raw(tenantId).catch(() => ({}));
+  const want = s.providers?.sms?.type === 'africastalking' ? String(s.providers.sms.deliveryToken || '') : '';
+  const a = Buffer.from(String(token || ''));
+  const b = Buffer.from(want);
+  if (!want || a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false };
+  const state = AT_DELIVERY[body.status];
+  if (!state || !body.id) return { ok: true };
+  const note = state === 'failed' ? (AT_REASON[body.failureReason] || String(body.failureReason || body.status)).slice(0, 200) : '';
+  await db.run(`UPDATE outbox SET delivery = ?, delivery_note = ?, delivered_at = CASE WHEN ? = 'delivered' THEN now() ELSE delivered_at END
+    WHERE tenant_id = ? AND provider = 'africastalking' AND provider_id = ? AND delivery <> 'delivered'`, [state, note, state, tenantId, String(body.id).slice(0, 100)]);
+  return { ok: true };
 }
 
 /** Try a failed message again (staff). */

@@ -41,6 +41,7 @@ export async function renderMessages(c, view = 'outbox') {
         <td class="small">${esc(CHANNEL[m.channel] || m.channel)}<div class="xs muted">${esc(s.kinds[m.kind]?.label || (m.kind === 'test' ? 'Test' : 'Own message'))}${m.created_by === 'automatic' ? ' · automatic' : m.created_by ? ` · ${esc(m.created_by)}` : ''}</div></td>
         <td class="small msg-body">${m.subject ? `<b>${esc(m.subject)}</b><br>` : ''}${esc(m.body.split('\n--\n')[0])}${m.channel === 'email' ? `<div><button class="linkish xs" data-view-mail="${m.id}">View the email</button></div>` : ''}</td>
         <td><span class="badge ${STATUS[m.status]?.[1] || ''}">${esc(STATUS[m.status]?.[0] || m.status)}</span>${m.error ? `<div class="xs muted" style="max-width:14rem">${esc(m.error)}</div>` : ''}
+          ${m.delivery ? `<div class="xs ${m.delivery === 'failed' ? 'st-overdue' : 'muted'}" style="max-width:14rem">${esc({ delivered: 'Delivered to the phone', failed: 'Not delivered', pending: 'On its way' }[m.delivery])}${m.delivery_note ? `: ${esc(m.delivery_note)}` : ''}</div>` : ''}
           ${m.status === 'failed' && can ? `<button class="btn btn-ghost btn-sm" data-retry="${m.id}">Try again</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nothing yet. Messages appear here as deals move through each stage, payments come in and rent falls due; staff can also send one from any deal.</td></tr>'}
       </tbody></table></div><div id="mail-view"></div>`;
     ctx.body.querySelectorAll('[data-view-mail]').forEach((b) => (b.onclick = async () => {
@@ -208,6 +209,7 @@ function renderProviders(s, own, top) {
         <span class="badge ${live ? 'b-ok' : p.type === 'none' ? '' : 'b-warn'}">${live ? 'Sending' : p.type === 'none' ? 'Not set up' : p.enabled ? (s.liveOnServer ? 'Ready' : 'Ready: server not live') : 'Switched off'}</span></div>
       <label>Provider<select name="type" ${dis}><option value="none">None: simulate only</option>${Object.entries(cat).map(([k, v]) => `<option value="${k}" ${p.type === k ? 'selected' : ''}>${esc(v.label)}</option>`).join('')}</select></label>
       <div data-fields></div>
+      <div data-at class="xs muted" style="margin-top:.4rem"></div>
       <label data-from>${fromLabel} <span class="xs muted">${fromHint}</span><input name="from" value="${esc(p.from || '')}" ${dis}></label>
       <label class="check" data-on><input type="checkbox" name="enabled" ${p.enabled ? 'checked' : ''} ${dis}> Send through this provider</label>
       ${own ? `<div class="row" style="gap:.5rem;flex-wrap:wrap;margin-top:.4rem"><button class="btn btn-sm">Save</button></div>
@@ -231,6 +233,11 @@ function renderProviders(s, own, top) {
       const spec = s.catalogue[ch][type];
       form.querySelector('[data-from]').hidden = !spec || (ch === 'sms' && type === 'webhook');
       form.querySelector('[data-on]').hidden = !spec;
+      const at = form.querySelector('[data-at]');
+      at.innerHTML = type === 'africastalking'
+        ? `To test first, use the user name <b>sandbox</b> with your sandbox API key and Africa's Talking's phone simulator; nothing reaches real phones. The sender ID is optional: until Africa's Talking approves yours, texts come from its shared number.
+          ${p.type === 'africastalking' && p.deliveryPath ? `<div style="margin-top:.4rem">Delivery reports: in your Africa's Talking dashboard, under SMS, Callback URLs, Delivery Reports, paste<br><code class="req" style="display:block;padding:.3rem .4rem;user-select:all">${esc(location.origin + p.deliveryPath)}</code>Keep this address private.</div>` : '<div style="margin-top:.4rem">Save to get the address for delivery reports.</div>'}`
+        : '';
       form.querySelector('[data-fields]').innerHTML = spec ? spec.fields.map((fl) => {
         const val = p.type === type ? p.config?.[fl.name] ?? '' : '';
         const saved = p.type === type && p.saved?.[fl.name];
