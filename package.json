@@ -11,6 +11,7 @@
     "demo": "node --env-file-if-exists=.env scripts/demo.js",
     "demo:setup": "node --env-file-if-exists=.env scripts/demo-setup.js",
     "clik:check": "node --env-file-if-exists=.env scripts/clik-check.js",
+    "clik:link": "node --env-file-if-exists=.env scripts/clik-link.js",
     "clik-sim": "node -e \"import('./sim/clik-sim.js').then(m=>m.startClikSim({port:4400,host:'::',publicUrl:'http://clik.localhost:4400'})).then(s=>console.log('Clik sandbox on http://clik.localhost:4400/sim'))\""
   },
   "engines": {

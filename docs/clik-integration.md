@@ -82,6 +82,14 @@ the live test environment (v0-clik master with #686–#692 deployed):
 | Sign in with Clik (OIDC) | waiting: Clik answers 503 "not configured" | Clik sets `CLIK_OIDC_SIGNING_KEY` (and `CLIK_OIDC_ISSUER` = `CLIK_URL`, if set) |
 | Webhooks | Clik can't reach Kweli on a laptop | a public https Kweli, its endpoint set up in Clik's dashboard |
 
+**Linking a company on live Clik** (Kweli support, or the owner's own "Connect your business to Clik" button):
+
+    npm run clik:link -- savanna --origin http://savanna.localhost:4301   # prints the Clik page the owner approves on
+    PORT=4301 npm start                                                    # Kweli on live Clik, beside the sandbox demo on 4300
+
+The owner signs in on Clik and approves; Kweli reads the session (never the query string), stores the business
+key encrypted and re-syncs the listings, through the return link or within a minute while it runs.
+
 **Without webhooks** (Kweli on a laptop, or no `CLIK_WEBHOOK_SECRET`), Kweli finds deals by reading them: each
 connected company's Clik listings, 20 a minute, so a full pass over 103 listings takes about five minutes and
 stays well under Clik's 120 requests a minute per key. Clik has no list of all deals and no events API, so this

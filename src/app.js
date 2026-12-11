@@ -20,7 +20,7 @@ import * as media from './media.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
-export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '' } = {}) {
+export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '', background = true } = {}) {
   const app = express();
   app.disable('x-powered-by');
   // Paths are matched exactly as written, so role checks on req.path can't be dodged with /STAFF.
@@ -464,6 +464,15 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       }
     }
     return r;
+  }
+  // An owner may approve on Clik and never come back through the return link: finish open links every minute.
+  if (background) {
+    setInterval(async () => {
+      if (!clikPlatform.available()) return;
+      for (const t of await db.all("SELECT * FROM tenants WHERE clik_link_session <> ''").catch(() => [])) {
+        await finishLink(t, null).catch((e) => console.error(`[clik platform] ${t.id}:`, e.message));
+      }
+    }, 60000).unref();
   }
   app.get('/clik/platform/return', limit('clik-return', 20, 60000), async (req, res) => {
     try {
