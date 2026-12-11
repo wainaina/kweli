@@ -10,6 +10,7 @@
 // Every tenant talks to the same Clik host (CLIK_URL); tenants can't point Kweli at another address.
 //
 // Docs: <CLIK_URL>/developers/listings and <CLIK_URL>/developers/api
+import crypto from 'node:crypto';
 import { db } from './db.js';
 import * as secrets from './secrets.js';
 import { SalesError } from './sales.js';
@@ -107,16 +108,37 @@ export function feedItem(plot, project) {
   return { ...common, title, price: plot.price, attributes: { ...attributes, floor_area_sqm: Math.round(plot.area_m2) } };
 }
 
-/** Send every plot and unit of one tenant to Clik (100 per request), then store each listing's Clik id and link. */
-export async function syncListings(tenant) {
+const hashOf = (item) => crypto.createHash('sha256').update(JSON.stringify(item)).digest('hex').slice(0, 32);
+
+/**
+ * Send a tenant's plots and units to Clik (100 per request), then store each listing's Clik id and link.
+ * By default only what changed since the last sync (a new plot, a price, a status); `all` sends everything.
+ */
+export async function syncListings(tenant, { all = true } = {}) {
   const t = tenant.id;
   const projects = new Map((await db.all('SELECT * FROM projects WHERE tenant_id = ?', [t])).map((p) => [p.id, p]));
   const plots = await db.all('SELECT * FROM plots WHERE tenant_id = ? ORDER BY project_id, number', [t]);
+  const items = plots.map((p) => ({ plot: p, item: feedItem(p, projects.get(p.project_id)) })).map((x) => ({ ...x, hash: hashOf(x.item) }));
+  const due = all ? items : items.filter((x) => x.hash !== x.plot.clik_hash || x.plot.clik_sync !== 'synced');
   const counts = {};
-  for (let i = 0; i < plots.length; i += 100) {
-    const batch = plots.slice(i, i + 100);
-    const out = await call(tenant, 'POST', '/api/v1/listings', { listings: batch.map((p) => feedItem(p, projects.get(p.project_id))) });
-    for (const r of out.data) counts[r.result] = (counts[r.result] || 0) + 1;
+  if (!due.length) return counts;
+  for (let i = 0; i < due.length; i += 100) {
+    const batch = due.slice(i, i + 100);
+    let out;
+    try {
+      out = await call(tenant, 'POST', '/api/v1/listings', { listings: batch.map((x) => x.item) });
+    } catch (e) {
+      for (const x of batch) await db.run("UPDATE plots SET clik_sync = 'error', clik_sync_error = ? WHERE tenant_id = ? AND id = ?", [String(e.message).slice(0, 200), t, x.plot.id]);
+      throw e;
+    }
+    const byExt = new Map((out.data || []).map((r) => [r.external_id, r]));
+    for (const x of batch) {
+      const r = byExt.get(x.plot.id) || { result: 'error', error: { message: 'Clik did not answer for this listing' } };
+      counts[r.result] = (counts[r.result] || 0) + 1;
+      const failed = r.result === 'error' || r.result === 'rejected' || r.error;
+      await db.run('UPDATE plots SET clik_sync = ?, clik_sync_error = ?, clik_hash = ?, clik_synced_at = now() WHERE tenant_id = ? AND id = ?',
+        [failed ? 'error' : 'synced', failed ? String(r.error?.message || r.error || r.result).slice(0, 200) : '', failed ? '' : x.hash, t, x.plot.id]);
+    }
   }
   // Read the listings back for their links: commit_url for land sales and rentals (null where Clik can't run the deal yet).
   let after = null;
@@ -130,6 +152,62 @@ export async function syncListings(tenant) {
     after = page.has_more ? page.data.at(-1)?.id : null;
   } while (after);
   return counts;
+}
+
+// ---- automatic sync: anything that changes a plot (a new project, a price, a sale) reaches Clik shortly ----
+const timers = new Map();
+const running = new Map();
+/** Sync this tenant's changed listings soon (debounced; one sync per tenant at a time). */
+export function nudge(tenantId, delay = 1500) {
+  clearTimeout(timers.get(tenantId));
+  timers.set(tenantId, setTimeout(() => syncChanged(tenantId).catch(() => {}), delay).unref?.() ?? 0);
+}
+export async function syncChanged(tenantId) {
+  if (running.get(tenantId)) return running.get(tenantId);
+  const p = (async () => {
+    const t = await db.get("SELECT * FROM tenants WHERE id = ? AND status = 'active'", [tenantId]);
+    if (!t || !enabled(t)) return {};
+    try {
+      const r = await syncListings(t, { all: false });
+      if (Object.keys(r).length) console.log(`Clik (${tenantId}): listings synced`, r);
+      return r;
+    } catch (e) {
+      console.error(`Clik (${tenantId}): sync failed:`, e.message);
+      return { error: e.message };
+    }
+  })().finally(() => running.delete(tenantId));
+  running.set(tenantId, p);
+  return p;
+}
+/** Every minute: every active, connected tenant's changes (a safety net behind nudge). */
+export function startSyncLoop(everyMs = 60000) {
+  const tick = async () => {
+    for (const { id } of await db.all("SELECT id FROM tenants WHERE status = 'active' AND clik_key_enc <> ''")) await syncChanged(id);
+  };
+  tick().catch(() => {});
+  return setInterval(() => tick().catch(() => {}), everyMs).unref();
+}
+
+/** Sync state of a tenant's listings for staff: counts, and the ones Clik refused. */
+export async function syncStatus(tenant) {
+  const rows = await db.all(
+    `SELECT p.id, p.number, p.project_id, pr.name AS project, p.clik_sync, p.clik_sync_error, p.clik_synced_at, p.clik_listing, p.clik_action, p.clik_status
+       FROM plots p JOIN projects pr ON pr.tenant_id = p.tenant_id AND pr.id = p.project_id WHERE p.tenant_id = ? ORDER BY pr.name, p.number`, [tenant.id]);
+  const n = (s) => rows.filter((r) => r.clik_sync === s).length;
+  return {
+    total: rows.length, synced: n('synced'), errors: n('error'), waiting: n(''),
+    lastSyncedAt: rows.reduce((m, r) => (r.clik_synced_at && (!m || r.clik_synced_at > m) ? r.clik_synced_at : m), null),
+    withButton: rows.filter((r) => r.clik_action).length,
+    failed: rows.filter((r) => r.clik_sync === 'error').slice(0, 50).map((r) => ({ id: r.id, number: r.number, project: r.project, error: r.clik_sync_error })),
+    projects: Object.values(rows.reduce((acc, r) => {
+      const p = (acc[r.project_id] ||= { id: r.project_id, name: r.project, total: 0, synced: 0, errors: 0, commit: 0, rent: 0, book: 0 });
+      p.total++;
+      if (r.clik_sync === 'synced') p.synced++;
+      if (r.clik_sync === 'error') p.errors++;
+      if (r.clik_action) p[r.clik_action]++;
+      return acc;
+    }, {})),
+  };
 }
 
 /** { plotId: { url, action } } for the site: listings Clik can take a deal or booking for. */

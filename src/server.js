@@ -44,12 +44,9 @@ if (process.env.DEMO_CLIENT_PORT) {
     console.log(`Demo client website: http://localhost:${process.env.DEMO_CLIENT_PORT}`));
 }
 
-// Sync every active tenant's listings to Clik (each with its own key).
-for (const { id } of await db.all("SELECT id FROM tenants WHERE status = 'active'")) {
-  const t = await getTenant(id);
-  if (!clik.enabled(t)) continue;
-  clik.syncListings(t).then((r) => console.log(`Clik (${id}): listings synced`, r)).catch((e) => console.error(`Clik (${id}): sync failed:`, e.message));
-}
+// Keep every connected tenant's listings in sync with Clik: what changed is sent within a minute
+// (sooner: changes nudge a sync), each tenant with its own key.
+clik.startSyncLoop();
 
 app.listen(PORT, HOST, () => {
   const tenants = ['savanna', 'mlima'].map((t) => `http://${t}.${BASE_DOMAIN}:${PORT}`).join('  ');

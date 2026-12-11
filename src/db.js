@@ -359,6 +359,11 @@ CREATE INDEX IF NOT EXISTS audit_tenant ON audit_log (tenant_id, id DESC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS tenants_clik_business ON tenants (clik_business) WHERE clik_business <> '';
 CREATE SEQUENCE IF NOT EXISTS invoice_number_seq;
+-- Listing sync to Clik: what was last sent (hash of the feed item), and how it went.
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync TEXT NOT NULL DEFAULT '';        -- '' never | synced | error
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_synced_at TIMESTAMPTZ;
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_took_plot BOOLEAN NOT NULL DEFAULT false;   -- this Clik deal marked its plot sold/let
 
 CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);

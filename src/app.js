@@ -210,6 +210,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // ---------------- public: catalogue ----------------
   // Everything below needs an active tenant, except Daraja's platform-wide callbacks.
   app.use(['/api', '/clik'], (req, res, next) => (req.baseUrl === '/api' && /^\/mpesa\/(callback|c2b)\//.test(req.path) ? next() : needTenant(req, res, next)));
+  // Any change a company makes (a reservation, a stage, a price) reaches its Clik listings shortly.
+  app.use('/api', (req, res, next) => {
+    if (req.method !== 'GET' && req.tenant) res.on('finish', () => res.statusCode < 400 && clik.nudge(req.tenant.id));
+    next();
+  });
 
   // GOOGLE_MAPS_API_KEY is a browser key (Map Tiles API only, restricted to this site's address), so it is safe to hand to the page.
   app.get('/api/brand', wrap(async (req) => ({
@@ -455,6 +460,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   // Clik (staff): sync listings, see connected customers, offer a deal, and chat on it.
   app.post('/api/admin/clik/sync', wrap((req) => clik.syncListings(req.tenant)));
+  app.get('/api/admin/clik/listings', wrap((req) => clik.syncStatus(req.tenant)));
   app.get('/api/admin/clik/customers', wrap((req) => clik.customers(req.tenant)));
   app.post('/api/admin/clik/offers', wrap(async (req) => {
     const b = req.body || {};
