@@ -326,6 +326,58 @@ CREATE TABLE IF NOT EXISTS deal_changes (
 CREATE INDEX IF NOT EXISTS deal_changes_deal ON deal_changes (tenant_id, deal_id);
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS consent_at TIMESTAMPTZ;                -- agreed to be contacted and to the privacy notice
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS consent_where TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS tenancies (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  ref TEXT NOT NULL UNIQUE,                      -- TN…: the tenant's reference (and Paybill account, later)
+  plot_id TEXT NOT NULL,
+  customer_id BIGINT NOT NULL,
+  rent INTEGER NOT NULL,
+  deposit INTEGER NOT NULL DEFAULT 0,
+  due_day INTEGER NOT NULL DEFAULT 1,
+  start_on DATE NOT NULL,
+  end_on DATE,
+  status TEXT NOT NULL,                          -- active | ended
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (tenant_id, plot_id) REFERENCES plots(tenant_id, id),
+  FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)
+);
+CREATE TABLE IF NOT EXISTS rent_charges (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  tenancy_id BIGINT NOT NULL REFERENCES tenancies(id),
+  period TEXT NOT NULL,                          -- YYYY-MM
+  amount INTEGER NOT NULL,
+  due_on DATE NOT NULL,
+  UNIQUE (tenancy_id, period)
+);
+CREATE TABLE IF NOT EXISTS rent_payments (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  tenancy_id BIGINT NOT NULL REFERENCES tenancies(id),
+  amount INTEGER NOT NULL,
+  method TEXT NOT NULL,
+  receipt TEXT NOT NULL,
+  paid_on DATE NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, receipt)
+);
+CREATE TABLE IF NOT EXISTS repairs (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  tenancy_id BIGINT REFERENCES tenancies(id),
+  plot_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'normal',       -- low | normal | urgent
+  status TEXT NOT NULL,                          -- open | in_progress | done
+  reported_by TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS privacy_requests (
   id BIGSERIAL PRIMARY KEY,
   tenant_id TEXT NOT NULL,

@@ -27,6 +27,7 @@ import * as documents from './documents.js';
 import * as messages from './messages.js';
 import * as plans from './plans.js';
 import * as privacy from './privacy.js';
+import * as lettings from './lettings.js';
 import { campaignLabel } from './campaign.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -415,6 +416,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return deal;
   }
   app.get('/api/account', limit('account', 30, 60000), wrap(async (req) => sales.dealSummary(await buyerDeal(req))));
+  // Tenants: their rent ledger and repairs, with their tenancy reference and phone.
+  app.post('/api/tenancy', limit('account', 30, 60000), wrap(async (req) => { const r = await lettings.forTenant(req.tenant.id, req.body?.ref, req.body?.phone); delete r._id; return r; }));
+  app.post('/api/tenancy/repairs', limit('repair', 6, 60000), wrap(async (req) => {
+    const r = await lettings.forTenant(req.tenant.id, req.body?.ref, req.body?.phone);
+    return lettings.reportRepair(req.tenant.id, r._id, req.body || {}, 'tenant');
+  }));
   // The buyer's own data: a copy, stop messages, ask to be deleted.
   app.post('/api/account/privacy/export', limit('account', 30, 60000), async (req, res) => {
     try {
@@ -740,6 +747,27 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     await audit.fromReq(req, 'message.send', String(req.params.id), { kind: req.body?.kind || 'custom', channel: req.body?.channel });
     return r;
   }));
+
+  // Lettings: tenancies, rent ledger, repairs. Staff record rent payments; no money moves through Kweli.
+  app.get('/api/admin/lettings', wrap(async (req) => ({ tenancies: await lettings.list(req.tenant.id), lettable: await lettings.lettable(req.tenant.id), repairs: await lettings.repairs(req.tenant.id) })));
+  app.post('/api/admin/lettings', wrap(async (req) => {
+    const r = await lettings.create(req.tenant.id, req.body || {}, req.user.name || req.user.email);
+    await audit.fromReq(req, 'tenancy.create', r.ref, { plotId: req.body?.plotId });
+    return r;
+  }));
+  app.get('/api/admin/lettings/:id', wrap((req) => lettings.ledger(req.tenant.id, req.params.id)));
+  app.post('/api/admin/lettings/:id/payments', wrap(async (req) => {
+    const r = await lettings.recordPayment(req.tenant.id, req.params.id, req.body || {}, req.user.name || req.user.email);
+    await audit.fromReq(req, 'tenancy.payment', String(req.params.id), { amount: req.body?.amount, receipt: req.body?.receipt });
+    return r;
+  }));
+  app.post('/api/admin/lettings/:id/end', wrap(async (req) => {
+    const r = await lettings.end(req.tenant.id, req.params.id, req.body || {});
+    await audit.fromReq(req, 'tenancy.end', String(req.params.id), { endOn: req.body?.endOn });
+    return r;
+  }));
+  app.post('/api/admin/lettings/:id/repairs', wrap((req) => lettings.reportRepair(req.tenant.id, req.params.id, req.body || {}, req.user.name || req.user.email)));
+  app.patch('/api/admin/repairs/:id', wrap((req) => lettings.updateRepair(req.tenant.id, req.params.id, req.body || {})));
 
   // Privacy requests from buyers, handled by owners.
   app.get('/api/admin/privacy', wrap((req) => privacy.requests(req.tenant.id)));

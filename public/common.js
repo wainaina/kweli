@@ -7,6 +7,7 @@ export const dateTime = (iso) => (iso ? new Date(iso).toLocaleString('en-KE', { 
 /** One icon set for the whole site: simple stroke icons that take the text colour. */
 const PATHS = {
   message: '<path d="M4 5h16v11H8l-4 4z"/>',
+  key: '<circle cx="8" cy="14" r="4"/><path d="M11 11l9-9M17 5l2 2M15 7l2 2"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 6.5L12 13l8.5-6.5"/>',
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',

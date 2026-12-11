@@ -15,7 +15,7 @@ function login(error = '') {
         <div class="row" style="margin:1.1rem 0 .2rem;color:var(--muted)"><hr style="flex:1;border:0;border-top:1px solid var(--line)"><span class="xs">or open one booking</span><hr style="flex:1;border:0;border-top:1px solid var(--line)"></div>` : ''}
       <p class="muted small">Enter the booking reference from your receipt and the phone number you booked with.</p>
       <form id="login">
-        <label for="l-ref">Booking reference</label><input id="l-ref" name="ref" required autocomplete="off" style="text-transform:uppercase" placeholder="e.g. SPAB12CD" />
+        <label for="l-ref">Booking or tenancy reference</label><input id="l-ref" name="ref" required autocomplete="off" style="text-transform:uppercase" placeholder="e.g. SPAB12CD" />
         <label for="l-phone">Phone number</label><input id="l-phone" name="phone" required inputmode="tel" autocomplete="tel" />
         <div class="error" role="alert">${esc(error)}</div>
         <button class="btn btn-block" type="submit">Open my account</button>
@@ -28,7 +28,40 @@ function login(error = '') {
   };
 }
 
+async function loadTenancy() {
+  let t;
+  try {
+    t = await api('/api/tenancy', { method: 'POST', body: creds });
+  } catch (e) {
+    sessionStorage.removeItem('pv-account');
+    return login(e.message);
+  }
+  sessionStorage.setItem('pv-account', JSON.stringify(creds));
+  $('page').innerHTML = `
+    <div class="muted small">${esc(t.project)} · tenancy ${esc(t.ref)}</div>
+    <h1>${esc(t.unit)}</h1>
+    <div class="figures"><div class="figure"><b>${esc(kes(t.rent))}</b><span>Rent a month, due on day ${t.dueDay}</span></div>
+      <div class="figure"><b style="color:${t.arrears ? 'var(--bad)' : 'inherit'}">${esc(kes(t.arrears))}</b><span>Overdue</span></div>
+      <div class="figure"><b>${esc(kes(t.balance))}</b><span>Balance</span></div></div>
+    ${brand.paybill ? `<p class="small">Pay with M-Pesa Paybill <b>${esc(brand.paybill)}</b>, account <b>${esc(t.ref)}</b>, then keep the M-Pesa message: we record it here.</p>` : ''}
+    <h3 style="margin-top:1rem">Rent</h3><div class="card" style="overflow:auto"><table><tbody>${t.lines.map((x) => `<tr><td class="small">${esc(date(x.date))}</td><td>${esc(x.what)}</td><td class="num">${x.charge ? esc(kes(x.charge)) : `−${esc(kes(x.paid))}`}</td><td class="num muted">${esc(kes(x.balance))}</td></tr>`).join('')}</tbody></table></div>
+    <h3 style="margin-top:1rem">Repairs</h3><div class="card">
+      ${t.repairs.map((r) => `<div class="small">${esc(date(r.created_at))}: <b>${esc(r.title)}</b> · ${esc({ open: 'Reported', in_progress: 'Being fixed', done: 'Fixed' }[r.status] || r.status)}${r.note ? ` · ${esc(r.note)}` : ''}</div>`).join('') || '<p class="small muted">Nothing reported.</p>'}
+      ${t.status === 'active' ? `<form id="repform" style="margin-top:.6rem"><label for="rp-title">What needs fixing?</label><input id="rp-title" name="title" required maxlength="120">
+        <label for="rp-details">Details (optional)</label><textarea id="rp-details" name="details" rows="2" maxlength="2000"></textarea>
+        <label class="check"><input type="checkbox" name="urgent"> <span class="small">Urgent (water, power, security)</span></label>
+        <button class="btn btn-sm" style="margin-top:.4rem">Report it</button></form>` : ''}</div>
+    <p class="small" style="margin-top:1.2rem"><a href="#" id="logout">Not you? Switch</a></p>`;
+  $('logout').onclick = (e) => { e.preventDefault(); sessionStorage.removeItem('pv-account'); creds = null; login(); };
+  if ($('repform')) $('repform').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    try { await api('/api/tenancy/repairs', { method: 'POST', body: { ...creds, title: f.title, details: f.details, priority: f.urgent ? 'urgent' : 'normal' } }); toast('Reported. We will be in touch.', 'ok'); loadTenancy(); } catch (err) { toast(err.message, 'error'); }
+  };
+}
+
 async function load() {
+  if (/^TN/i.test(String(creds.ref || '').trim())) return loadTenancy();
   let a;
   try {
     a = await api(`/api/account?ref=${encodeURIComponent(creds.ref)}&phone=${encodeURIComponent(creds.phone)}`);

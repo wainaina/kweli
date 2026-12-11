@@ -5,6 +5,7 @@ import { renderStock } from './admin-stock.js';
 import { renderReports } from './admin-reports.js';
 import { renderMessages, messageBox } from './admin-messages.js';
 import { changeBox, changeRows, wireDecisions } from './admin-changes.js';
+import { renderLettings } from './admin-lettings.js';
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -109,6 +110,7 @@ const SECTIONS = [
   { id: 'visits', label: 'Site visits', icon: 'calendar' },
   { id: 'arrears', label: 'Arrears', icon: 'alert' },
   { id: 'stock', label: 'Projects and prices', icon: 'home' },
+  { id: 'lettings', label: 'Lettings', icon: 'key' },
   { id: 'captures', label: 'Walk-throughs', icon: 'camera' },
   { id: 'share', label: 'Share and ads', icon: 'megaphone' },
   { id: 'reports', label: 'Reports', icon: 'chart' },
@@ -200,6 +202,7 @@ function render() {
   else if (tab === 'plan') renderPlan();
   else if (tab === 'activity') renderActivity();
   else if (tab === 'clik') renderClik();
+  else if (tab === 'lettings') renderLettings({ token: () => token, canEdit, body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else if (tab === 'messages') renderMessages({ token: () => token, isOwner: () => me?.role === 'owner', canEdit, body: $('tabbody'), note: (t) => ($('tabnote').textContent = t), openDeal: (id) => openDeal(id) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else if (tab === 'reports') renderReports({ token: () => token, isOwner: () => me?.role === 'owner', body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else if (tab === 'stock') renderStock({ token: () => token, canEdit, isOwner: () => me?.role === 'owner', body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));

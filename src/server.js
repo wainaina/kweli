@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import * as messages from './messages.js';
+import * as lettings from './lettings.js';
 import express from 'express';
 import path from 'node:path';
 import { init, db, embeddedPath, serverPidFile } from './db.js';
@@ -36,6 +37,9 @@ compute.startDispatcher();
 
 // Clik webhooks that failed to apply (Clik unreachable, say) are retried every minute, up to 5 times.
 setInterval(() => clikWebhooks.drain(), 60000).unref();
+// Rent charges for each month of each tenancy, once the month starts.
+setInterval(() => lettings.chargeAll().catch((e) => console.error('[lettings]', e.message)), 3600000).unref();
+lettings.chargeAll().catch(() => {});
 // Automatic SMS and email to buyers (simulated: see src/messages.js).
 setInterval(() => messages.run().then((n) => n && console.log(`[messages] ${n} message(s) to the outbox (simulated)`)).catch((e) => console.error('[messages]', e.message)), 5 * 60000).unref();
 
