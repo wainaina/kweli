@@ -25,6 +25,8 @@ function int(v, label, min, max) {
 }
 
 /** Units whose sale is under way can't be withdrawn or put back by hand. */
+/** A unit whose price is agreed: reserved, sold or let, or with a sale under way. */
+const locked = async (tenantId, u) => !['available', 'not_for_sale'].includes(u.status) || Boolean(await db.get(LIVE_DEAL, [tenantId, u.id]));
 const LIVE_DEAL = "SELECT 1 FROM deals WHERE tenant_id = ? AND plot_id = ? AND stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost') LIMIT 1";
 
 export async function list(tenantId) {
@@ -88,10 +90,12 @@ export async function updateUnit(tenantId, plotId, b = {}) {
   const next = {};
   if (b.price !== undefined) {
     next.price = money(b.price, 'price');
-    if (next.price !== u.price && (!['available', 'not_for_sale'].includes(u.status) || await db.get(LIVE_DEAL, [tenantId, u.id]))) throw new SalesError('This unit is reserved, sold or let: its sale keeps the agreed price');
   }
   if (b.rent_monthly !== undefined) next.rent_monthly = money(b.rent_monthly, 'monthly rent', { nullable: true });
   if (b.nightly_rate !== undefined) next.nightly_rate = money(b.nightly_rate, 'nightly rate', { nullable: true });
+  if (['price', 'rent_monthly', 'nightly_rate'].some((k) => k in next && String(next[k] ?? '') !== String(u[k] ?? '')) && await locked(tenantId, u)) {
+    throw new SalesError('This unit is reserved, sold or let: it keeps the agreed price and rent');
+  }
   if (b.size_label !== undefined) next.size_label = str(b.size_label, 80);
   if (b.area_m2 !== undefined) { next.area_m2 = Number(b.area_m2); if (!(next.area_m2 > 0 && next.area_m2 < 10_000_000)) throw new SalesError('Check the area'); }
   for (const k of ['unit_type', 'aspect', 'frontage', 'title_no']) if (b[k] !== undefined) next[k] = str(b[k], k === 'frontage' ? 200 : 80);
@@ -126,7 +130,9 @@ export async function bulkPrice(tenantId, projectId, { which = {}, change = {}, 
   let units = await db.all(`SELECT id, number, unit_type, status, price, rent_monthly FROM plots WHERE tenant_id = ? AND project_id = ? ORDER BY number`, [tenantId, p.id]);
   if (Array.isArray(which.ids) && which.ids.length) { const ids = new Set(which.ids.map(String)); units = units.filter((u) => ids.has(u.id)); }
   if (which.unitType) units = units.filter((u) => u.unit_type === which.unitType);
-  if (which.status !== 'all') units = units.filter((u) => u.status === 'available' || u.status === 'not_for_sale');
+  units = units.filter((u) => u.status === 'available' || u.status === 'not_for_sale');
+  const live = new Set((await db.all("SELECT DISTINCT plot_id FROM deals WHERE tenant_id = ? AND plot_id IS NOT NULL AND stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost')", [tenantId])).map((r) => r.plot_id));
+  units = units.filter((u) => !live.has(u.id));
   units = units.filter((u) => u[field] != null);
   if (!units.length) throw new SalesError('No units match');
   const rows = units.map((u) => {
@@ -149,8 +155,8 @@ const COLS = ['number', 'unit_type', 'size_label', 'area_m2', 'price', 'rent_mon
 const cell = (v) => {
   const s = v == null ? '' : String(v);
   // Quote when needed; a leading = + - @ would run as a formula in Excel.
-  const safe = /^[=+\-@]/.test(s) && !/^-?\d/.test(s) ? `'${s}` : s;
-  return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  const safe = /^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s) ? `'${s}` : s;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 };
 export const toCsv = (rows, cols) => [cols.join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\r\n') + '\r\n';
 
@@ -189,6 +195,10 @@ export async function importPriceList(tenantId, projectId, text, { apply = false
       continue;
     }
     const diff = Object.fromEntries(Object.entries(c).filter(([k, v]) => String(u[k] ?? '') !== String(v ?? '')).map(([k, v]) => [k, { from: u[k], to: v }]));
+    if (['price', 'rent_monthly', 'nightly_rate'].some((k) => k in diff) && await locked(tenantId, u)) {
+      problems.push(`Line ${line}: unit ${u.number} is reserved, sold or let, so its price and rent stay as agreed`);
+      continue;
+    }
     if (Object.keys(diff).length) changes.push({ id: u.id, number: u.number, diff });
   }
   if (apply) {

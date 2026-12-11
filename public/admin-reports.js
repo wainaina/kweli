@@ -44,7 +44,7 @@ export async function renderReports(c, months = 12, project = '') {
         <td>${ctx.isOwner() ? `<input class="stk-num" type="number" min="0" max="20" step="0.25" value="${p.rate}" data-rate="${p.id}" aria-label="Commission % for ${esc(p.name)}" style="width:5.5rem"> %` : `${p.rate}%`}</td>
         <td><b>${esc(kes(p.commission))}</b></td></tr>`).join('')}
       <tr class="muted"><td>Not assigned</td><td>${ag.unassigned.leads}</td><td>${ag.unassigned.sales}</td><td colspan="3"></td></tr></tbody></table>
-      <p class="xs muted">Sales and leads are counted for whoever looks after the lead (set on each lead). Commission is the rate on the price of each sale once its deposit is paid. These figures cover all projects.</p></div>
+      <p class="xs muted">Leads count for whoever looks after them now; a sale counts for whoever looked after it when it was reserved (an owner can move it). Commission is the rate on the price of each sale once its deposit is paid. These figures cover all projects.</p></div>
     <div class="card" style="margin-top:1rem"><h3>Download for Excel</h3>
       ${ctx.isOwner() ? `<div class="rp-dl">${EXPORTS.map(([k, label, note]) => `<div><button class="btn btn-ghost btn-sm" data-dl="${k}">${esc(label)} (CSV)</button><div class="xs muted">${esc(note)}</div></div>`).join('')}</div>`
         : '<p class="small muted">Downloads include customers\' phone numbers, so only an owner can make them.</p>'}

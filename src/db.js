@@ -283,6 +283,8 @@ ALTER TABLE deals ADD COLUMN IF NOT EXISTS campaign TEXT NOT NULL DEFAULT '';
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS assigned_to BIGINT;                        -- staff_users.id looking after the lead
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS follow_up_on DATE;                         -- next call or task
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS follow_up_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS sold_by BIGINT;                            -- staff_users.id credited with the sale (commission), set at reservation
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS deposit_days INTEGER;                      -- days to pay the deposit, fixed at reservation
 ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS commission_pct NUMERIC(5,2) NOT NULL DEFAULT 0;  -- % of the price on sales they look after         -- JSON utm tags of the ad or link that brought the lead (campaign.js)
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS share TEXT NOT NULL DEFAULT '{}';       -- JSON listing page: headline, summary, photo, card, cardKey
 CREATE UNIQUE INDEX IF NOT EXISTS deals_clik_deal ON deals (tenant_id, clik_deal) WHERE clik_deal <> '';

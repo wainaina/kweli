@@ -7,7 +7,7 @@ import { toCsv } from './inventory.js';
 import { campaignLabel } from './campaign.js';
 
 const SOLD = ['reserved', 'deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
-const day = (d) => (d ? new Date(d).toISOString().slice(0, 10) : '');
+const day = (d) => (d ? new Date(d).toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' }) : '');
 const stageLabel = (s) => STAGES.find((x) => x.id === s)?.label || s;
 const METHOD = { mpesa_stk: 'M-Pesa (prompt)', mpesa_paybill: 'M-Pesa Paybill', bank: 'Bank', cash: 'Cash' };
 
@@ -52,15 +52,16 @@ export async function agents(tenantId, months = 12) {
   const rows = await db.all(
     `SELECT s.id, s.name, s.email, s.role, s.commission_pct::float AS rate,
        (SELECT count(*) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.assigned_to = s.id AND d.created_at >= ${since})::int AS leads,
-       (SELECT count(*) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.assigned_to = s.id AND d.reserved_at >= ${since} AND d.stage IN (${SOLD.map(() => '?').join(',')}))::int AS sales,
-       (SELECT COALESCE(sum(d.price), 0) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.assigned_to = s.id AND d.reserved_at >= ${since} AND d.stage IN (${SOLD.map(() => '?').join(',')}))::bigint AS sold,
-       (SELECT COALESCE(sum(d.price), 0) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.assigned_to = s.id AND d.reserved_at >= ${since} AND d.stage IN (${EARNED.map(() => '?').join(',')}))::bigint AS earned_on
+       (SELECT count(*) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.sold_by = s.id AND d.reserved_at >= ${since} AND d.stage IN (${SOLD.map(() => '?').join(',')}))::int AS sales,
+       (SELECT COALESCE(sum(d.price), 0) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.sold_by = s.id AND d.reserved_at >= ${since} AND d.stage IN (${SOLD.map(() => '?').join(',')}))::bigint AS sold,
+       (SELECT COALESCE(sum(d.price), 0) FROM deals d WHERE d.tenant_id = s.tenant_id AND d.sold_by = s.id AND d.reserved_at >= ${since} AND d.stage IN (${EARNED.map(() => '?').join(',')}))::bigint AS earned_on
      FROM staff_users s WHERE s.tenant_id = ? AND s.role <> 'viewer' ORDER BY s.name, s.email`,
     [...SOLD, ...SOLD, ...EARNED, tenantId]);
   const none = await db.get(
     `SELECT count(*) FILTER (WHERE created_at >= ${since})::int AS leads,
        count(*) FILTER (WHERE reserved_at >= ${since} AND stage IN (${SOLD.map(() => '?').join(',')}))::int AS sales
      FROM deals WHERE tenant_id = ? AND assigned_to IS NULL`, [...SOLD, tenantId]);
+  // (Sales with no one credited are counted under "Not assigned" by who looks after them now.)
   return {
     people: rows.map((r) => ({ id: r.id, name: r.name || r.email, role: r.role, rate: r.rate, leads: r.leads, sales: r.sales, sold: Number(r.sold),
       commission: Math.round((Number(r.earned_on) * r.rate) / 100) })),

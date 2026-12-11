@@ -87,7 +87,7 @@ function projectView(p) {
         ${own ? `<td><input type="checkbox" data-pick value="${esc(u.id)}" aria-label="Select ${esc(u.number)}"></td>` : ''}
         <td><b>${esc(u.number)}</b></td><td class="small">${esc(u.unit_type || '')}${u.unit_type && u.size_label ? ' · ' : ''}${esc(u.size_label)}</td>
         <td>${own && ['available', 'not_for_sale'].includes(u.status) && !u.in_deal ? `<input class="stk-num" data-f="price" type="number" min="0" value="${u.price}" aria-label="Price of ${esc(u.number)}">` : esc(kes(u.price))}</td>
-        ${lets ? `<td>${own ? `<input class="stk-num" data-f="rent_monthly" type="number" min="0" value="${u.rent_monthly ?? ''}" placeholder="—" aria-label="Rent of ${esc(u.number)}">` : esc(u.rent_monthly == null ? '—' : kes(u.rent_monthly))}</td>` : ''}
+        ${lets ? `<td>${own && ['available', 'not_for_sale'].includes(u.status) && !u.in_deal ? `<input class="stk-num" data-f="rent_monthly" type="number" min="0" value="${u.rent_monthly ?? ''}" placeholder="—" aria-label="Rent of ${esc(u.number)}">` : esc(u.rent_monthly == null ? '—' : kes(u.rent_monthly))}</td>` : ''}
         <td><span class="badge b-${esc(u.status)}">${esc(UNIT[u.status] || u.status)}</span>${u.in_deal ? ' <span class="xs muted">sale under way</span>' : ''}</td>
         <td>${own ? `<input data-f="title_no" value="${esc(u.title_no)}" style="width:9rem" aria-label="Title number of ${esc(u.number)}">` : esc(u.title_no)}</td>
         ${own ? `<td>${!u.in_deal && u.status === 'available' ? '<button class="btn btn-ghost btn-sm" data-off>Take off sale</button>' : !u.in_deal && u.status === 'not_for_sale' ? '<button class="btn btn-ghost btn-sm" data-on>Put on sale</button>' : ''}</td>` : ''}

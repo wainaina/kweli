@@ -124,3 +124,30 @@ test('a new project or phase from a CSV: preview, add, and the plan limits apply
   assert.equal(pub.plots.length, 2);
   assert.match((await req('POST', '/api/admin/projects', { ...body, lat: 40 })).body.error, /latitude/);
 });
+
+test('review fixes: a CSV import or rent edit leaves sold, reserved and let units alone; the deposit window is fixed at reservation', async () => {
+  const p = (await req('GET', '/api/admin/stock', undefined, view)).body.find((x) => x.id === land.id);
+  const avail = p.units.find((u) => u.status === 'available' && !u.in_deal);
+  const r = await h.request(MLI, 'POST', '/api/reservations', { body: { plotId: avail.id, months: 12, name: 'Locked Buyer (test)', phone: '0712000701' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const deal = await h.db.get('SELECT * FROM deals WHERE ref = ?', [r.body.ref]);
+  // Pay the booking fee by hand so the unit is reserved
+  const fee = await h.request(MLI, 'POST', `/api/admin/deals/${deal.id}/payments`, { token: own, body: { amount: deal.booking_fee, method: 'bank', receipt: 'BNK-LOCK-1' } });
+  assert.equal(fee.status, 200, JSON.stringify(fee.body));
+  const reserved = await h.db.get('SELECT stage, deposit_days FROM deals WHERE id = ?', [deal.id]);
+  assert.equal(reserved.stage, 'reserved');
+  assert.ok(reserved.deposit_days > 0);
+  const csv = `number,price\n${avail.number},${avail.price + 100000}\n`;
+  const prev = await req('POST', `/api/admin/projects/${land.id}/price-list`, { csv });
+  assert.equal(prev.status, 200, JSON.stringify(prev.body));
+  assert.equal(prev.body.changes.length, 0);
+  assert.match(prev.body.problems.join(' '), /reserved, sold or let/);
+  assert.equal((await req('PATCH', `/api/admin/units/${avail.id}`, { rent_monthly: 30000 })).status, 400);
+  // Shortening the project's window later doesn't make this buyer's deposit overdue
+  const sum1 = (await req('GET', `/api/admin/deals/${deal.id}`, undefined, view)).body;
+  await req('PATCH', `/api/admin/projects/${land.id}`, { reservation_days: 1 });
+  await h.db.run("UPDATE deals SET reserved_at = now() - interval '3 days' WHERE id = ?", [deal.id]);
+  const sum2 = (await req('GET', `/api/admin/deals/${deal.id}`, undefined, view)).body;
+  assert.equal(sum2.arrears, 0, 'deposit still within the window agreed at reservation');
+  void sum1;
+});

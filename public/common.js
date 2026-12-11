@@ -86,6 +86,21 @@ export async function loadBrand() {
   return b;
 }
 
+/** Open an HTML document fetched with POST or a staff token in a new tab (the tab must open on the click). */
+export async function openDocument(url, opts = {}) {
+  const w = window.open('', '_blank');
+  try {
+    const res = await fetch(url, opts);
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Could not open that document');
+    const href = URL.createObjectURL(new Blob([await res.text()], { type: 'text/html' }));
+    if (w) w.location = href; else location.href = href;
+    setTimeout(() => URL.revokeObjectURL(href), 60000);
+  } catch (e) {
+    if (w) w.close();
+    throw e;
+  }
+}
+
 export function toast(msg, kind = 'info') {
   const t = document.createElement('div');
   t.className = `toast toast-${kind}`;

@@ -15,7 +15,7 @@ export const TEMPLATES = {
       reservation: ['Reservation', 'The buyer pays the 10% deposit; Clik holds it until the sale agreement.', 'buyer'],
       land_search: ['Official land search', 'A clear official search of the title, recorded and confirmed.', 'seller'],
       sale_agreement: ['Sale agreement', 'The buyer confirms the signed sale agreement.', 'buyer'],
-      installments: ['Instalments', 'The balance, in three instalments.', 'buyer'],
+      installments: ['Installments', 'The balance, in three installments.', 'buyer'],
       lcb_consent: ['Land Control Board consent', 'The seller confirms the Board has consented.', 'seller'],
       transfer: ['Transfer', 'The title is transferred and the buyer confirms.', 'buyer'],
     },

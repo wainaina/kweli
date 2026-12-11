@@ -97,7 +97,7 @@ test('commission: the owner sets a rate; it is earned on sales looked after once
   // A sale looked after by them with the deposit paid
   const deal = await h.db.get("SELECT id FROM deals WHERE tenant_id = 'mlima' ORDER BY id DESC LIMIT 1");
   deal.price = 1234000;
-  await h.db.run("UPDATE deals SET assigned_to = ?, stage = 'deposit_paid', price = ?, reserved_at = now() WHERE id = ?", [salesUser.id, deal.price, deal.id]);
+  await h.db.run("UPDATE deals SET assigned_to = ?, sold_by = ?, stage = 'deposit_paid', price = ?, reserved_at = now() WHERE id = ?", [salesUser.id, salesUser.id, deal.price, deal.id]);
   const r = (await h.request(MLI, 'GET', '/api/admin/reports/agents?months=1', { token: sales })).body;
   const me = r.people.find((p) => p.id === salesUser.id);
   assert.equal(me.rate, 2.5);
@@ -106,4 +106,23 @@ test('commission: the owner sets a rate; it is earned on sales looked after once
   assert.equal((await h.request(SAV, 'PUT', `/api/admin/staff/${salesUser.id}/commission`, { token: savOwner, body: { rate: 1 } })).status, 404);
   const csv = (await h.request(MLI, 'GET', '/api/admin/exports/agents.csv', { token: own })).body;
   assert.match(csv, /^name,role,leads,sales,sold,rate,commission\r\n/);
+});
+
+test('review fixes: only owners move a sale; real dates only; CSV cells starting with - are made harmless', async () => {
+  const salesUser = team.find((u) => u.role === 'sales');
+  const ownerUser = team.find((u) => u.role === 'owner');
+  const deal = await h.db.get("SELECT id FROM deals WHERE tenant_id = 'mlima' AND stage = 'deposit_paid' ORDER BY id DESC LIMIT 1");
+  const r = await h.request(MLI, 'POST', `/api/admin/deals/${deal.id}/follow-up`, { token: sales, body: { assignedTo: String(ownerUser.id) } });
+  assert.equal(r.status, 403);
+  assert.equal((await h.request(MLI, 'POST', `/api/admin/deals/${deal.id}/follow-up`, { token: sales, body: { followUpOn: day(2) } })).status, 200, 'sales can still set a call-back');
+  assert.equal((await h.request(MLI, 'POST', `/api/admin/deals/${deal.id}/follow-up`, { token: own, body: { assignedTo: String(ownerUser.id) } })).status, 200);
+  assert.equal(String((await h.db.get('SELECT sold_by FROM deals WHERE id = ?', [deal.id])).sold_by), String(ownerUser.id), 'the sale moves with it');
+  assert.match((await h.request(MLI, 'POST', `/api/admin/deals/${deal.id}/follow-up`, { token: own, body: { followUpOn: '2026-02-31' } })).body.error, /date/);
+  const { toCsv } = await import('../src/inventory.js');
+  const csv = toCsv([{ a: "-1+cmd|' /C calc'!A0", b: -12.5, c: '\tx', d: 'a\rb' }], ['a', 'b', 'c', 'd']);
+  assert.match(csv, /^a,b,c,d\r\n'-1\+cmd/);
+  assert.match(csv, /,-12\.5,/);
+  assert.match(csv, /,'\tx,/);
+  assert.match(csv, /,"a\rb"\r\n$/);
+  void salesUser;
 });

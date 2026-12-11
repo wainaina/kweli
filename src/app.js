@@ -23,6 +23,7 @@ import * as compute from './compute.js';
 import * as listings from './listing-pages.js';
 import * as inventory from './inventory.js';
 import * as reports from './reports.js';
+import * as documents from './documents.js';
 import { campaignLabel } from './campaign.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -403,6 +404,16 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return deal;
   }
   app.get('/api/account', limit('account', 30, 60000), wrap(async (req) => sales.dealSummary(await buyerDeal(req))));
+  // Receipts, statement and allotment letter as printable pages. POST so the phone number stays out of URLs.
+  app.post('/api/account/documents', limit('account', 30, 60000), wrap(async (req) => documents.available(await buyerDeal(req))));
+  app.post('/api/account/documents/:kind', limit('account', 30, 60000), async (req, res) => {
+    try {
+      const html = await documents.render(req.tenant, await buyerDeal(req), req.params.kind, { paymentId: req.body?.payment, base: origin(req) });
+      res.set('Cache-Control', 'no-store').type('html').send(html);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
 
   app.post('/api/account/pay', limit('pay', 6, 60000), wrap(async (req) => {
     const deal = await buyerDeal(req);
@@ -678,6 +689,22 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return r;
   }));
 
+  // Documents for a deal, for staff to print or send.
+  const staffDeal = async (req) => {
+    const deal = await db.get('SELECT * FROM deals WHERE tenant_id = ? AND id = ?', [req.tenant.id, Number(req.params.id) || 0]);
+    if (!deal) throw new sales.SalesError('Deal not found', 404);
+    return deal;
+  };
+  app.get('/api/admin/deals/:id/documents', wrap(async (req) => documents.available(await staffDeal(req))));
+  app.get('/api/admin/deals/:id/documents/:kind', async (req, res) => {
+    try {
+      const html = await documents.render(req.tenant, await staffDeal(req), req.params.kind, { paymentId: req.query.payment, base: origin(req) });
+      res.set('Cache-Control', 'no-store').type('html').send(html);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
+
   // Reports for everyone signed in; CSV downloads (customers' contacts) for owners.
   app.get('/api/admin/reports', wrap((req) => reports.monthly(req.tenant.id, req.query.months)));
   app.get('/api/admin/reports/agents', wrap((req) => reports.agents(req.tenant.id, req.query.months)));
@@ -704,7 +731,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.get('/api/admin/follow-ups', wrap((req) => sales.followUps(req.tenant.id, { userId: req.query.mine === '1' ? req.user.id : null, days: req.query.days })));
   app.post('/api/admin/deals/:id/follow-up', wrap(async (req) => {
     const b = req.body || {};
-    const r = await sales.setFollowUp(req.tenant.id, req.params.id, { assignedTo: b.assignedTo, followUpOn: b.followUpOn, followUpNote: b.followUpNote }, req.user.name || req.user.email);
+    const r = await sales.setFollowUp(req.tenant.id, req.params.id, { assignedTo: b.assignedTo, followUpOn: b.followUpOn, followUpNote: b.followUpNote }, req.user.name || req.user.email, req.user.role);
     await audit.fromReq(req, 'deal.follow_up', String(req.params.id), { assignedTo: b.assignedTo ?? null, followUpOn: b.followUpOn ?? null });
     return r;
   }));

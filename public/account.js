@@ -1,4 +1,4 @@
-import { api, esc, kes, date, planLabel, loadBrand, toast, paymentPrompt, icon } from './common.js';
+import { api, esc, kes, date, planLabel, loadBrand, toast, paymentPrompt, icon, openDocument } from './common.js';
 import { timelineHtml, chatHtml, scrollChat, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -81,9 +81,20 @@ function render(a) {
       <thead><tr><th>Date</th><th>Method</th><th>Receipt</th><th class="num">Amount</th><th>Status</th></tr></thead>
       <tbody>${a.payments.length ? a.payments.map((p) => `<tr><td>${esc(date(p.completed_at || p.created_at))}</td><td>${esc(p.method.replace('mpesa_stk', 'M-Pesa').replace('mpesa_paybill', 'M-Pesa Paybill'))}</td><td>${esc(p.receipt || '—')}</td><td class="num">${esc(kes(p.amount))}</td><td class="${p.status === 'success' ? 'st-paid' : p.status === 'failed' ? 'st-overdue' : ''}">${esc(p.status)}</td></tr>`).join('') : '<tr><td colspan="5" class="muted">No payments yet</td></tr>'}</tbody>
     </table></div>
-    <p style="margin-top:1rem"><button class="btn btn-ghost btn-sm" onclick="window.print()">Print statement</button></p>` : ''}
+    <div id="docs" class="row" style="margin-top:1rem;flex-wrap:wrap;gap:.4rem"></div>` : ''}
     ${a.visits.length ? `<h3 style="margin-top:1rem">Site visits</h3><div class="card">${a.visits.map((v) => `<div>${esc(date(v.visit_date))}, pickup at ${esc(v.pickup)} <span class="muted small">(${esc(v.status)})</span></div>`).join('')}</div>` : ''}
     <p class="small" style="margin-top:1.2rem"><a href="#" id="logout">Not you? Switch booking</a></p>`;
+  if ($('docs')) api('/api/account/documents', { method: 'POST', body: creds }).then((docs) => {
+    const items = [
+      docs.statement && ['statement', '', 'Statement of account'],
+      docs.allotment && ['allotment', '', 'Allotment letter'],
+      ...docs.receipts.map((r) => ['receipt', r.id, `Receipt ${r.no}`]),
+    ].filter(Boolean);
+    $('docs').innerHTML = items.map(([k, p, l]) => `<button class="btn btn-ghost btn-sm" data-doc="${k}" data-pay="${p}">${esc(l)}</button>`).join('');
+    $('docs').querySelectorAll('[data-doc]').forEach((b) => (b.onclick = () =>
+      openDocument(`/api/account/documents/${b.dataset.doc}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...creds, payment: b.dataset.pay || undefined }) })
+        .catch((e) => toast(e.message, 'error'))));
+  }).catch(() => {});
   $('logout').onclick = (e) => {
     e.preventDefault();
     sessionStorage.removeItem('pv-account');

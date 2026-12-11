@@ -44,7 +44,7 @@ const noun = (p = state.project, plot = state.plot) =>
 const visitWord = (p = state.project) => (p?.kind && p.kind !== 'land' ? 'viewing' : 'site visit');
 // Which Clik button a listing gets: Commit (buy land or a property), Rent (long let) or Book (by the night).
 const CLIK_BUTTON = {
-  commit: ['Commit with Clik', 'Make it a deal on Clik: the price, deposit and instalments, the official search and every step to the title, in one place.'],
+  commit: ['Commit with Clik', 'Make it a deal on Clik: the price, deposit and installments, the official search and every step to the title, in one place.'],
   rent: ['Rent with Clik', 'Make it a lease on Clik: the rent, the deposit and how you get it back, and the notice terms, in one place.'],
   book: ['Book with Clik', 'Book your nights on Clik and pay there; the house is ready when you arrive.'],
 };
@@ -309,7 +309,7 @@ function renderProjects() {
         <div class="spread"><span>From <span class="price">${esc(kes(p.from_price))}</span></span>
           <span class="small"><b>${p.available}</b> of ${p.total} available</span></div>
         ${p.completion ? `<div class="small"><b>${esc(p.completion)}</b></div>` : ''}
-        <div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on instalments)` : ', no interest'}</div>
+        <div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on installments)` : ', no interest'}</div>
       </article>`).join('')}`;
   document.querySelectorAll('[data-project]').forEach((el) => {
     el.addEventListener('click', () => openProject(el.dataset.project));
@@ -356,7 +356,7 @@ function renderApartmentSide(p) {
     </table>
     <ul class="amenities small">${p.amenities.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>
     <div class="card small"><b>Payment terms</b>
-      <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds an apartment for ${p.reservation_days} days. ${p.deposit_pct}% deposit, then cash or ${p.plans.filter(Boolean).join(' or ')} monthly instalments. Legal and sectional-title fees ${esc(kes(p.title_fee))}.</p></div>
+      <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds an apartment for ${p.reservation_days} days. ${p.deposit_pct}% deposit, then cash or ${p.plans.filter(Boolean).join(' or ')} monthly installments. Legal and sectional-title fees ${esc(kes(p.title_fee))}.</p></div>
     ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
     <button class="btn btn-accent btn-block" id="visitbtn" style="margin-top:.6rem">Book an in-person viewing</button>`;
   $('back').onclick = backToAll;
@@ -501,7 +501,7 @@ async function renderDrawer() {
         ${project.plans.map((m) => `<button data-months="${m}" aria-pressed="${m === state.months}">${esc(planLabel(m))}</button>`).join('')}
       </div>
       <div class="figures">
-        <div class="figure"><b>${esc(kes(q.price))}</b><span>${q.months ? 'Instalment price' : 'Cash price'}</span></div>
+        <div class="figure"><b>${esc(kes(q.price))}</b><span>${q.months ? 'Installment price' : 'Cash price'}</span></div>
         <div class="figure"><b>${esc(kes(q.months ? q.deposit : q.price))}</b><span>${q.months ? `${project.deposit_pct}% deposit` : `Pay within 30 days`}</span></div>
         ${q.months ? `<div class="figure"><b>${esc(kes(q.monthly))}</b><span>per month × ${q.months}</span></div>` : ''}
         <div class="figure"><b>${esc(kes(q.titleFee))}</b><span>${isApt() ? 'Legal and sectional-title fees' : isRow() ? 'Legal and title fees' : 'Title processing fee'}</span></div>

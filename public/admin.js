@@ -1,4 +1,4 @@
-import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast, icon } from './common.js';
+import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast, icon, openDocument } from './common.js';
 import { renderCaptures } from './admin-captures.js';
 import { renderShare } from './admin-share.js';
 import { renderStock } from './admin-stock.js';
@@ -95,7 +95,7 @@ function kpis() {
     <div class="card kpi"><b>${leads}</b><span>Open leads</span></div>
     <div class="card kpi"><b>${esc(kes(data.collected30))}</b><span>Collected, last 30 days</span></div>
     <div class="card kpi"><b>${esc(kes(receivable))}</b><span>Still to collect on open sales</span></div>
-    <div class="card kpi"><b style="color:${arrears ? 'var(--bad)' : 'inherit'}">${esc(kes(arrears))}</b><span>Overdue instalments</span></div>
+    <div class="card kpi"><b style="color:${arrears ? 'var(--bad)' : 'inherit'}">${esc(kes(arrears))}</b><span>Overdue installments</span></div>
   </div>`;
 }
 
@@ -320,6 +320,7 @@ async function openDeal(id) {
     </details>` : ''}
     ${d.schedule.length && !onClik ? `<details><summary>Payment schedule</summary><table>${d.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td><td class="st-${esc(r.status)}">${esc(r.status)}</td></tr>`).join('')}</table></details>` : ''}
     ${onClik && !d.payments.length ? '' : `<details ${d.payments.length ? 'open' : ''}><summary>Payments in Kweli (${d.payments.length})</summary><table>${d.payments.map((p) => `<tr><td>${esc(date(p.completed_at || p.created_at))}</td><td>${esc(p.method)}</td><td>${esc(p.receipt || '')}</td><td class="num">${esc(kes(p.amount))}</td><td>${esc(p.status)}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>'}</table></details>`}
+    <div id="docs" class="row" style="flex-wrap:wrap;gap:.4rem;margin:.6rem 0"></div>
     <h4 style="margin-top:.8rem">Activity</h4>
     ${canEdit() ? `<form id="note" class="row"><input name="note" aria-label="Add a note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>` : ''}
     <div class="events">${d.events.map((e) => `<div><span class="muted small">${esc(date(e.created_at))}</span> <b>${esc(e.kind)}</b> ${esc(e.note)}</div>`).join('')}</div>`;
@@ -336,6 +337,17 @@ async function openDeal(id) {
   $('mclose').onclick = () => closeModal(opener);
   $('mclose').focus();
   if (d.clikDeal) renderClikPart(id);
+  call(`/api/admin/deals/${id}/documents`).then((docs) => {
+    const items = [
+      docs.statement && ['statement', '', 'Statement'],
+      docs.allotment && ['allotment', '', 'Allotment letter'],
+      ...docs.receipts.map((r) => ['receipt', r.id, `Receipt ${r.no}`]),
+    ].filter(Boolean);
+    if (!items.length || !$('docs')) return;
+    $('docs').innerHTML = `<span class="small muted" style="align-self:center">Print:</span>${items.map(([k, p, l]) => `<button class="btn btn-ghost btn-sm" data-doc="${k}" data-pay="${p}">${esc(l)}</button>`).join('')}`;
+    $('docs').querySelectorAll('[data-doc]').forEach((b) => (b.onclick = () =>
+      openDocument(`/api/admin/deals/${id}/documents/${b.dataset.doc}${b.dataset.pay ? `?payment=${b.dataset.pay}` : ''}`, { headers: { Authorization: `Bearer ${token}` } }).catch((e) => toast(e.message, 'error'))));
+  }).catch(() => {});
   $('modalcard').querySelectorAll('[data-stage]').forEach(
     (b) =>
       (b.onclick = async () => {

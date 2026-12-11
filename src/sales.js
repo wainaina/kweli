@@ -11,7 +11,7 @@ export const STAGES = [
   { id: 'visited', label: 'Visited site' },
   { id: 'checkout', label: 'Paying booking fee' },
   { id: 'reserved', label: 'Reserved (deposit due)' },
-  { id: 'deposit_paid', label: 'Deposit paid / instalments' },
+  { id: 'deposit_paid', label: 'Deposit paid / installments' },
   { id: 'paid_in_full', label: 'Paid in full' },
   { id: 'title_processing', label: 'Title processing' },
   { id: 'title_issued', label: 'Title issued' },
@@ -83,7 +83,7 @@ export function buildSchedule({ price, deposit, bookingFee, titleFee, months, st
     const each = Math.floor(rest / months / 100) * 100;
     for (let i = 1; i <= months; i++) {
       const amount = i === months ? rest - each * (months - 1) : each;
-      schedule.push({ label: `Instalment ${i} of ${months}`, amount, due: addMonths(startIso, i) });
+      schedule.push({ label: `Installment ${i} of ${months}`, amount, due: addMonths(startIso, i) });
     }
   }
   schedule.push({ label: 'Title processing fee', amount: titleFee, due: schedule.at(-1).due });
@@ -111,7 +111,7 @@ export function quote(project, plot, months, startIso = new Date().toISOString()
     bookingFee,
     titleFee: project.title_fee,
     total: price + project.title_fee,
-    monthly: months > 0 ? schedule.find((r) => r.label.startsWith('Instalment'))?.amount : 0,
+    monthly: months > 0 ? schedule.find((r) => r.label.startsWith('Installment'))?.amount : 0,
     depositDue,
     schedule,
   };
@@ -243,7 +243,7 @@ export async function dealSummary(deal, q = db) {
     const s = buildSchedule({
       price: deal.price, deposit: deal.deposit, bookingFee: deal.booking_fee, titleFee: deal.title_fee,
       months: deal.plan_months, startIso: iso(deal.reserved_at || deal.created_at),
-      depositDays: deal.plan_months === 0 ? CASH_DAYS : project.reservation_days, depositPct: project.deposit_pct,
+      depositDays: deal.deposit_days ?? (deal.plan_months === 0 ? CASH_DAYS : project.reservation_days), depositPct: project.deposit_pct,
     });
     const now = Date.now();
     schedule = s.schedule.map((r) => {
@@ -297,7 +297,9 @@ async function advanceForPayments(q, deal) {
   if (deal.stage === 'checkout' && paid >= deal.booking_fee) {
     const now = new Date().toISOString();
     const until = addDays(now, deal.plan_months === 0 ? CASH_DAYS : project.reservation_days);
-    await q.run('UPDATE deals SET reserved_at = ?, reserved_until = ?, hold_until = NULL WHERE tenant_id = ? AND id = ?', [now, until, t, deal.id]);
+    const depositDays = deal.plan_months === 0 ? CASH_DAYS : project.reservation_days;
+    await q.run('UPDATE deals SET reserved_at = ?, reserved_until = ?, hold_until = NULL, deposit_days = ?, sold_by = COALESCE(sold_by, assigned_to) WHERE tenant_id = ? AND id = ?', [now, until, depositDays, t, deal.id]);
+    deal.deposit_days = depositDays;
     await q.run("UPDATE plots SET status = 'reserved' WHERE tenant_id = ? AND id = ?", [t, deal.plot_id]);
     await setStage(q, deal, 'reserved', 'booking fee paid');
   }
@@ -426,21 +428,26 @@ export async function enquire(t, { projectId, plotId, name, phone, email, messag
 }
 
 /** Who looks after a lead, and when to call them next. */
-export async function setFollowUp(t, dealId, { assignedTo, followUpOn, followUpNote } = {}, by = '') {
+export async function setFollowUp(t, dealId, { assignedTo, followUpOn, followUpNote } = {}, by = '', role = 'owner') {
   const deal = await getDeal(db, t, dealId);
   if (!deal) throw new SalesError('Deal not found', 404);
   const next = {};
   if (assignedTo !== undefined) {
     if (assignedTo === null || assignedTo === '') next.assigned_to = null;
     else {
-      const u = await db.get('SELECT id, name, email FROM staff_users WHERE tenant_id = ? AND id = ?', [t, Number(assignedTo) || 0]);
+      const u = await db.get("SELECT id, name, email FROM staff_users WHERE tenant_id = ? AND id = ? AND role <> 'viewer'", [t, Number(assignedTo) || 0]);
       if (!u) throw new SalesError('Pick someone on your team');
       next.assigned_to = u.id;
+    }
+    if (String(next.assigned_to ?? '') !== String(deal.assigned_to ?? '') && !LEAD_STAGES.includes(deal.stage) && deal.stage !== 'lost') {
+      // Past the lead stages the person also gets the sale's commission: only an owner moves it.
+      if (role !== 'owner') throw new SalesError('Only an owner can move a sale to someone else', 403);
+      if (!['checkout'].includes(deal.stage)) next.sold_by = next.assigned_to;
     }
   }
   if (followUpOn !== undefined) {
     if (followUpOn === null || followUpOn === '') next.follow_up_on = null;
-    else if (!/^\d{4}-\d{2}-\d{2}$/.test(String(followUpOn)) || Number.isNaN(Date.parse(followUpOn))) throw new SalesError('Pick a follow-up date');
+    else if (!/^\d{4}-\d{2}-\d{2}$/.test(String(followUpOn)) || Number.isNaN(Date.parse(followUpOn)) || new Date(`${followUpOn}T00:00:00Z`).toISOString().slice(0, 10) !== followUpOn) throw new SalesError('Pick a follow-up date');
     else next.follow_up_on = followUpOn;
   }
   if (followUpNote !== undefined) next.follow_up_note = String(followUpNote ?? '').trim().slice(0, 300);
@@ -463,7 +470,7 @@ export async function followUps(t, { userId, days = 7 } = {}) {
      JOIN projects p ON p.tenant_id = d.tenant_id AND p.id = d.project_id
      LEFT JOIN plots pl ON pl.tenant_id = d.tenant_id AND pl.id = d.plot_id
      LEFT JOIN staff_users s ON s.tenant_id = d.tenant_id AND s.id = d.assigned_to
-     WHERE d.tenant_id = ? AND d.follow_up_on IS NOT NULL AND d.follow_up_on <= current_date + make_interval(days => ?::int)
+     WHERE d.tenant_id = ? AND d.follow_up_on IS NOT NULL AND d.follow_up_on <= (now() AT TIME ZONE 'Africa/Nairobi')::date + make_interval(days => ?::int)
        AND d.stage NOT IN ('lost', 'title_issued') ${userId ? 'AND d.assigned_to = ?' : ''}
      ORDER BY d.follow_up_on, d.id`,
     userId ? [t, Math.min(60, Number(days) || 7), userId] : [t, Math.min(60, Number(days) || 7)]);
