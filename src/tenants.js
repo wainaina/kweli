@@ -22,7 +22,7 @@ export const isPlatformHost = (host) => String(host || '').toLowerCase() === PLA
 export async function resolveHost(host) {
   host = String(host || '').toLowerCase().replace(/\.$/, '');
   if (!host || isPlatformHost(host)) return null;
-  const mapped = await db.get('SELECT t.* FROM tenant_hosts h JOIN tenants t ON t.id = h.tenant_id WHERE h.host = ?', [host]);
+  const mapped = await db.get('SELECT t.* FROM tenant_hosts h JOIN tenants t ON t.id = h.tenant_id WHERE h.host = ? AND h.verified', [host]);
   if (mapped) return withBrand(mapped);
   const suffix = '.' + BASE_DOMAIN;
   if (host.endsWith(suffix)) {
@@ -65,14 +65,15 @@ const LOGO = /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
 
 /** Validate brand fields from a form. Unknown keys are dropped. */
-export function cleanBrand(input = {}, base = DEFAULT_BRAND) {
+export function cleanBrand(input = {}, base = DEFAULT_BRAND, { ownLogo = () => false } = {}) {
   const b = { ...DEFAULT_BRAND, ...base };
   const set = (k, v) => (input[k] !== undefined ? (b[k] = v) : null);
   set('tagline', str(input.tagline, 160));
   set('logoText', str(input.logoText, 3).toUpperCase());
   if (input.logoUrl !== undefined) {
     const u = String(input.logoUrl || '');
-    if (u && (!LOGO.test(u) || u.length > 200_000)) throw new SalesError('Upload the logo as a PNG, JPEG, WebP or SVG under 150 KB');
+    // A small image inline, or a file this company stored with Kweli (see media.js).
+    if (u && !ownLogo(u) && (!LOGO.test(u) || u.length > 200_000)) throw new SalesError('Upload the logo as a PNG, JPEG, WebP or SVG under 150 KB');
     b.logoUrl = u;
   }
   for (const k of ['primaryColor', 'accentColor']) {
@@ -214,7 +215,8 @@ export async function createTenant(q, { id, name, brand }) {
 /** Usage counts for the super-admin console. */
 export function usage() {
   return db.all(`
-    SELECT t.id, t.name, t.status, t.clik_link, t.created_at,
+    SELECT t.id, t.name, t.status, t.suspended_reason, t.clik_link, t.created_at, t.plan, t.billing_state, t.trial_ends_at,
+      (SELECT COUNT(*) FROM invoices i WHERE i.tenant_id = t.id AND i.status = 'open') AS open_invoices,
       (SELECT string_agg(host, ' ' ORDER BY host) FROM tenant_hosts h WHERE h.tenant_id = t.id) AS hosts,
       (SELECT COUNT(*) FROM projects p WHERE p.tenant_id = t.id) AS projects,
       (SELECT COUNT(*) FROM plots p WHERE p.tenant_id = t.id) AS listings,
@@ -229,7 +231,8 @@ export function usage() {
 
 export async function setStatus(id, status) {
   if (!['active', 'suspended'].includes(status)) throw new SalesError('Status must be active or suspended');
-  const r = await db.get('UPDATE tenants SET status = ? WHERE id = ? RETURNING id, status', [status, id]);
+  // Suspended by hand ('admin') or for an unpaid invoice ('billing', set by billing.js); resuming clears either.
+  const r = await db.get('UPDATE tenants SET status = ?, suspended_reason = ? WHERE id = ? RETURNING id, status', [status, status === 'suspended' ? 'admin' : '', id]);
   if (!r) throw new SalesError('Tenant not found', 404);
   if (status === 'suspended') await db.run('DELETE FROM staff_sessions WHERE tenant_id = ?', [id]);
   return r;

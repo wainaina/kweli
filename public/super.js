@@ -2,6 +2,8 @@ import { api, esc, kes, date, toast } from './common.js';
 
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem('kweli-super') || '';
+let tab = 'companies';
+const call = (path, opts = {}) => api(path, { ...opts, token });
 
 function login(error = '') {
   $('logout').hidden = true;
@@ -16,10 +18,12 @@ function login(error = '') {
   };
 }
 
+const TABS = { companies: 'Companies', invoices: 'Invoices', domains: 'Domains', clik: 'Clik platform', audit: 'Audit log' };
+
 async function load() {
   let rows;
   try {
-    rows = await api('/api/super/tenants', { token });
+    rows = await call('/api/super/tenants');
   } catch (e) {
     sessionStorage.removeItem('kweli-super');
     token = '';
@@ -29,40 +33,150 @@ async function load() {
   const sum = (k) => rows.reduce((s, r) => s + Number(r[k] || 0), 0);
   $('page').innerHTML = `
     <div class="totals">
-      <div class="card"><b>${rows.length}</b><span>Tenants (${rows.filter((r) => r.status === 'active').length} active)</span></div>
+      <div class="card"><b>${rows.length}</b><span>Companies (${rows.filter((r) => r.status === 'active').length} active)</span></div>
       <div class="card"><b>${sum('listings')}</b><span>Listings (${sum('available')} available)</span></div>
       <div class="card"><b>${sum('deals_30d')}</b><span>New deals, last 30 days</span></div>
       <div class="card"><b>${esc(kes(sum('collected')))}</b><span>Collected through Kweli</span></div>
+      <div class="card"><b>${sum('open_invoices')}</b><span>Open invoices</span></div>
     </div>
-    <div class="card"><table>
-      <thead><tr><th>Company</th><th>Address</th><th>Status</th><th>Clik</th><th class="num">Projects</th><th class="num">Listings</th>
+    <div class="tabs" role="tablist">${Object.entries(TABS).map(([k, l]) => `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === k}" data-tab="${k}">${l}</button>`).join('')}</div>
+    <div id="tabbody"></div>`;
+  document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => ((tab = b.dataset.tab), load())));
+  ({ companies, invoices, domains, clik, audit })[tab](rows).catch((e) => toast(e.message, 'error'));
+}
+
+const act = async (fn, ok) => {
+  try {
+    await fn();
+    if (ok) toast(ok, 'ok');
+    load();
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+};
+
+// ---------- companies ----------
+async function companies(rows) {
+  $('tabbody').innerHTML = `<div class="card"><table>
+      <thead><tr><th>Company</th><th>Address</th><th>Status</th><th>Plan</th><th>Clik</th><th class="num">Projects</th><th class="num">Listings</th>
         <th class="num">Deals (30 d)</th><th class="num">Collected</th><th class="num">Staff</th><th>Last activity</th><th></th></tr></thead>
       <tbody>${rows.map((r) => {
         const host = (r.hosts || '').split(' ')[0];
         const href = host ? `${location.protocol}//${host}${location.port ? ':' + location.port : ''}/` : '';
+        const billing = r.billing_state === 'trial' ? `trial to ${date(r.trial_ends_at)}` : r.billing_state;
         return `<tr>
         <td><b>${esc(r.name)}</b><div class="small muted">${esc(r.id)} · since ${esc(date(r.created_at))}</div></td>
         <td>${href ? `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(host)}</a>` : '—'}</td>
-        <td><span class="pill ${esc(r.status)}">${esc(r.status)}</span></td>
+        <td><span class="pill ${esc(r.status)}">${esc(r.status)}</span>${r.suspended_reason ? `<div class="small muted">${esc(r.suspended_reason)}</div>` : ''}</td>
+        <td>${esc(r.plan)}<div class="small muted">${esc(billing)}${Number(r.open_invoices) ? ` · ${r.open_invoices} open` : ''}</div></td>
         <td class="small">${esc({ none: 'not connected', manual_key: 'API key', platform: 'linked' }[r.clik_link] || r.clik_link)}</td>
         <td class="num">${r.projects}</td><td class="num">${r.listings} <span class="small muted">(${r.available} free)</span></td>
         <td class="num">${r.deals} <span class="small muted">(${r.deals_30d})</span></td><td class="num">${esc(kes(r.collected))}</td>
         <td class="num">${r.staff}</td><td class="small">${esc(r.last_activity ? date(r.last_activity) : '—')}</td>
-        <td><button class="btn btn-sm ${r.status === 'active' ? 'btn-ghost' : ''}" data-id="${esc(r.id)}" data-to="${r.status === 'active' ? 'suspended' : 'active'}">
+        <td style="white-space:nowrap"><button class="btn btn-ghost btn-sm" data-bill="${esc(r.id)}">Billing</button>
+          <button class="btn btn-sm ${r.status === 'active' ? 'btn-ghost' : ''}" data-id="${esc(r.id)}" data-to="${r.status === 'active' ? 'suspended' : 'active'}">
           ${r.status === 'active' ? 'Suspend' : 'Unsuspend'}</button></td></tr>`;
       }).join('')}</tbody></table></div>
-    <p class="small muted">Suspending closes the company's public site and staff area and signs its staff out. Nothing is deleted.</p>`;
-  document.querySelectorAll('[data-to]').forEach((b) => (b.onclick = async () => {
+    <div id="billbox"></div>
+    <p class="small muted">Suspending closes the company's public site and staff area and signs its staff out. Nothing is deleted.
+      A company suspended for an unpaid invoice can still sign in to see it, and is unsuspended when the invoice is marked paid.</p>`;
+  document.querySelectorAll('[data-to]').forEach((b) => (b.onclick = () => {
     const to = b.dataset.to;
     if (to === 'suspended' && !confirm(`Suspend ${b.dataset.id}? Their site goes offline until you unsuspend it.`)) return;
-    try {
-      await api(`/api/super/tenants/${encodeURIComponent(b.dataset.id)}/status`, { method: 'POST', token, body: { status: to } });
-      toast(to === 'suspended' ? 'Suspended' : 'Active again', 'ok');
-      load();
-    } catch (e) {
-      toast(e.message, 'error');
-    }
+    act(() => call(`/api/super/tenants/${encodeURIComponent(b.dataset.id)}/status`, { method: 'POST', body: { status: to } }), to === 'suspended' ? 'Suspended' : 'Active again');
   }));
+  document.querySelectorAll('[data-bill]').forEach((b) => (b.onclick = () => billingBox(b.dataset.bill)));
+}
+
+async function billingBox(id) {
+  const b = await call(`/api/super/tenants/${encodeURIComponent(id)}/billing`);
+  $('billbox').innerHTML = `<div class="card" style="margin-top:.8rem"><h3>Billing: ${esc(id)}</h3>
+    <p>${esc(b.planName)} · ${esc(b.state)}${b.state === 'trial' ? ` until ${esc(date(b.trialEndsAt))}` : ''}</p>
+    <form id="billform" class="row" style="align-items:flex-end">
+      <div><label>Plan</label><select name="plan">${b.plans.map((p) => `<option value="${esc(p.id)}" ${p.id === b.plan ? 'selected' : ''}>${esc(p.name)} (${esc(kes(p.price_monthly))})</option>`).join('')}</select></div>
+      <div><label>State</label><select name="state"><option value="">(unchanged)</option><option value="trial">Restart trial</option><option value="active">Active (invoiced)</option><option value="comp">Complimentary</option></select></div>
+      <div><label>Trial days</label><input name="trialDays" type="number" min="1" max="365" value="14" style="width:6rem" /></div>
+      <button class="btn btn-sm">Save</button></form></div>`;
+  $('billform').onsubmit = (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    act(() => call(`/api/super/tenants/${encodeURIComponent(id)}/billing`, { method: 'POST', body: { plan: f.plan, state: f.state || undefined, trialDays: Number(f.trialDays) } }), 'Saved');
+  };
+}
+
+// ---------- invoices ----------
+async function invoices() {
+  const rows = await call('/api/super/invoices');
+  $('tabbody').innerHTML = `<div class="card">
+    <div class="row spread"><h3 style="margin:0">Invoices</h3><button class="btn btn-ghost btn-sm" id="runbilling">Run billing now</button></div>
+    <p class="small muted">Kweli takes no payments itself: record each payment here when it arrives.</p>
+    <table><thead><tr><th>Number</th><th>Company</th><th>Period</th><th>Plan</th><th class="num">Amount</th><th>Due</th><th>Status</th><th></th></tr></thead><tbody>
+    ${rows.map((i) => `<tr><td>${esc(i.number)}</td><td>${esc(i.tenant_name)}</td><td class="small">${esc(date(i.period_start))} to ${esc(date(i.period_end))}</td>
+      <td>${esc(i.plan)}</td><td class="num">${esc(kes(i.amount))}</td>
+      <td class="${i.status === 'open' && new Date(i.due_at) < new Date() ? 'bad' : ''}">${esc(date(i.due_at))}</td>
+      <td>${esc(i.status)}${i.paid_ref ? ` <span class="small muted">${esc(i.paid_ref)}</span>` : ''}</td>
+      <td>${i.status === 'open' ? `<button class="btn btn-sm" data-paid="${i.id}">Mark paid</button> <button class="btn btn-ghost btn-sm" data-void="${i.id}">Void</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No invoices yet.</td></tr>'}
+    </tbody></table></div>`;
+  $('runbilling').onclick = () => act(async () => {
+    const r = await call('/api/super/billing/run', { method: 'POST' });
+    toast(`Invoiced ${r.invoiced.length}, suspended ${r.suspended.length}`, 'ok');
+  });
+  document.querySelectorAll('[data-paid]').forEach((b) => (b.onclick = () => {
+    const ref = prompt('Payment reference (e.g. the M-Pesa receipt)');
+    if (ref === null) return;
+    act(() => call(`/api/super/invoices/${b.dataset.paid}/paid`, { method: 'POST', body: { ref } }), 'Recorded');
+  }));
+  document.querySelectorAll('[data-void]').forEach((b) => (b.onclick = () => {
+    const note = prompt('Why void this invoice?');
+    if (note === null) return;
+    act(() => call(`/api/super/invoices/${b.dataset.void}/void`, { method: 'POST', body: { note } }), 'Voided');
+  }));
+}
+
+// ---------- domains ----------
+async function domains() {
+  const rows = await call('/api/super/domains');
+  $('tabbody').innerHTML = `<div class="card"><h3>Custom domains</h3>
+    <table><thead><tr><th>Domain</th><th>Company</th><th>Status</th><th>Last check</th><th></th></tr></thead><tbody>
+    ${rows.map((d) => `<tr><td>${esc(d.host)}</td><td>${esc(d.tenant_id)}</td><td>${d.verified ? `live since ${esc(date(d.verified_at))}` : 'waiting for DNS'}</td>
+      <td class="small">${d.checked_at ? esc(date(d.checked_at)) : '—'} ${d.last_error ? `<span class="bad">${esc(d.last_error)}</span>` : ''}</td>
+      <td>${d.verified ? '' : `<button class="btn btn-ghost btn-sm" data-force="${esc(d.host)}">Mark verified</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No custom domains yet.</td></tr>'}
+    </tbody></table>
+    <p class="small muted">Certificates are issued by the TLS proxy only for live domains (it asks <code>/api/platform/domain-check</code>).</p></div>`;
+  document.querySelectorAll('[data-force]').forEach((b) => (b.onclick = () => {
+    if (confirm(`Route ${b.dataset.force} without the DNS check? Only if you confirmed the company owns it.`)) act(() => call('/api/super/domains/verify', { method: 'POST', body: { host: b.dataset.force } }), 'Verified');
+  }));
+}
+
+// ---------- Clik platform ----------
+async function clik() {
+  const c = await call('/api/super/clik');
+  $('tabbody').innerHTML = `<div class="card"><h3>Clik platform</h3>
+    <p>${c.platform ? 'Platform key set' : '<b>No platform key</b> (CLIK_PLATFORM_KEY)'} · ${c.webhooks ? 'webhook secret set' : '<b>No webhook secret</b> (CLIK_WEBHOOK_SECRET)'}</p>
+    ${c.error ? `<p class="bad">${esc(c.error)}</p>` : ''}
+    ${c.businesses ? `<table><thead><tr><th>Business</th><th>Company</th><th>Status</th><th>Mode</th></tr></thead><tbody>
+      ${c.businesses.map((b) => `<tr><td><code>${esc(b.id)}</code> ${esc(b.name || '')}</td><td>${esc(b.external_id || '')}</td><td>${esc(b.status)}</td><td>${b.livemode ? 'live' : 'test'}</td></tr>`).join('')}
+      </tbody></table>` : ''}
+    <h3>Recent webhook events</h3>
+    <table><thead><tr><th>Received</th><th>Event</th><th>Company</th><th>Status</th><th></th></tr></thead><tbody>
+    ${c.events.map((e) => `<tr><td class="small">${esc(new Date(e.received_at).toLocaleString())}</td><td><code>${esc(e.type)}</code></td><td>${esc(e.tenant_id || e.business)}</td>
+      <td>${esc(e.status)}${e.attempts > 1 ? ` (${e.attempts} tries)` : ''}</td><td class="small bad">${esc(e.error || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">None yet.</td></tr>'}
+    </tbody></table></div>`;
+}
+
+// ---------- audit ----------
+async function audit(_rows, before = null) {
+  const rows = await call(`/api/super/audit${before ? `?before=${before}` : ''}`);
+  const html = rows.map((e) => `<tr><td class="small">${esc(new Date(e.created_at).toLocaleString())}</td><td>${esc(e.tenant_id || '—')}</td>
+    <td>${esc(e.actor || e.actor_kind)} <span class="small muted">${esc(e.actor_kind)}</span></td><td><code>${esc(e.action)}</code></td><td>${esc(e.target)}</td>
+    <td class="small muted">${esc(Object.entries(e.detail).map(([k, v]) => `${k}: ${v}`).join(', '))}</td><td class="small muted">${esc(e.ip)}</td></tr>`).join('');
+  if (!before) {
+    $('tabbody').innerHTML = `<div class="card"><h3>Audit log</h3><table><thead><tr><th>When</th><th>Company</th><th>Who</th><th>What</th><th>On</th><th>Details</th><th>IP</th></tr></thead>
+      <tbody id="auditrows"></tbody></table><button class="btn btn-ghost btn-sm" id="auditmore" hidden>Older</button></div>`;
+  }
+  $('auditrows').insertAdjacentHTML('beforeend', html);
+  $('auditmore').hidden = rows.length < 100;
+  $('auditmore').onclick = () => audit(null, rows.at(-1).id);
 }
 
 $('logout').onclick = () => {

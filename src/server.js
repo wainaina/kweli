@@ -8,6 +8,7 @@ import * as sales from './sales.js';
 import * as mpesa from './mpesa.js';
 import * as clik from './clik.js';
 import * as clikWebhooks from './clik-webhooks.js';
+import * as billing from './billing.js';
 import { getTenant, PLATFORM_HOST, BASE_DOMAIN } from './tenants.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -27,6 +28,13 @@ setInterval(() => {
 
 // Clik webhooks that failed to apply (Clik unreachable, say) are retried every minute, up to 5 times.
 setInterval(() => clikWebhooks.drain(), 60000).unref();
+
+// Billing: end trials, issue invoices and suspend for overdue ones. Hourly; each run is idempotent.
+const billingRun = () => billing.run()
+  .then((r) => (r.invoiced.length || r.suspended.length) && console.log('[billing]', r))
+  .catch((e) => console.error('[billing]', e.message));
+setTimeout(billingRun, 5000).unref();
+setInterval(billingRun, 3600000).unref();
 
 // Optional: a fictional land-company website that embeds Kweli, for demos.
 if (process.env.DEMO_CLIENT_PORT) {

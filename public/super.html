@@ -15,12 +15,14 @@
     .totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem; margin-bottom: .8rem; }
     .totals b { display: block; font-size: 1.3rem; }
     .totals span { font-size: .78rem; color: var(--muted); }
+    .tabs { display: flex; gap: .3rem; margin-bottom: .8rem; flex-wrap: wrap; }
+    .tabs button[aria-selected="true"] { background: var(--brand); color: #fff; }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="logo">K</div>
-    <div><div class="brandname">Kweli</div><div class="tagline">Super-admin: tenants and usage</div></div>
+    <div><div class="brandname">Kweli</div><div class="tagline">Super-admin: companies, billing and usage</div></div>
     <nav><a class="btn btn-ghost btn-sm" href="/start.html">Onboarding</a><button class="btn btn-ghost btn-sm" id="logout" hidden>Sign out</button></nav>
   </header>
   <main class="page wide" id="page"></main>

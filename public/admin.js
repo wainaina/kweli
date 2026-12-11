@@ -2,7 +2,7 @@ import { api, esc, kes, date, planLabel, loadBrand, toast } from './common.js';
 
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem('kweli-staff') || '';
-let tab = location.hash === '#settings' ? 'settings' : 'pipeline';
+let tab = ['#settings', '#plan', '#activity'].includes(location.hash) ? location.hash.slice(1) : 'pipeline';
 let data = null;
 let me = null;
 
@@ -41,10 +41,26 @@ function login(error = '') {
 
 async function load() {
   me = await call('/api/admin/me');
-  data = await call('/api/admin/pipeline');
   $('logout').hidden = false;
   $('who').textContent = `${me.name || me.email} · ${me.role}`;
+  // Paused for an unpaid invoice: only the plan and invoices are open, so the owner can settle it.
+  if (me.suspended === 'billing') return renderSuspended();
+  data = await call('/api/admin/pipeline');
   render();
+}
+
+function renderSuspended() {
+  $('page').innerHTML = `<p class="banner" style="border-radius:8px">Your site is paused because an invoice is overdue. Buyers see a "paused" page until it is paid.</p>
+    ${me.role === 'owner' ? '<div id="tabbody"></div>' : '<p>Ask an owner of your company to settle the invoice.</p>'}`;
+  if (me.role === 'owner') renderPlan();
+}
+
+// Raw file upload (an image) to the company's media store; returns its URL.
+async function upload(file) {
+  const res = await fetch('/api/admin/media', { method: 'POST', headers: { 'Content-Type': file.type, Authorization: `Bearer ${token}` }, body: file });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || `Upload failed (${res.status})`);
+  return out.url;
 }
 
 const canEdit = () => me && me.role !== 'viewer';
@@ -74,7 +90,7 @@ function render() {
       <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'pipeline'}" data-tab="pipeline">Pipeline</button>
       <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'visits'}" data-tab="visits">Site visits</button>
       <button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'arrears'}" data-tab="arrears">Arrears</button>
-      ${me.role === 'owner' ? `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === 'settings'}" data-tab="settings">Settings</button>` : ''}
+      ${me.role === 'owner' ? ['settings', 'plan', 'activity'].map((t) => `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === t}" data-tab="${t}">${{ settings: 'Settings', plan: 'Plan', activity: 'Activity' }[t]}</button>`).join('') : ''}
       <button class="btn btn-ghost btn-sm" id="refresh" style="margin-left:auto">Refresh</button>
     </div>
     <div id="tabbody"></div>`;
@@ -83,6 +99,8 @@ function render() {
   if (tab === 'pipeline') renderBoard();
   else if (tab === 'visits') renderVisits();
   else if (tab === 'settings') renderSettings();
+  else if (tab === 'plan') renderPlan();
+  else if (tab === 'activity') renderActivity();
   else renderArrears();
 }
 
@@ -219,14 +237,6 @@ $('logout').onclick = async () => {
 };
 
 // ---------------- settings (owners) ----------------
-const readFile = (file) =>
-  new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result);
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(file);
-  });
-
 async function renderSettings() {
   const s = await call('/api/admin/settings');
   const b = s.brand;
@@ -242,7 +252,7 @@ async function renderSettings() {
           <div style="flex:1"><label>Accent colour</label><input name="accentColor" type="color" value="${esc(b.accentColor)}" /></div>
           <div style="flex:1"><label>Initials</label><input name="logoText" value="${esc(b.logoText)}" maxlength="3" /></div>
         </div>
-        <label>Logo (PNG, JPEG, WebP or SVG, under 150 KB)</label>
+        <label>Logo (PNG, JPEG, WebP or SVG, up to 1 MB)</label>
         <div class="row" style="align-items:center"><div class="logo ${b.logoUrl ? 'logo-img' : ''}" id="logoprev">${b.logoUrl ? `<img src="${esc(b.logoUrl)}" alt="" />` : esc(b.logoText)}</div>
           <input id="logofile" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="flex:1" />
           ${b.logoUrl ? '<button type="button" class="btn btn-ghost btn-sm" id="logoclear">Remove</button>' : ''}</div>
@@ -264,6 +274,7 @@ async function renderSettings() {
       <p class="small muted">Clik runs identity, consent, deals and chat for your buyers. Your listings sync to your business on Clik.</p>
       <p>${c.enabled ? `<b>Connected</b> (${c.link === 'platform' ? 'linked through Kweli' : 'with an API key'}, ${esc(c.mode)} mode) · key ${esc(c.keyHint)}` : '<b>Not connected</b>'}</p>
       <button class="btn btn-block" id="cliklink" ${c.platformAvailable ? '' : 'disabled'}>Connect your business to Clik</button>
+      ${c.linkPending ? `<p class="small">Approved it on Clik but came back another way? <button type="button" class="btn btn-ghost btn-sm" id="clikcheck">Check the link now</button></p>` : ''}
       ${c.platformAvailable ? '' : '<p class="small muted">One-click connection is coming soon. Until then, paste a Clik key from your business\'s Developers page on Clik (use a test key while you set up).</p>'}
       <form id="clikkey" class="row" style="align-items:flex-end">
         <div style="flex:1"><label>Clik API key</label><input name="key" type="password" autocomplete="off" placeholder="clik_test_…" /></div>
@@ -288,14 +299,38 @@ async function renderSettings() {
         </div>
       </form>
     </section>
+    <section class="card">
+      <h3>Web addresses</h3>
+      <div id="domains" class="small muted">Loading…</div>
+      <form id="adddomain" class="row" style="align-items:flex-end">
+        <div style="flex:1"><label>Your own domain</label><input name="host" placeholder="homes.yourcompany.co.ke" required /></div>
+        <button class="btn btn-sm">Add</button>
+      </form>
+      <p class="small muted">Add a domain, set the two DNS records shown at your DNS provider, then check it. It goes live once the TXT record matches.</p>
+    </section>
   </div>`;
+  renderDomains();
+  $('adddomain').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await call('/api/admin/domains', { method: 'POST', body: { host: new FormData(e.target).get('host') } });
+      e.target.reset();
+      renderDomains();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
 
   let logoUrl;
   $('logofile').onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
-    if (f.size > 150_000) return toast('That logo is over 150 KB. Use a smaller file.', 'error');
-    logoUrl = await readFile(f);
+    if (f.size > 1_000_000) return toast('That logo is over 1 MB. Use a smaller file.', 'error');
+    try {
+      logoUrl = await upload(f);
+    } catch (err) {
+      return toast(err.message, 'error');
+    }
     $('logoprev').className = 'logo logo-img';
     $('logoprev').innerHTML = `<img src="${esc(logoUrl)}" alt="" />`;
   };
@@ -323,6 +358,15 @@ async function renderSettings() {
     try {
       const r = await call('/api/admin/clik/link', { method: 'POST' });
       location.href = r.url;
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  if ($('clikcheck')) $('clikcheck').onclick = async () => {
+    try {
+      const r = await call('/api/admin/clik/link/check', { method: 'POST' });
+      toast(r.status === 'completed' ? 'Connected to Clik. Your listings are syncing.' : r.status === 'open' ? 'Not approved on Clik yet.' : `The link was ${r.status}. Start again.`, r.status === 'completed' ? 'ok' : 'error');
+      renderSettings();
     } catch (err) {
       toast(err.message, 'error');
     }
@@ -368,7 +412,7 @@ async function renderSettings() {
 }
 
 (async () => {
-  await loadBrand();
+  await loadBrand().catch(() => {}); // a site paused for billing still lets staff in to see the invoice
   // Arriving from onboarding: swap the one-use code in the URL for a session, then drop it from the address bar.
   const handoff = location.hash.match(/^#handoff=([\w-]+)/)?.[1];
   if (handoff) {
@@ -384,3 +428,80 @@ async function renderSettings() {
   }
   token ? load().catch(() => {}) : login();
 })();
+
+// ---------- web addresses ----------
+async function renderDomains() {
+  const list = await call('/api/admin/domains').catch(() => []);
+  $('domains').classList.remove('muted');
+  $('domains').innerHTML = `<table><tbody>${list.map((d) => `<tr><td><b>${esc(d.host)}</b>${d.kind === 'subdomain' ? ' <span class="small muted">(given by Kweli)</span>' : ''}
+      ${d.kind === 'custom' && !d.verified ? `<div class="small">TXT <code>${esc(d.dns.txt.name)}</code> = <code>${esc(d.dns.txt.value)}</code><br>CNAME <code>${esc(d.dns.cname.name)}</code> → <code>${esc(d.dns.cname.value)}</code>
+        ${d.last_error ? `<br><span class="bad">${esc(d.last_error)}</span>` : ''}</div>` : ''}</td>
+      <td>${d.verified ? '<span class="badge b-available">live</span>' : '<span class="badge b-reserved">waiting for DNS</span>'}</td>
+      <td>${d.kind === 'custom' ? `${d.verified ? '' : `<button class="btn btn-ghost btn-sm" data-verify="${esc(d.host)}">Check</button>`}
+        <button class="btn btn-ghost btn-sm" data-undomain="${esc(d.host)}">Remove</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
+  document.querySelectorAll('[data-verify]').forEach((btn) => (btn.onclick = async () => {
+    const r = await call('/api/admin/domains/verify', { method: 'POST', body: { host: btn.dataset.verify } }).catch((err) => toast(err.message, 'error'));
+    if (r) toast(r.verified ? `${r.host} is live` : r.error, r.verified ? 'ok' : 'error');
+    renderDomains();
+  }));
+  document.querySelectorAll('[data-undomain]').forEach((btn) => (btn.onclick = async () => {
+    if (!confirm(`Stop serving your site at ${btn.dataset.undomain}?`)) return;
+    await call(`/api/admin/domains/${encodeURIComponent(btn.dataset.undomain)}`, { method: 'DELETE' }).catch((err) => toast(err.message, 'error'));
+    renderDomains();
+  }));
+}
+
+// ---------- plan and invoices ----------
+const LIMIT_WORDS = { projects: 'Projects', listings: 'Listings', staff: 'Team members', media_mb: 'Photos and files (MB)', custom_domains: 'Own domains' };
+async function renderPlan() {
+  const b = await call('/api/admin/billing');
+  const state = b.state === 'trial' ? `Free trial until ${date(b.trialEndsAt)}` : b.state === 'comp' ? 'Complimentary' : 'Active';
+  $('tabbody').innerHTML = `<div class="settings-grid">
+    <section class="card">
+      <h3>${esc(b.planName)} plan</h3>
+      <p>${esc(state)}</p>
+      <table><thead><tr><th>Using</th><th class="num">Now</th><th class="num">Plan allows</th></tr></thead><tbody>
+      ${Object.entries(LIMIT_WORDS).map(([k, w]) => `<tr><td>${w}</td><td class="num">${esc(String(b.usage[k]))}</td><td class="num">${b.limits[k] ?? 'No limit'}</td></tr>`).join('')}
+      </tbody></table>
+    </section>
+    <section class="card">
+      <h3>Change plan</h3>
+      ${b.plans.map((p) => `<div class="row spread" style="padding:.3rem 0;border-bottom:1px dashed var(--line)">
+        <div><b>${esc(p.name)}</b> · ${esc(kes(p.price_monthly))} a month<div class="small muted">${p.limits.listings ?? 'Unlimited'} listings, ${p.limits.staff} team members, ${p.limits.custom_domains} own domain${p.limits.custom_domains === 1 ? '' : 's'}</div></div>
+        ${p.id === b.plan ? '<span class="badge b-available">current</span>' : `<button class="btn btn-ghost btn-sm" data-plan="${esc(p.id)}">Choose</button>`}</div>`).join('')}
+      <p class="small muted">A new plan applies from the next invoice.</p>
+    </section>
+    <section class="card" style="grid-column:1/-1">
+      <h3>Invoices</h3>
+      ${b.invoices.length ? `<table><thead><tr><th>Number</th><th>Period</th><th>Plan</th><th class="num">Amount</th><th>Due</th><th>Status</th></tr></thead><tbody>
+      ${b.invoices.map((i) => `<tr><td>${esc(i.number)}</td><td>${esc(date(i.period_start))} to ${esc(date(i.period_end))}</td><td>${esc(i.plan)}</td>
+        <td class="num">${esc(kes(i.amount))}</td><td>${esc(date(i.due_at))}</td>
+        <td><span class="badge ${i.status === 'paid' ? 'b-available' : i.status === 'open' ? 'b-reserved' : 'b-not_for_sale'}">${esc(i.status)}</span>${i.paid_ref ? ` <span class="small muted">${esc(i.paid_ref)}</span>` : ''}</td></tr>`).join('')}
+      </tbody></table>` : '<p class="small muted">No invoices yet.</p>'}
+      <p class="small"><b>How to pay:</b> ${esc(b.payTo)}</p>
+    </section></div>`;
+  document.querySelectorAll('[data-plan]').forEach((btn) => (btn.onclick = async () => {
+    try {
+      await call('/api/admin/billing/plan', { method: 'PUT', body: { plan: btn.dataset.plan } });
+      toast('Plan changed', 'ok');
+      renderPlan();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }));
+}
+
+// ---------- activity ----------
+async function renderActivity(before = null) {
+  const rows = await call(`/api/admin/audit${before ? `?before=${before}` : ''}`);
+  const html = rows.map((e) => `<tr><td class="small">${esc(new Date(e.created_at).toLocaleString())}</td><td>${esc(e.actor || e.actor_kind)}</td>
+    <td><code>${esc(e.action)}</code></td><td>${esc(e.target)}</td><td class="small muted">${esc(Object.entries(e.detail).map(([k, v]) => `${k}: ${v}`).join(', '))}</td></tr>`).join('');
+  if (!before) {
+    $('tabbody').innerHTML = `<section class="card"><h3>Activity</h3><p class="small muted">Who did what in your staff area, and what Kweli did for you (billing, Clik).</p>
+      <table><thead><tr><th>When</th><th>Who</th><th>What</th><th>On</th><th>Details</th></tr></thead><tbody id="auditrows"></tbody></table>
+      <button class="btn btn-ghost btn-sm" id="auditmore" hidden>Older</button></section>`;
+  }
+  $('auditrows').insertAdjacentHTML('beforeend', html);
+  $('auditmore').hidden = rows.length < 100;
+  $('auditmore').onclick = () => renderActivity(rows.at(-1).id);
+}

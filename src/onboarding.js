@@ -13,6 +13,7 @@ import { FT, toLonLat, rect } from './geo.js';
 import { SalesError } from './sales.js';
 import { createTenant, addStaff, cleanBrand, cleanEmail, issueToken, validPassword, initials } from './tenants.js';
 import { apartmentLayout, insertProject, insertPlot } from './seed.js';
+import * as billing from './billing.js';
 
 const ROAD = 9;
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
@@ -237,6 +238,8 @@ export async function signUp(input = {}) {
     const id = await createTenant(q, { id: company.slug, name: company.name, brand });
     const userId = await addStaff(q, id, { email, name: owner.name, role: 'owner', password: owner.password });
     if (built) {
+      // A new company starts a free trial of the default plan; its first project must fit that plan.
+      await billing.check(id, 'listings', built.plots.length, q);
       await insertProject(q, id, built.project);
       for (const p of built.plots) await insertPlot(q, id, built.project.id, p);
     }

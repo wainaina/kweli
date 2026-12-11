@@ -1,0 +1,13 @@
+{
+  "_note": "Kweli's plans. Prices are KES a month. A limit of null means no limit. Edit and restart to change; invoices already issued keep their amount.",
+  "currency": "KES",
+  "trial_days": 14,
+  "grace_days": 7,
+  "default_plan": "growth",
+  "pay_to": "M-Pesa Paybill 000000 (test), account: the invoice number. Kweli records the payment by hand.",
+  "plans": {
+    "starter": { "name": "Starter", "price_monthly": 4900, "limits": { "projects": 2, "listings": 150, "staff": 3, "media_mb": 200, "custom_domains": 0 } },
+    "growth": { "name": "Growth", "price_monthly": 14900, "limits": { "projects": 10, "listings": 1500, "staff": 15, "media_mb": 2000, "custom_domains": 1 } },
+    "scale": { "name": "Scale", "price_monthly": 39900, "limits": { "projects": null, "listings": 10000, "staff": 50, "media_mb": 20000, "custom_domains": 5 } }
+  }
+}

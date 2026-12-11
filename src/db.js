@@ -298,6 +298,65 @@ CREATE TABLE IF NOT EXISTS clik_events (
 );
 CREATE INDEX IF NOT EXISTS clik_events_pending ON clik_events (status, received_at) WHERE status = 'pending';
 
+-- Custom domains: a company's own address, mapped once it proves it controls it (a TXT record).
+ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'subdomain';   -- subdomain | custom
+ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS verified BOOLEAN NOT NULL DEFAULT true;    -- custom domains start false
+ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS token TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
+ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ;
+ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '';
+
+-- Billing: a plan (limits in config/plans.json), a trial, and invoices recorded here (paid outside Kweli).
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'growth';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS billing_state TEXT NOT NULL DEFAULT 'trial';   -- trial | active | comp (no charge)
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS trial_ends_at TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '14 days');
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS suspended_reason TEXT NOT NULL DEFAULT '';   -- '' | billing | admin
+CREATE TABLE IF NOT EXISTS invoices (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  number TEXT NOT NULL UNIQUE,                   -- KW-<year>-<000001>
+  plan TEXT NOT NULL,
+  period_start TIMESTAMPTZ NOT NULL,
+  period_end TIMESTAMPTZ NOT NULL,
+  amount INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'KES',
+  status TEXT NOT NULL DEFAULT 'open',           -- open | paid | void
+  issued_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  due_at TIMESTAMPTZ NOT NULL,
+  paid_at TIMESTAMPTZ,
+  paid_ref TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  UNIQUE (tenant_id, period_start)               -- one invoice per period, however often billing runs
+);
+
+-- Media (logos, photos): stored on local disk or an S3-compatible bucket; bytes count toward the plan.
+CREATE TABLE IF NOT EXISTS media (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,                             -- <tenant>/<sha256 prefix>.<ext>
+  content_type TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  store TEXT NOT NULL,                           -- local | s3
+  url TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, key)
+);
+
+-- Who did what: staff and super-admin actions, and what the system did on its own (billing, Clik).
+CREATE TABLE IF NOT EXISTS audit_log (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT REFERENCES tenants(id) ON DELETE SET NULL,
+  actor_kind TEXT NOT NULL,                      -- staff | super | system | public
+  actor TEXT NOT NULL DEFAULT '',                -- staff email, 'super-admin', 'billing', …
+  action TEXT NOT NULL,                          -- e.g. staff.add, brand.update, tenant.suspend
+  target TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '{}',             -- JSON, never secrets
+  ip TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS audit_tenant ON audit_log (tenant_id, id DESC);
+
 CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (tenant_id, deal_id);
 CREATE INDEX IF NOT EXISTS events_deal ON events (tenant_id, deal_id);

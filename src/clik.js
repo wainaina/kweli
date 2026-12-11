@@ -29,7 +29,7 @@ export const enabled = (tenant) => Boolean(baseUrl() && KEY.test(keyOf(tenant)))
 /** What staff may see about a tenant's Clik link. The key itself never leaves the server. */
 export function status(tenant) {
   const k = keyOf(tenant);
-  return { clikUrl: baseUrl(), link: tenant.clik_link, business: tenant.clik_business || '', keyHint: secrets.hint(k), mode: k.startsWith('clik_live_') ? 'live' : k ? 'test' : '', enabled: enabled(tenant) };
+  return { clikUrl: baseUrl(), link: tenant.clik_link, business: tenant.clik_business || '', keyHint: secrets.hint(k), mode: k.startsWith('clik_live_') ? 'live' : k ? 'test' : '', enabled: enabled(tenant), linkPending: Boolean(tenant.clik_link_session) };
 }
 
 async function call(tenant, method, path, body) {

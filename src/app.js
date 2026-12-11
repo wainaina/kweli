@@ -11,6 +11,10 @@ import * as clikPlatform from './clik-platform.js';
 import * as clikWebhooks from './clik-webhooks.js';
 import * as tenants from './tenants.js';
 import { buildProject, signUp } from './onboarding.js';
+import * as audit from './audit.js';
+import * as billing from './billing.js';
+import * as domains from './domains.js';
+import * as media from './media.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -22,6 +26,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Bigger bodies only where a logo or a CSV is uploaded.
   // Clik webhooks are verified against the exact bytes Clik signed, so keep them raw.
   app.use('/api/clik/webhooks', express.raw({ type: '*/*', limit: '256kb' }));
+  // Media uploads are the raw file, typed by its Content-Type (checked against the bytes in media.js).
+  app.post('/api/admin/media', express.raw({ type: () => true, limit: media.MAX_BYTES + 1024 }));
   app.use(['/api/platform/signup', '/api/platform/preview', '/api/admin/settings'], express.json({ limit: '1mb' }));
   app.use(express.json({ limit: '64kb' }));
 
@@ -79,9 +85,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.use(['/start.html', '/start.js', '/super.html', '/super.js'], (req, res, next) => (req.platform ? next() : res.status(404).send('Not found')));
 
   /** Public and staff routes need a tenant that is open for business. */
+  // A company suspended for an unpaid invoice can still sign in to its staff area to see the invoice.
+  const BILLING_OPEN = /^\/admin\/(login|handoff|logout|me|billing)$/;
+  const billingHold = (req, p) => req.tenant?.status === 'suspended' && req.tenant.suspended_reason === 'billing' && BILLING_OPEN.test(p);
   const needTenant = (req, res, next) => {
     if (!req.tenant) return res.status(404).json({ error: 'There is no site at this address' });
-    if (req.tenant.status !== 'active') return res.status(503).json({ error: 'This site is paused. Please contact the company directly.' });
+    if (req.tenant.status !== 'active' && !billingHold(req, req.path)) return res.status(503).json({ error: 'This site is paused. Please contact the company directly.' });
     next();
   };
 
@@ -105,11 +114,16 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }));
   app.post('/api/platform/signup', limit('signup', 5, 10 * 60000), wrap(async (req) => {
     const r = await signUp(req.body || {});
+    await audit.record({ tenantId: r.tenant, actor: { kind: 'public', name: String(req.body?.owner?.email || '').toLowerCase() }, action: 'tenant.create', target: r.tenant,
+      detail: { listings: r.listings }, ip: req.ip });
     const port = req.get('host').includes(':') ? ':' + req.get('host').split(':').pop() : '';
     const site = `${req.protocol}://${r.tenant}.${tenants.BASE_DOMAIN}${port}`;
     // The handoff code is one-use and short-lived; it lets the new owner land signed in on their own site.
     return { tenant: r.tenant, site, admin: `${site}/admin.html#handoff=${r.handoff}`, listings: r.listings };
   }));
+  // For the TLS proxy in front of Kweli (Caddy on_demand_tls `ask`): certificates only for verified domains.
+  app.get('/api/platform/domain-check', limit('domain-check', 600, 60000), async (req, res) =>
+    res.status((await domains.tlsAllowed(req.query.domain)) ? 200 : 404).end());
 
   // ---------------- platform: super-admin ----------------
   const superAuth = (req, res, next) => {
@@ -117,7 +131,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     const [scheme, value] = String(req.headers.authorization || '').split(' ');
     const given = scheme === 'Bearer' ? Buffer.from(value || '') : Buffer.alloc(0);
     const want = Buffer.from(superPassword);
-    if (superPassword && given.length === want.length && crypto.timingSafeEqual(given, want)) return next();
+    if (superPassword && given.length === want.length && crypto.timingSafeEqual(given, want)) {
+      req.superAdmin = true;
+      return next();
+    }
+    if (given.length) audit.record({ actor: { kind: 'public', name: '' }, action: 'super.login_failed', ip: req.ip });
     res.status(401).json({ error: 'Wrong password' });
   };
   app.use('/api/super', limit('super', 60, 60000), superAuth);
@@ -125,6 +143,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.post('/api/super/tenants/:id/status', wrap(async (req) => {
     const status = String(req.body?.status || '');
     const r = await tenants.setStatus(req.params.id, status);
+    await audit.fromReq(req, status === 'suspended' ? 'tenant.suspend' : 'tenant.resume', req.params.id, {}, req.params.id);
     // A company linked through Kweli's Clik platform is suspended (or resumed) on Clik too, so its key stops.
     const t = await tenants.getTenant(req.params.id);
     if (t.clik_link === 'platform' && clikPlatform.available()) {
@@ -137,6 +156,27 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     }
     return r;
   }));
+  // Billing: invoices across companies, recording payments made outside Kweli, plans, trials, the billing run.
+  app.get('/api/super/invoices', wrap((req) => billing.invoices({ status: req.query.status ? String(req.query.status) : '' })));
+  app.post('/api/super/invoices/:id/paid', wrap((req) => billing.markPaid(req.params.id, req.body || {}, audit.actorOf(req))));
+  app.post('/api/super/invoices/:id/void', wrap((req) => billing.voidInvoice(req.params.id, req.body?.note, audit.actorOf(req))));
+  app.get('/api/super/tenants/:id/billing', wrap((req) => billing.summary(req.params.id)));
+  app.post('/api/super/tenants/:id/billing', wrap(async (req) => {
+    const b = req.body || {};
+    if (!(await tenants.getTenant(req.params.id))) throw new sales.SalesError('Tenant not found', 404);
+    if (b.plan) await billing.setPlan(req.params.id, String(b.plan), audit.actorOf(req));
+    return b.state ? billing.setState(req.params.id, { state: String(b.state), trialDays: b.trialDays }, audit.actorOf(req)) : billing.summary(req.params.id);
+  }));
+  app.post('/api/super/billing/run', wrap(() => billing.run()));
+  app.get('/api/super/audit', wrap((req) => audit.list({ tenantId: req.query.tenant ? String(req.query.tenant) : null, before: req.query.before, action: req.query.action })));
+  app.get('/api/super/domains', wrap(() =>
+    db.all("SELECT h.host, h.tenant_id, h.verified, h.created_at, h.verified_at, h.checked_at, h.last_error FROM tenant_hosts h WHERE h.kind = 'custom' ORDER BY h.verified, h.created_at DESC")));
+  app.post('/api/super/domains/verify', wrap(async (req) => {
+    const r = await domains.forceVerify(req.body?.host);
+    await audit.fromReq(req, 'domain.force_verify', r.host, {}, r.tenant_id);
+    return r;
+  }));
+
   // Kweli's own Clik platform: linked businesses as Clik sees them, and recent webhook deliveries.
   app.get('/api/super/clik', wrap(async () => {
     let businesses = null;
@@ -307,15 +347,29 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }
 
   // ---------------- staff ----------------
-  app.post('/api/admin/login', limit('login', 10, 60000), wrap((req) => tenants.login(req.tenant.id, req.body?.email, req.body?.password)));
-  app.post('/api/admin/handoff', limit('login', 10, 60000), wrap((req) => tenants.redeemHandoff(req.tenant.id, req.body?.code)));
+  app.post('/api/admin/login', limit('login', 10, 60000), wrap(async (req) => {
+    const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 200);
+    try {
+      const r = await tenants.login(req.tenant.id, email, req.body?.password);
+      await audit.record({ tenantId: req.tenant.id, actor: { kind: 'staff', name: email }, action: 'staff.login', ip: req.ip });
+      return r;
+    } catch (e) {
+      await audit.record({ tenantId: req.tenant.id, actor: { kind: 'public', name: email }, action: 'staff.login_failed', ip: req.ip });
+      throw e;
+    }
+  }));
+  app.post('/api/admin/handoff', limit('login', 10, 60000), wrap(async (req) => {
+    const r = await tenants.redeemHandoff(req.tenant.id, req.body?.code);
+    await audit.record({ tenantId: req.tenant.id, actor: { kind: 'staff', name: r.user.email }, action: 'staff.login', detail: { via: 'onboarding handoff' }, ip: req.ip });
+    return r;
+  }));
 
   const bearer = (req) => {
     const [scheme, value] = String(req.headers.authorization || '').split(' ');
     return scheme === 'Bearer' ? value || '' : '';
   };
   // Owner-only areas; everything else is open to sales; viewers may only read.
-  const OWNER_ONLY = [/^\/settings/i, /^\/staff/i, /^\/clik\/(key|link|sync)/i];
+  const OWNER_ONLY = [/^\/settings/i, /^\/staff/i, /^\/clik\/(key|link|sync)/i, /^\/domains/i, /^\/billing/i, /^\/audit/i];
   app.use('/api/admin', limit('admin', 240, 60000), async (req, res, next) => {
     try {
       req.user = await tenants.authenticate(req.tenant.id, bearer(req));
@@ -328,7 +382,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       next(e);
     }
   });
-  app.get('/api/admin/me', wrap((req) => ({ name: req.user.name, email: req.user.email, role: req.user.role, tenant: req.tenant.id })));
+  app.get('/api/admin/me', wrap((req) => ({ name: req.user.name, email: req.user.email, role: req.user.role, tenant: req.tenant.id,
+    suspended: req.tenant.status === 'suspended' ? req.tenant.suspended_reason || 'admin' : '' })));
   app.post('/api/admin/logout', wrap(async (req) => (await tenants.logout(req.tenant.id, bearer(req)), { ok: true })));
 
   // Settings (owner): brand, team and the Clik link.
@@ -339,30 +394,45 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     staff: await db.all('SELECT id, email, name, role, created_at FROM staff_users WHERE tenant_id = ? ORDER BY id', [req.tenant.id]),
   })));
   app.put('/api/admin/settings/brand', wrap(async (req) => {
-    const b = tenants.cleanBrand(req.body || {}, req.tenant.brand);
+    const b = tenants.cleanBrand(req.body || {}, req.tenant.brand, { ownLogo: (u) => media.ownsUrl(req.tenant.id, u) });
     await db.run('UPDATE tenants SET brand = ? WHERE id = ?', [JSON.stringify(b), req.tenant.id]);
+    await audit.fromReq(req, 'brand.update', '', { fields: Object.keys(req.body || {}).join(',') });
     return { ok: true };
   }));
-  app.post('/api/admin/staff', wrap(async (req) => ({ id: await tenants.addStaff(db, req.tenant.id, req.body || {}) })));
+  app.post('/api/admin/staff', wrap(async (req) => {
+    await billing.check(req.tenant.id, 'staff');
+    const id = await tenants.addStaff(db, req.tenant.id, req.body || {});
+    await audit.fromReq(req, 'staff.add', String(req.body?.email || '').toLowerCase(), { role: req.body?.role });
+    return { id };
+  }));
   app.delete('/api/admin/staff/:id', wrap(async (req) => {
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id)) throw new sales.SalesError('Not found', 404);
     if (id === Number(req.user.id)) throw new sales.SalesError("You can't remove yourself");
-    const r = await db.get('DELETE FROM staff_users WHERE tenant_id = ? AND id = ? RETURNING id', [req.tenant.id, id]);
+    const r = await db.get('DELETE FROM staff_users WHERE tenant_id = ? AND id = ? RETURNING id, email, role', [req.tenant.id, id]);
     if (!r) throw new sales.SalesError('Not found', 404);
+    await audit.fromReq(req, 'staff.remove', r.email, { role: r.role });
     return { ok: true };
   }));
   app.put('/api/admin/clik/key', wrap(async (req) => {
     // Disconnecting a business linked through the platform revokes the link on Clik as well.
-    if (!req.body?.key && req.tenant.clik_link === 'platform' && clikPlatform.available()) await clikPlatform.setBusinessStatus(req.tenant, 'revoke');
-    return clik.setManualKey(req.tenant, req.body?.key);
+    const revoke = !req.body?.key && req.tenant.clik_link === 'platform' && clikPlatform.available();
+    if (revoke) await clikPlatform.setBusinessStatus(req.tenant, 'revoke');
+    const r = await clik.setManualKey(req.tenant, req.body?.key);
+    await audit.fromReq(req, req.body?.key ? 'clik.key_set' : 'clik.disconnect', '', { revokedOnClik: revoke });
+    return r;
   }));
   // "Connect your business to Clik" (platform provisioning; see src/clik-platform.js).
-  app.post('/api/admin/clik/link', wrap((req) => clikPlatform.startLink(req.tenant, { returnUrl: `${origin(req)}/clik/platform/return`, contactEmail: req.user.email })));
+  app.post('/api/admin/clik/link', wrap(async (req) => {
+    const r = await clikPlatform.startLink(req.tenant, { returnUrl: `${origin(req)}/clik/platform/return`, contactEmail: req.user.email });
+    await audit.fromReq(req, 'clik.link_start', r.id || '');
+    return r;
+  }));
   /** Finish a link (the query string Clik adds is never trusted: we read the session), then list everything on Clik. */
   async function finishLink(tenant) {
     const r = await clikPlatform.completeLink(tenant);
     if (r.status === 'completed' && r.business) {
+      await audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.linked', target: r.business });
       const fresh = await tenants.getTenant(tenant.id);
       clik.syncListings(fresh).catch((e) => console.error(`Clik (${tenant.id}): sync after link failed:`, e.message));
     }
@@ -430,8 +500,16 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     };
   }));
 
-  app.post('/api/admin/deals/:id/stage', wrap(async (req) => (await sales.staffSetStage(req.tenant.id, Number(req.params.id), req.body?.stage, String(req.body?.note || '').slice(0, 500))) ?? { ok: true }));
-  app.post('/api/admin/deals/:id/payments', wrap(async (req) => (await sales.recordManualPayment(req.tenant.id, Number(req.params.id), req.body || {})) ?? { ok: true }));
+  app.post('/api/admin/deals/:id/stage', wrap(async (req) => {
+    const r = await sales.staffSetStage(req.tenant.id, Number(req.params.id), req.body?.stage, String(req.body?.note || '').slice(0, 500));
+    await audit.fromReq(req, 'deal.stage', String(req.params.id), { stage: req.body?.stage });
+    return r ?? { ok: true };
+  }));
+  app.post('/api/admin/deals/:id/payments', wrap(async (req) => {
+    const r = await sales.recordManualPayment(req.tenant.id, Number(req.params.id), req.body || {});
+    await audit.fromReq(req, 'deal.payment', String(req.params.id), { amount: req.body?.amount, method: req.body?.method, receipt: req.body?.receipt });
+    return r ?? { ok: true };
+  }));
   app.post('/api/admin/deals/:id/notes', wrap(async (req) => (await sales.addNote(req.tenant.id, Number(req.params.id), req.body?.note), { ok: true })));
 
   app.get('/api/admin/site-visits', wrap((req) =>
@@ -445,6 +523,46 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     ),
   ));
 
+  // Domains (owner): add the company's own address, check its TXT record, remove it.
+  app.get('/api/admin/domains', wrap((req) => domains.list(req.tenant.id)));
+  app.post('/api/admin/domains', wrap(async (req) => {
+    const r = await domains.add(req.tenant.id, req.body?.host);
+    await audit.fromReq(req, 'domain.add', r.host);
+    return r;
+  }));
+  app.post('/api/admin/domains/verify', limit('domain-verify', 20, 60000), wrap(async (req) => {
+    const r = await domains.verify(req.tenant.id, req.body?.host);
+    if (r.verified) await audit.fromReq(req, 'domain.verified', r.host);
+    return r;
+  }));
+  app.delete('/api/admin/domains/:host', wrap(async (req) => {
+    const r = await domains.remove(req.tenant.id, req.params.host);
+    await audit.fromReq(req, 'domain.remove', req.params.host);
+    return r;
+  }));
+
+  // Plan and invoices (owner). Open even while the site is suspended for an unpaid invoice.
+  app.get('/api/admin/billing', wrap((req) => billing.summary(req.tenant.id)));
+  app.put('/api/admin/billing/plan', wrap((req) => billing.setPlan(req.tenant.id, String(req.body?.plan || ''), audit.actorOf(req))));
+
+  // Media: upload an image (raw body), list and delete. Sales may upload; deleting is for owners.
+  app.post('/api/admin/media', limit('media', 30, 60000), wrap(async (req) => {
+    const r = await media.put(req.tenant.id, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), req.get('content-type'), req.user.email);
+    await audit.fromReq(req, 'media.upload', r.key, { bytes: r.bytes });
+    return r;
+  }));
+  app.get('/api/admin/media', wrap((req) => media.list(req.tenant.id)));
+  app.delete('/api/admin/media/:file', wrap(async (req) => {
+    if (req.user.role !== 'owner') throw new sales.SalesError('Only an owner can do that', 403);
+    const key = `${req.tenant.id}/${req.params.file}`;
+    const r = await media.remove(req.tenant.id, key);
+    await audit.fromReq(req, 'media.delete', key);
+    return r;
+  }));
+
+  // The company's activity log (owner).
+  app.get('/api/admin/audit', wrap((req) => audit.list({ tenantId: req.tenant.id, before: req.query.before, action: req.query.action })));
+
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
   // ---------------- static ----------------
@@ -454,11 +572,21 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.use('/vendor/three-addons', express.static(path.join(ROOT, 'node_modules/three/examples/jsm'), { maxAge: '7d' }));
   app.use('/vendor/spark', express.static(path.join(ROOT, 'node_modules/@sparkjsdev/spark/dist'), { maxAge: '7d' }));
   app.use('/tours', express.static(path.join(ROOT, 'public/tours'), { maxAge: '1d' }));
+  // Locally stored media, only on the company's own host. Served so a file can never run as a page.
+  app.get('/media/:tenant/:file', (req, res) => {
+    const file = req.tenant?.id === req.params.tenant ? media.localFile(req.params.tenant, req.params.file) : null;
+    if (!file) return res.status(404).type('text').send('Not found');
+    res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    res.type(media.CONTENT_TYPE[req.params.file.split('.').pop()]);
+    res.sendFile(file, { maxAge: '30d', immutable: true }, (e) => e && !res.headersSent && res.status(404).type('text').send('Not found'));
+  });
   // A suspended or unknown tenant's pages say so plainly instead of loading a broken site.
   app.use((req, res, next) => {
     if (req.platform || !/^\/($|index\.html|admin\.html|account\.html|tour\.html|embed)/.test(req.path)) return next();
     if (!req.tenant) return res.status(404).type('text').send('There is no site at this address.');
-    if (req.tenant.status !== 'active') return res.status(503).type('text').send('This site is paused. Please contact the company directly.');
+    if (req.tenant.status !== 'active' && !(req.tenant.suspended_reason === 'billing' && req.path === '/admin.html')) {
+      return res.status(503).type('text').send('This site is paused. Please contact the company directly.');
+    }
     next();
   });
   app.use(express.static(path.join(ROOT, 'public')));
