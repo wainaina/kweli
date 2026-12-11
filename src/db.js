@@ -242,7 +242,7 @@ CREATE TABLE IF NOT EXISTS payments (
   status TEXT NOT NULL DEFAULT 'pending',        -- pending | success | failed
   phone TEXT NOT NULL DEFAULT '',
   checkout_id TEXT UNIQUE,
-  receipt TEXT UNIQUE,
+  receipt TEXT,                                  -- unique per tenant; STK receipts (from Daraja) unique everywhere
   result_desc TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   completed_at TIMESTAMPTZ,
@@ -269,6 +269,9 @@ CREATE TABLE IF NOT EXISTS clik_customers (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_receipt_key;
+CREATE UNIQUE INDEX IF NOT EXISTS payments_receipt_tenant ON payments (tenant_id, receipt);
+CREATE UNIQUE INDEX IF NOT EXISTS payments_receipt_stk ON payments (receipt) WHERE method = 'mpesa_stk';
 CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (tenant_id, deal_id);
 CREATE INDEX IF NOT EXISTS events_deal ON events (tenant_id, deal_id);

@@ -197,3 +197,23 @@ test('platform pages are not served on tenant hosts', async () => {
   assert.equal((await h.request('kweli.localhost', 'GET', '/start.html')).status, 200);
   assert.equal((await h.request('kweli.localhost', 'GET', '/api/projects')).status, 404);
 });
+
+test('owner-only routes can\'t be reached by changing the letter case', async () => {
+  assert.equal((await h.request(SAV, 'POST', '/api/admin/STAFF', { token: savSales, body: { role: 'owner', email: 'evil@x.test', name: 'x', password: 'evil-password-1' } })).status >= 400, true);
+  assert.equal((await h.request(SAV, 'PUT', '/api/admin/Settings/brand', { token: savSales, body: { tagline: 'x' } })).status >= 400, true);
+  assert.equal((await h.request(SAV, 'GET', '/api/admin/SETTINGS', { token: savViewer })).status >= 400, true);
+  assert.equal((await h.request(SAV, 'PUT', '/api/admin/Clik/Key', { token: savSales, body: { key: '' } })).status >= 400, true);
+  assert.equal(await h.db.get("SELECT 1 FROM staff_users WHERE email = 'evil@x.test'"), undefined);
+  assert.equal((await h.request(SAV, 'DELETE', '/api/admin/staff/abc', { token: savOwner })).status, 404);
+});
+
+test('receipt numbers are per tenant: one company\'s bank ref never blocks another\'s', async () => {
+  const sav = await makeDeals(SAV, 'acacia-ridge');
+  const mli = await makeDeals(MLI, 'menengai-view');
+  const savId = (await h.request(SAV, 'GET', '/api/admin/pipeline', { token: savOwner })).body.deals.find((d) => d.ref === sav.resRef).id;
+  const mliId = (await h.request(MLI, 'GET', '/api/admin/pipeline', { token: mliOwner })).body.deals.find((d) => d.ref === mli.resRef).id;
+  const pay = (host, token, id) => h.request(host, 'POST', `/api/admin/deals/${id}/payments`, { token, body: { amount: 1000, method: 'bank', receipt: 'EQ123' } });
+  assert.equal((await pay(SAV, savOwner, savId)).status, 200);
+  assert.equal((await pay(MLI, mliOwner, mliId)).status, 200, 'same ref on another tenant is fine');
+  assert.equal((await pay(MLI, mliOwner, mliId)).status, 400, 'but not twice on the same tenant');
+});

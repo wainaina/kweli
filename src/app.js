@@ -16,6 +16,8 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '' } = {}) {
   const app = express();
   app.disable('x-powered-by');
+  // Paths are matched exactly as written, so role checks on req.path can't be dodged with /STAFF.
+  app.set('case sensitive routing', true);
   // Bigger bodies only where a logo or a CSV is uploaded.
   app.use(['/api/platform/signup', '/api/platform/preview', '/api/admin/settings'], express.json({ limit: '1mb' }));
   app.use(express.json({ limit: '64kb' }));
@@ -270,7 +272,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return scheme === 'Bearer' ? value || '' : '';
   };
   // Owner-only areas; everything else is open to sales; viewers may only read.
-  const OWNER_ONLY = [/^\/settings/, /^\/staff/, /^\/clik\/(key|link|sync)/];
+  const OWNER_ONLY = [/^\/settings/i, /^\/staff/i, /^\/clik\/(key|link|sync)/i];
   app.use('/api/admin', limit('admin', 240, 60000), async (req, res, next) => {
     try {
       req.user = await tenants.authenticate(req.tenant.id, bearer(req));
@@ -301,6 +303,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.post('/api/admin/staff', wrap(async (req) => ({ id: await tenants.addStaff(db, req.tenant.id, req.body || {}) })));
   app.delete('/api/admin/staff/:id', wrap(async (req) => {
     const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id)) throw new sales.SalesError('Not found', 404);
     if (id === Number(req.user.id)) throw new sales.SalesError("You can't remove yourself");
     const r = await db.get('DELETE FROM staff_users WHERE tenant_id = ? AND id = ? RETURNING id', [req.tenant.id, id]);
     if (!r) throw new sales.SalesError('Not found', 404);

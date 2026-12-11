@@ -30,7 +30,8 @@ export async function resolveHost(host) {
     if (!slug.includes('.')) return getTenant(slug);
     return null;
   }
-  if (LOCAL.has(host)) return getTenant(DEFAULT_TENANT);
+  // Plain localhost shows the default tenant only in local setups (or when one is named explicitly).
+  if (LOCAL.has(host) && (BASE_DOMAIN === 'localhost' || process.env.KWELI_DEFAULT_TENANT)) return getTenant(DEFAULT_TENANT);
   return null;
 }
 

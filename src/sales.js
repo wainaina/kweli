@@ -334,9 +334,9 @@ export async function recordPaymentResult({ checkoutId, ok, receipt, amount, pho
 /** Paybill (C2B) payment where the buyer typed the booking reference as the account number. Refs are unique across tenants. */
 export async function recordPaybillPayment({ ref, amount, receipt, phone }) {
   return tx(async (q) => {
-    if (await q.get('SELECT 1 FROM payments WHERE receipt = ?', [receipt])) return { duplicate: true };
     const deal = await q.get('SELECT * FROM deals WHERE ref = ? FOR UPDATE', [String(ref || '').toUpperCase().trim()]);
     if (!deal) return { unmatched: true }; // keep for manual reconciliation in production
+    if (await q.get('SELECT 1 FROM payments WHERE tenant_id = ? AND receipt = ?', [deal.tenant_id, receipt])) return { duplicate: true };
     await q.run(
       "INSERT INTO payments (tenant_id, deal_id, amount, method, status, phone, receipt, result_desc, completed_at) VALUES (?, ?, ?, 'mpesa_paybill', 'success', ?, ?, 'Paybill', now())",
       [deal.tenant_id, deal.id, amount, phone || '', receipt],
@@ -358,7 +358,7 @@ export async function recordManualPayment(t, dealId, { amount, method, receipt }
     const deal = await getDeal(q, t, dealId);
     if (!deal) throw new SalesError('Deal not found', 404);
     if (!deal.plot_id) throw new SalesError('Assign a plot before recording payments');
-    if (await q.get('SELECT 1 FROM payments WHERE receipt = ?', [receipt])) throw new SalesError('That receipt is already recorded');
+    if (await q.get('SELECT 1 FROM payments WHERE tenant_id = ? AND receipt = ?', [t, receipt])) throw new SalesError('That receipt is already recorded');
     await q.run(
       "INSERT INTO payments (tenant_id, deal_id, amount, method, status, receipt, result_desc, completed_at) VALUES (?, ?, ?, ?, 'success', ?, 'Recorded by staff', now())",
       [t, deal.id, amount, method, receipt],
