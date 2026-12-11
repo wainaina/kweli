@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import path from 'node:path';
-import { init, db } from './db.js';
+import { init, db, embeddedPath, serverPidFile } from './db.js';
 import { seed } from './seed.js';
 import { createApp } from './app.js';
 import * as sales from './sales.js';
@@ -58,6 +58,14 @@ setInterval(async () => {
   }
 }, 300e3).unref();
 
+// Mark the embedded database as in use, so a script (npm run clik:link) doesn't open it at the same time.
+if (embeddedPath()) {
+  const fs = await import('node:fs');
+  fs.writeFileSync(serverPidFile(), String(process.pid));
+  const clear = () => { try { if (fs.readFileSync(serverPidFile(), 'utf8') === String(process.pid)) fs.unlinkSync(serverPidFile()); } catch {} };
+  process.on('exit', clear);
+  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
+}
 app.listen(PORT, HOST, () => {
   const tenants = ['savanna', 'mlima'].map((t) => `http://${t}.${BASE_DOMAIN}:${PORT}`).join('  ');
   console.log(`Kweli on http://localhost:${PORT}  (M-Pesa mode: ${mpesa.MODE}, database: ${db.kind})`);

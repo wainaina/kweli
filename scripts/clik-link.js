@@ -11,6 +11,17 @@ import * as platform from '../src/clik-platform.js';
 const [id, ...rest] = process.argv.slice(2);
 const opt = (n) => { const i = rest.indexOf(n); return i >= 0 ? rest[i + 1] : undefined; };
 if (!id) { console.error('Usage: npm run clik:link -- <company> [--origin URL] [--check]'); process.exit(2); }
+// The embedded database is one process only: refuse while a Kweli server has it open.
+if (db.embeddedPath()) {
+  const fs = await import('node:fs');
+  const pid = Number(fs.existsSync(db.serverPidFile()) && fs.readFileSync(db.serverPidFile(), 'utf8'));
+  let alive = false;
+  try { alive = pid > 0 && process.kill(pid, 0); } catch {}
+  if (alive) {
+    console.error(`A Kweli server (pid ${pid}) has the database open. Stop it first, run this again, then start it again:\n  npm run clik:link -- ${process.argv.slice(2).join(' ')}\nOr use the owner's "Connect your business to Clik" button in the running Kweli.`);
+    process.exit(1);
+  }
+}
 await init();
 const t = await getTenant(id);
 if (!t) { console.error(`No company "${id}"`); process.exit(1); }

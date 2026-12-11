@@ -435,3 +435,7 @@ export async function init(target) {
   if (!db) db = await open(target);
   return db;
 }
+
+/** The embedded database (PGlite in data/pg) is one process only: the server marks it while it runs. */
+export const embeddedPath = () => (process.env.DATABASE_URL || process.env.KWELI_DB ? '' : path.join(DATA_DIR, 'pg'));
+export const serverPidFile = () => path.join(DATA_DIR, 'server.pid');
