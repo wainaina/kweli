@@ -821,6 +821,10 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
       Object.assign(state.deals.get(id).view, fields);
     },
     events: () => state.events,
+    /** Where to send signed webhooks: { url, secret, connect? (an address to connect to instead of the URL's host) }. */
+    setWebhook(w) {
+      webhook = w;
+    },
     close: () => new Promise((r) => server.close(r)),
   };
 }

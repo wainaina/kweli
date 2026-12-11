@@ -1,0 +1,239 @@
+// Phase 3, end to end against the Clik sandbox simulator (Clik's API shapes, real signed webhooks):
+// the company's link and its states, automatic listing sync, offers, a deal through every stage with the
+// timeline and notifications, deal chat, Sign in with Clik for buyers and staff, buyer help, and usage.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startMockClik } from './mock-clik.js';
+
+const SECRET = 'whsec_test_' + 'd'.repeat(24);
+let clik, h, own, sales, view, biz;
+const P = 'kweli.localhost';
+const MLI = 'mlima.localhost';
+const drain = async () => {
+  await new Promise((r) => setTimeout(r, 150)); // webhooks are delivered over HTTP
+  await (await import('../src/clik-webhooks.js')).drain();
+};
+const tenant = (id = 'mlima') => h.db.get('SELECT * FROM tenants WHERE id = ?', [id]);
+
+before(async () => {
+  clik = await startMockClik({ propertySale: true });
+  const { start } = await import('./helpers.js');
+  process.env.CLIK_URL = clik.url;
+  process.env.CLIK_PLATFORM_KEY = clik.platformKey;
+  process.env.CLIK_WEBHOOK_SECRET = SECRET;
+  h = await start();
+  clik.setWebhook({ url: `http://${P}:${h.port}/api/clik/webhooks`, connect: '127.0.0.1', secret: SECRET });
+  own = await h.login(MLI, 'owner@mlima.test');
+  sales = await h.login(MLI, 'sales@mlima.test');
+  view = await h.login(MLI, 'viewer@mlima.test');
+});
+after(async () => {
+  await h.close();
+  await clik.close();
+});
+
+test('link states: not connected → waiting → connected (with Sign in with Clik) → suspended → revoked by the owner', async () => {
+  const state = async () => (await h.request(MLI, 'GET', '/api/admin/clik/state', { token: own })).body;
+  assert.equal((await state()).state, 'not_connected');
+  const r = await h.request(MLI, 'POST', '/api/admin/clik/link', { token: own });
+  assert.equal(r.status, 200);
+  assert.equal((await state()).state, 'waiting');
+  const sid = r.body.url.split('/').pop();
+  assert.ok(clik.state.sessions.get(sid).scopes.includes('identity:sign_in'), 'asks for Sign in with Clik');
+  biz = clik.approve(sid);
+  assert.equal((await h.request(MLI, 'GET', `/clik/platform/return?session_id=${sid}&status=connected`)).status, 303);
+  let s = await state();
+  assert.equal(s.state, 'connected');
+  assert.equal(s.how, 'platform');
+  assert.equal(s.signIn, true, 'a sign-in client was registered');
+  const client = [...clik.state.clients.values()].find((c) => c.business === biz);
+  assert.deepEqual(client.redirect_uris.includes(`http://${MLI}:${h.port}/clik/auth/callback`), true);
+  assert.equal((await h.request(MLI, 'GET', '/api/brand')).body.signInWithClik, true);
+
+  // Suspended on Clik (ops or the platform): seen at the next look.
+  clik.state.businesses.get(biz).status = 'suspended';
+  await h.db.run("UPDATE tenants SET clik_biz_checked_at = now() - interval '2 minutes' WHERE id = 'mlima'");
+  assert.equal((await state()).state, 'suspended');
+  clik.state.businesses.get(biz).status = 'active';
+  await h.db.run("UPDATE tenants SET clik_biz_checked_at = now() - interval '2 minutes' WHERE id = 'mlima'");
+  assert.equal((await state()).state, 'connected');
+});
+
+test('listings: every listing syncs by itself, and a change reaches Clik', async () => {
+  const c = await import('../src/clik.js');
+  await c.syncChanged('mlima');
+  let s = (await h.request(MLI, 'GET', '/api/admin/clik/listings', { token: own })).body;
+  assert.equal(s.synced, s.total);
+  assert.equal(s.errors, 0);
+  assert.ok(s.projects.some((p) => p.book > 0), 'a nightly unit has Book with Clik');
+  await h.db.run("UPDATE plots SET price = price + 1000 WHERE tenant_id = 'mlima' AND id = 'menengai-view-MV002'");
+  const before = clik.listingFor(biz, 'menengai-view-MV002').price.amount ?? clik.listingFor(biz, 'menengai-view-MV002').price;
+  const r = await c.syncChanged('mlima');
+  assert.deepEqual(r, { updated: 1 });
+  assert.notEqual(clik.listingFor(biz, 'menengai-view-MV002').price, before);
+});
+
+let kdeal; // the Kweli deal id
+let deal; // the Clik deal id
+test('offers: staff offer a house to a connected customer; Clik keeps it a draft while staged money is off', async () => {
+  const cus = clik.customerFor(biz, 'p1');
+  const plot = (await h.db.get("SELECT id FROM plots WHERE tenant_id = 'mlima' AND project_id = 'lanet-gardens' AND number = 'H03'")).id;
+  assert.equal((await h.request(MLI, 'POST', '/api/admin/clik/offers', { token: view, body: { plotId: plot, customer: cus.id } })).status, 403);
+  const r = await h.request(MLI, 'POST', '/api/admin/clik/offers', { token: sales, body: { plotId: plot, customer: cus.id, drafting_mode: 'propose' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  kdeal = r.body.deal.id;
+  deal = clik.state.deals.get([...clik.state.deals.keys()].at(-1)).view.id;
+  assert.equal(r.body.timeline.templateLabel, 'Property sale');
+  assert.deepEqual(r.body.timeline.stages.map((s) => s.label), ['Title search', 'Sale agreement', 'Deposit', 'Completion']);
+  const k = await h.db.get('SELECT * FROM deals WHERE id = ?', [kdeal]);
+  assert.equal(k.stage, 'visited');
+  assert.equal((await h.db.get('SELECT name FROM customers WHERE id = ?', [k.customer_id])).name, 'Wanjiru Kamau (test)');
+
+  const send = await h.request(MLI, 'POST', `/api/admin/deals/${kdeal}/clik/send`, { token: sales });
+  assert.equal(send.status, 409);
+  assert.match(send.body.error, /staged deal money is not switched on/);
+  const t = (await h.request(MLI, 'GET', `/api/admin/deals/${kdeal}/clik`, { token: sales })).body;
+  assert.equal(t.timeline.state, 'draft');
+  assert.match(t.timeline.next, /Draft saved on Clik/);
+});
+
+test('a property sale through every stage: pipeline, plot, timeline and notifications follow Clik', async () => {
+  await h.request(P, 'POST', '/api/clik/webhooks'); // (no-op; deliveries are signed by the simulator)
+  clik.state.stagedMoney = true;
+  for (const d of clik.state.deals.values()) d.view.ready_to_send = true;
+  const send = await h.request(MLI, 'POST', `/api/admin/deals/${kdeal}/clik/send`, { token: sales });
+  assert.equal(send.status, 200, JSON.stringify(send.body));
+  await drain();
+  let t = (await h.request(MLI, 'GET', `/api/admin/deals/${kdeal}/clik`, { token: sales })).body.timeline;
+  assert.equal(t.state, 'in_review');
+  assert.match(t.next, /Waiting for the buyer/);
+
+  // The buyer asks for 5% off in Clik: a new terms version; then agrees.
+  clik.actions.propose(deal, { price: 11_000_000 });
+  await drain();
+  t = (await h.request(MLI, 'GET', `/api/admin/deals/${kdeal}/clik`, { token: sales })).body.timeline;
+  assert.equal(t.terms.version, 2);
+  assert.match(t.next, /Your turn/);
+  clik.actions.approve(deal, { side: 'business' });
+  await drain();
+  const plot = (await h.db.get('SELECT plot_id FROM deals WHERE id = ?', [kdeal])).plot_id;
+  const k = () => h.db.get('SELECT d.stage, p.status FROM deals d JOIN plots p ON p.tenant_id = d.tenant_id AND p.id = d.plot_id WHERE d.id = ?', [kdeal]);
+  assert.deepEqual(await k(), { stage: 'reserved', status: 'sold' }, 'running: the house is taken, the deal reserved');
+  t = (await h.request(MLI, 'GET', `/api/admin/deals/${kdeal}/clik`, { token: sales })).body.timeline;
+  assert.equal(t.stages[0].status, 'open');
+  assert.match(t.next, /^Title search/);
+
+  clik.actions.advance(deal); // title search: recorded clear, then done
+  await drain();
+  clik.actions.advance(deal); // sale agreement
+  await drain();
+  clik.actions.advance(deal); // deposit paid
+  await drain();
+  assert.equal((await k()).stage, 'deposit_paid');
+  t = (await h.request(MLI, 'GET', `/api/admin/deals/${kdeal}/clik`, { token: sales })).body.timeline;
+  assert.equal(t.documents[0].title, 'Official title search');
+  assert.equal(t.documents[0].outcome, 'clear');
+  assert.ok(t.payments.find((p) => p.key === 'deposit').paid);
+  assert.match(t.moneyNote, /run in Clik/);
+  clik.actions.advance(deal); // completion
+  await drain();
+  assert.deepEqual(await k(), { stage: 'paid_in_full', status: 'sold' });
+  assert.equal(clik.listingFor(biz, plot).status, 'sold', 'Clik marks the listing sold on completion');
+
+  const n = (await h.request(MLI, 'GET', '/api/admin/notifications', { token: sales })).body;
+  const titles = n.items.map((x) => x.title).join('\n');
+  for (const want of [/new deal on Clik/, /new terms \(v2\)/, /Title search done/, /official search recorded: clear/, /Deposit paid/, /deal completed/]) assert.match(titles, want);
+  assert.ok(n.unread > 0);
+  await h.request(MLI, 'POST', '/api/admin/notifications/read', { token: sales, body: {} });
+  assert.equal((await h.request(MLI, 'GET', '/api/admin/notifications', { token: sales })).body.unread, 0);
+});
+
+test('chat: staff reply through Kweli (shown as via Kweli on Clik); a customer message notifies staff once', async () => {
+  const r = await h.request(MLI, 'POST', `/api/admin/deals/${kdeal}/clik/messages`, { token: sales, body: { text: 'Karibu! The keys are ready (test).' } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.from, 'business');
+  // A second deal for the same customer shares the chat thread: Clik sends two events per message.
+  const l2 = clik.listingFor(biz, 'menengai-view-MV003');
+  clik.addDeal(biz, l2, { pid: 'p1' });
+  await drain();
+  clik.actions.message(deal, { text: 'Asante! When can I collect them?', from: 'customer' });
+  await drain();
+  const msgs = (await h.db.all("SELECT title, body FROM notifications WHERE tenant_id = 'mlima' AND audience = 'staff' AND kind = 'message'"));
+  assert.equal(msgs.length, 1);
+  assert.match(msgs[0].body, /When can I collect/);
+  const t = (await h.request(MLI, 'GET', `/api/admin/deals/${kdeal}/clik`, { token: sales })).body;
+  assert.deepEqual(t.messages.map((m) => m.from), ['business', 'customer']);
+});
+
+/** Follow Sign in with Clik as a browser would, choosing a test person on the simulator's consent page. */
+async function signIn(forWhom, pid, host = MLI) {
+  const start = await h.request(host, 'GET', `/clik/auth/start?for=${forWhom}&return=/account.html`);
+  assert.equal(start.status, 303);
+  const authorize = new URL(start.headers.location);
+  assert.equal(authorize.searchParams.get('code_challenge_method'), 'S256');
+  const consent = await fetch(`${clik.url}/oauth/authorize`, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ...Object.fromEntries(authorize.searchParams), pid }) });
+  const back = new URL(consent.headers.get('location'));
+  assert.ok(back.searchParams.get('code'));
+  return h.request(host, 'GET', `${back.pathname}${back.search}`);
+}
+
+test('Sign in with Clik: a buyer sees their deal, its timeline and chat, and can ask the company for help', async () => {
+  assert.equal((await h.request(MLI, 'GET', '/api/me')).status, 401);
+  const cb = await signIn('buyer', 'p1');
+  assert.equal(cb.status, 303);
+  assert.equal(cb.headers.location, '/account.html');
+  const cookie = cb.headers['set-cookie'][0].split(';')[0];
+  assert.match(cb.headers['set-cookie'][0], /HttpOnly; SameSite=Lax/);
+  const me = (await h.request(MLI, 'GET', '/api/me', { headers: { Cookie: cookie } })).body;
+  assert.equal(me.customer.name, 'Wanjiru Kamau (test)');
+  const mine = me.deals.find((d) => d.onClik && d.timeline?.state === 'completed');
+  assert.ok(mine, 'the completed house sale is listed');
+  assert.equal(mine.timeline.progress, 100);
+  assert.ok(me.notifications.items.some((n) => /Deposit paid/.test(n.title)), 'the buyer was notified too');
+  const detail = (await h.request(MLI, 'GET', `/api/me/deals/${mine.ref}`, { headers: { Cookie: cookie } })).body;
+  assert.ok(detail.messages.some((m) => m.from === 'business' && m.via === 'Kweli'));
+  const help = await h.request(MLI, 'POST', `/api/me/deals/${mine.ref}/help`, { headers: { Cookie: cookie }, body: { topic: 'documents', text: 'Where do I collect the title deed? (test)' } });
+  assert.equal(help.status, 200);
+  assert.ok((await h.request(MLI, 'GET', '/api/admin/notifications', { token: sales })).body.items.some((n) => /Help asked/.test(n.title)));
+  // Another person can't open this deal.
+  const other = (await signIn('buyer', 'p2')).headers['set-cookie'][0].split(';')[0];
+  assert.equal((await h.request(MLI, 'GET', `/api/me/deals/${mine.ref}`, { headers: { Cookie: other } })).status, 404);
+  // Nor can a forged or replayed callback.
+  const bad = await h.request(MLI, 'GET', '/clik/auth/callback?code=clik_ac_x&state=nope');
+  assert.match(decodeURIComponent(bad.headers.location), /expired/);
+  await h.request(MLI, 'POST', '/api/me/logout', { headers: { Cookie: cookie } });
+  assert.equal((await h.request(MLI, 'GET', '/api/me', { headers: { Cookie: cookie } })).status, 401);
+});
+
+test('Sign in with Clik for staff: by Clik\'s verified email; strangers are refused', async () => {
+  await h.db.run("UPDATE staff_users SET email = 'amina@example.test' WHERE tenant_id = 'mlima' AND email = 'viewer@mlima.test'");
+  const ok = await signIn('staff', 'p3');
+  assert.match(ok.headers.location, /^\/admin\.html#handoff=/);
+  const handoff = ok.headers.location.split('=')[1];
+  const r = await h.request(MLI, 'POST', '/api/admin/handoff', { body: { code: handoff } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.user.email, 'amina@example.test');
+  const no = await signIn('staff', 'p4');
+  assert.match(decodeURIComponent(no.headers.location), /No staff account/);
+});
+
+test('super-admin: Clik usage per company, matched to Kweli companies', async () => {
+  const { SUPER } = await import('./helpers.js');
+  const u = (await h.request(P, 'GET', '/api/super/clik/usage', { token: SUPER })).body;
+  assert.equal(u.available, true);
+  const row = u.businesses.find((b) => b.external_id === 'mlima');
+  assert.equal(row.tenant, 'Mlima Estates (test)');
+  assert.ok(row.listings_active > 0);
+  assert.ok(row.deals_started >= 2);
+  assert.equal(row.deals_completed, 1);
+});
+
+test('the owner disconnects on Clik: Kweli notices and drops the dead key', async () => {
+  const b = clik.state.businesses.get(biz);
+  Object.assign(b, { status: 'revoked', revoked_by: 'business', key: null });
+  await h.db.run("UPDATE tenants SET clik_biz_checked_at = now() - interval '2 minutes' WHERE id = 'mlima'");
+  const s = (await h.request(MLI, 'GET', '/api/admin/clik/state', { token: own })).body;
+  assert.equal(s.state, 'revoked');
+  assert.match(s.words, /Disconnected by the owner/);
+  assert.equal((await tenant()).clik_key_enc, '');
+});

@@ -154,7 +154,7 @@ async function chatMessage(tenant, dealId, d) {
 const ORDER = ['visit_booked', 'visited', 'checkout', 'reserved', 'deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
 
 /** Create or move the Kweli pipeline deal that mirrors a Clik deal. */
-async function syncDeal(tenant, deal, note) {
+export async function syncDeal(tenant, deal, note) {
   const t = tenant.id;
   if (!['draft', 'in_review', 'agreed', 'closed', 'active', 'completed', 'cancelled', 'expired', 'withdrawn'].includes(deal.state)) return `unknown deal state ${deal.state}`;
   const stage = clikDeals.pipelineStage(deal);

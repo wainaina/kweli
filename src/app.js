@@ -9,6 +9,7 @@ import * as mpesa from './mpesa.js';
 import * as clik from './clik.js';
 import * as clikPlatform from './clik-platform.js';
 import * as clikWebhooks from './clik-webhooks.js';
+import { mountClik, mountSuperClik } from './routes-clik.js';
 import * as tenants from './tenants.js';
 import { buildProject, signUp } from './onboarding.js';
 import * as audit from './audit.js';
@@ -181,6 +182,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }));
 
   // Kweli's own Clik platform: linked businesses as Clik sees them, and recent webhook deliveries.
+  mountSuperClik(app, { wrap });
   app.get('/api/super/clik', wrap(async () => {
     let businesses = null;
     let error = '';
@@ -220,6 +222,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.get('/api/brand', wrap(async (req) => ({
     ...tenants.publicBrand(req.tenant), mpesaMode: mpesa.MODE, maxPerTransaction: mpesa.MAX_PER_TRANSACTION,
     googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '', clik: await clik.links(req.tenant),
+    signInWithClik: Boolean(req.tenant.oidc_client_id && clik.baseUrl()), clikConnected: clik.enabled(req.tenant),
   })));
 
   // Connect with Clik: start a consent request and send the customer to Clik. Clik only returns to an
@@ -378,7 +381,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return scheme === 'Bearer' ? value || '' : '';
   };
   // Owner-only areas; everything else is open to sales; viewers may only read.
-  const OWNER_ONLY = [/^\/settings/i, /^\/staff/i, /^\/clik\/(key|link|sync)/i, /^\/domains/i, /^\/billing/i, /^\/audit/i];
+  const OWNER_ONLY = [/^\/settings/i, /^\/staff/i, /^\/clik\/(key|link|sync|signin)/i, /^\/domains/i, /^\/billing/i, /^\/audit/i];
   app.use('/api/admin', limit('admin', 240, 60000), async (req, res, next) => {
     try {
       req.user = await tenants.authenticate(req.tenant.id, bearer(req));
@@ -438,41 +441,46 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return { url: r.url, expiresAt: r.expiresAt };
   }));
   /** Finish a link (the query string Clik adds is never trusted: we read the session), then list everything on Clik. */
-  async function finishLink(tenant) {
+  async function finishLink(tenant, req) {
     const r = await clikPlatform.completeLink(tenant);
     if (r.status === 'completed' && r.business) {
       await audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.linked', target: r.business });
+      await db.run("UPDATE tenants SET clik_biz_status = 'active', clik_revoked_by = '', clik_biz_checked_at = now() WHERE id = ?", [tenant.id]);
       const fresh = await tenants.getTenant(tenant.id);
       clik.syncListings(fresh).catch((e) => console.error(`Clik (${tenant.id}): sync after link failed:`, e.message));
+      // Sign in with Clik for buyers and staff, if the owner allowed it (identity:sign_in) and this Clik has it.
+      if (!fresh.oidc_client_id && req) {
+        const o = new URL(origin(req));
+        const hosts = (await db.all('SELECT host FROM tenant_hosts WHERE tenant_id = ? AND verified', [tenant.id])).map((h) => `${o.protocol}//${h.host}${o.port ? `:${o.port}` : ''}/clik/auth/callback`);
+        await clikPlatform.registerSignIn(fresh, [...new Set([`${o.origin}/clik/auth/callback`, ...hosts])].slice(0, 10))
+          .then(() => audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.signin_setup', target: 'platform' }))
+          .catch((e) => console.log(`Clik (${tenant.id}): Sign in with Clik not set up: ${e.message}`));
+      }
     }
     return r;
   }
   app.get('/clik/platform/return', limit('clik-return', 20, 60000), async (req, res) => {
     try {
-      await finishLink(req.tenant);
+      await finishLink(req.tenant, req);
     } catch (e) {
       console.error('[clik platform]', e.message);
     }
     res.redirect(303, '/admin.html#settings');
   });
   // The same check by hand, for when the owner didn't come back through the return link.
-  app.post('/api/admin/clik/link/check', wrap((req) => finishLink(req.tenant)));
+  app.post('/api/admin/clik/link/check', wrap((req) => finishLink(req.tenant, req)));
 
   // Clik (staff): sync listings, see connected customers, offer a deal, and chat on it.
   app.post('/api/admin/clik/sync', wrap((req) => clik.syncListings(req.tenant)));
   app.get('/api/admin/clik/listings', wrap((req) => clik.syncStatus(req.tenant)));
   app.get('/api/admin/clik/customers', wrap((req) => clik.customers(req.tenant)));
-  app.post('/api/admin/clik/offers', wrap(async (req) => {
-    const b = req.body || {};
-    await sales.getPlot(db, req.tenant.id, b.plotId); // 404 for a plot that isn't this tenant's
-    return clik.offerDeal(req.tenant, { plotId: b.plotId, customer: String(b.customer || ''), options: b.options, drafting_mode: b.drafting_mode });
-  }));
   app.get('/api/admin/clik/plots/:id/deals', wrap(async (req) => {
     await sales.getPlot(db, req.tenant.id, req.params.id);
     return clik.listingDeals(req.tenant, req.params.id);
   }));
   app.get('/api/admin/clik/deals/:id', wrap((req) => clik.getDeal(req.tenant, req.params.id)));
   app.get('/api/admin/clik/deals/:id/messages', wrap((req) => clik.listMessages(req.tenant, req.params.id)));
+  mountClik(app, { wrap, limit, origin });
   app.post('/api/admin/clik/deals/:id/messages', wrap((req) => clik.postMessage(req.tenant, req.params.id, String(req.body?.text || '').slice(0, 4000))));
 
   app.get('/api/admin/pipeline', wrap(async (req) => {

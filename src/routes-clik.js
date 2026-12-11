@@ -1,0 +1,290 @@
+// Routes for the deep Clik integration (Phase 3): the company's link to Clik and its states, deal timelines,
+// offers and chat for staff, notifications, Sign in with Clik for buyers and staff, the buyer's deal area
+// with help, and Clik usage for the super-admin. See docs/clik-integration.md for the map to Clik's API.
+import crypto from 'node:crypto';
+import { db } from './db.js';
+import * as clik from './clik.js';
+import * as clikPlatform from './clik-platform.js';
+import * as clikDeals from './clik-deals.js';
+import * as oidc from './oidc.js';
+import * as audit from './audit.js';
+import * as tenants from './tenants.js';
+import { syncDeal } from './clik-webhooks.js';
+import { SalesError, logEvent } from './sales.js';
+
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+const COOKIE = 'kweli_buyer';
+const BUYER_DAYS = 14;
+
+const cookies = (req) => Object.fromEntries(String(req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((x) => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
+
+/** The company's link to Clik, as one of: not_connected | waiting | connected | suspended | revoked. */
+export function linkState(t) {
+  const key = Boolean(t.clik_key_enc);
+  const how = t.clik_link === 'platform' ? 'platform' : t.clik_link === 'manual_key' ? 'key' : '';
+  let state = 'not_connected';
+  if (t.clik_link_session) state = 'waiting';
+  else if (key && t.clik_biz_status === 'suspended') state = 'suspended';
+  else if (key && t.clik_biz_status === 'revoked') state = 'revoked';
+  else if (key) state = 'connected';
+  else if (t.clik_biz_status === 'revoked') state = 'revoked';
+  const words = {
+    not_connected: 'Not connected. Connect your business to Clik to list on Clik and run deals there.',
+    waiting: 'Waiting for the owner to approve the link on Clik.',
+    connected: how === 'platform' ? 'Connected through Kweli. Listings sync automatically.' : 'Connected with a pasted Clik key. Listings sync automatically.',
+    suspended: 'Suspended on Clik. Listings and deals are paused until it is resumed.',
+    revoked: t.clik_revoked_by === 'business' ? 'Disconnected by the owner on Clik. Connect again to resume.' : 'Disconnected. Connect again to resume.',
+  };
+  return { state, how, business: t.clik_business || '', words: words[state], checkedAt: t.clik_biz_checked_at || null, signIn: Boolean(t.oidc_client_id) };
+}
+
+export function mountClik(app, { wrap, limit, origin }) {
+  // ---------------- the company's link ----------------
+  app.get('/api/admin/clik/state', wrap(async (req) => {
+    let t = req.tenant;
+    // Clik sends no event when an owner disconnects or ops suspends: look, at most once a minute.
+    const stale = !t.clik_biz_checked_at || Date.now() - new Date(t.clik_biz_checked_at).getTime() > 60e3;
+    if (t.clik_link === 'platform' && stale) {
+      await clikPlatform.refreshBusiness(t).catch(() => null);
+      t = await tenants.getTenant(t.id);
+    }
+    return { ...linkState(t), sync: clik.enabled(t) ? await clik.syncStatus(t) : null, platformAvailable: clikPlatform.available() };
+  }));
+
+  // Sign in with Clik for this company: register a client through the platform, or save one an owner made on Clik.
+  app.post('/api/admin/clik/signin', wrap(async (req) => {
+    const pasted = String(req.body?.clientId || '').trim();
+    if (pasted) {
+      if (!/^oc_(test|live)_[0-9a-f]{24}$/.test(pasted)) throw new SalesError('A Sign in with Clik client id starts with oc_test_ or oc_live_');
+      await db.run('UPDATE tenants SET oidc_client_id = ?, oidc_redirects = ? WHERE id = ?', [pasted, JSON.stringify(await redirectUris(req)), req.tenant.id]);
+    } else {
+      await clikPlatform.registerSignIn(req.tenant, await redirectUris(req));
+    }
+    await audit.fromReq(req, 'clik.signin_setup', pasted ? 'pasted' : 'platform');
+    return { ok: true, redirectUris: await redirectUris(req) };
+  }));
+
+  // ---------------- deals: timeline, chat, offers ----------------
+  const kweliDeal = async (req) => {
+    const d = await db.get('SELECT * FROM deals WHERE tenant_id = ? AND id = ?', [req.tenant.id, Number(req.params.id) || 0]);
+    if (!d) throw new SalesError('Not found', 404);
+    return d;
+  };
+  /** Read the deal from Clik now (keeps the snapshot and notifications current), or fall back to the last snapshot. */
+  async function fresh(tenant, d) {
+    if (!d.clik_deal) return { deal: null, live: false };
+    if (clik.enabled(tenant)) {
+      try {
+        const deal = await clik.getDeal(tenant, d.clik_deal);
+        await syncDeal(tenant, deal, '');
+        return { deal, live: true };
+      } catch (e) {
+        return { deal: clikDeals.snapshotOf(d), live: false, error: e.message };
+      }
+    }
+    return { deal: clikDeals.snapshotOf(d), live: false, error: 'Clik is not connected' };
+  }
+
+  app.get('/api/admin/deals/:id/clik', wrap(async (req) => {
+    const d = await kweliDeal(req);
+    if (!d.clik_deal) return { linked: false };
+    const { deal, live, error } = await fresh(req.tenant, d);
+    const events = await db.all("SELECT kind, note, created_at FROM events WHERE tenant_id = ? AND deal_id = ? AND kind IN ('clik','stage','created','support') ORDER BY id DESC LIMIT 40", [req.tenant.id, d.id]);
+    let messages = [];
+    let chatError = '';
+    if (clik.enabled(req.tenant)) {
+      try {
+        messages = (await clik.listMessages(req.tenant, d.clik_deal, { limit: 50 })).data || [];
+      } catch (e) {
+        chatError = e.message;
+      }
+    }
+    return { linked: true, live, error: error || '', clikDeal: d.clik_deal, timeline: clikDeals.timeline(deal, { side: 'business', events }), messages: messages.reverse(), chatError };
+  }));
+
+  app.post('/api/admin/deals/:id/clik/messages', limit('clik-chat', 30, 60000), wrap(async (req) => {
+    const d = await kweliDeal(req);
+    if (!d.clik_deal) throw new SalesError('This deal is not on Clik');
+    const text = String(req.body?.text || '').trim().slice(0, 4000);
+    if (!text) throw new SalesError('Write a message');
+    const m = await clik.postMessage(req.tenant, d.clik_deal, text);
+    await logEvent(db, req.tenant.id, d.id, 'clik', `${req.user.name || req.user.email} replied on the Clik chat`);
+    return m;
+  }));
+
+  for (const action of ['send', 'withdraw']) {
+    app.post(`/api/admin/deals/:id/clik/${action}`, wrap(async (req) => {
+      const d = await kweliDeal(req);
+      if (!d.clik_deal) throw new SalesError('This deal is not on Clik');
+      const deal = await (action === 'send' ? clik.sendDeal : clik.withdrawDeal)(req.tenant, d.clik_deal);
+      await syncDeal(req.tenant, deal, `Offer ${action === 'send' ? 'sent' : 'withdrawn'} on Clik by ${req.user.email}`);
+      await audit.fromReq(req, `clik.deal_${action}`, d.clik_deal);
+      return { timeline: clikDeals.timeline(deal) };
+    }));
+  }
+
+  // An offer to a connected customer: a draft deal on Clik that lands in the pipeline at once.
+  app.post('/api/admin/clik/offers', wrap(async (req) => {
+    const b = req.body || {};
+    const plot = await db.get('SELECT id, number FROM plots WHERE tenant_id = ? AND id = ?', [req.tenant.id, String(b.plotId || '')]);
+    if (!plot) throw new SalesError('Choose a plot or unit', 404);
+    if (!/^cus_[0-9a-f]{24}$/.test(String(b.customer || ''))) throw new SalesError('Choose a customer who connected with Clik');
+    const options = {};
+    if (b.options?.start_date) options.start_date = String(b.options.start_date).slice(0, 10);
+    if (b.options?.check_in) Object.assign(options, { check_in: String(b.options.check_in).slice(0, 10), check_out: String(b.options.check_out || '').slice(0, 10), guests: Number(b.options.guests) || 1 });
+    const mode = ['fixed', 'review', 'propose', 'codraft'].includes(b.drafting_mode) ? b.drafting_mode : undefined;
+    const deal = await clik.offerDeal(req.tenant, { plotId: plot.id, customer: b.customer, options, drafting_mode: mode });
+    await syncDeal(req.tenant, deal, `Offer made in Kweli by ${req.user.email}${mode ? ` (${mode})` : ''}`);
+    const k = await db.get('SELECT id, ref FROM deals WHERE tenant_id = ? AND clik_deal = ?', [req.tenant.id, deal.id]);
+    await audit.fromReq(req, 'clik.offer', deal.id, { plot: plot.number, mode });
+    return { deal: k, timeline: clikDeals.timeline(deal) };
+  }));
+
+  // ---------------- notifications (staff) ----------------
+  app.get('/api/admin/notifications', wrap((req) => clikDeals.feed(req.tenant.id, { audience: 'staff', limit: 30 })));
+  app.post('/api/admin/notifications/read', wrap(async (req) => {
+    await clikDeals.markRead(req.tenant.id, { audience: 'staff', upTo: Number(req.body?.upTo) || null });
+    return { ok: true };
+  }));
+
+  // ---------------- Sign in with Clik ----------------
+  async function redirectUris(req) {
+    const o = new URL(origin(req));
+    const hosts = (await db.all('SELECT host FROM tenant_hosts WHERE tenant_id = ? AND verified ORDER BY host', [req.tenant.id])).map((h) => h.host);
+    const port = o.port ? `:${o.port}` : '';
+    return [...new Set([`${o.origin}/clik/auth/callback`, ...hosts.map((h) => `${o.protocol}//${h}${port}/clik/auth/callback`)])].slice(0, 10);
+  }
+  const callbackFor = (req) => {
+    const want = `${origin(req)}/clik/auth/callback`;
+    const known = JSON.parse(req.tenant.oidc_redirects || '[]');
+    return known.includes(want) ? want : known[0] || want;
+  };
+
+  app.get('/clik/auth/start', limit('clik-auth', 20, 60000), async (req, res) => {
+    try {
+      const purpose = req.query.for === 'staff' ? 'staff' : 'buyer';
+      const url = await oidc.start(req.tenant, { purpose, redirectUri: callbackFor(req), returnTo: String(req.query.return || '') });
+      res.redirect(303, url);
+    } catch (e) {
+      res.redirect(303, `${req.query.for === 'staff' ? '/admin.html' : '/account.html'}#error=${encodeURIComponent(e.message)}`);
+    }
+  });
+
+  app.get('/clik/auth/callback', limit('clik-auth', 20, 60000), async (req, res) => {
+    let purpose = 'buyer';
+    try {
+      const r = await oidc.finish(req.tenant, req.query);
+      purpose = r.purpose;
+      const c = r.claims;
+      if (r.purpose === 'staff') {
+        // Staff: by the Clik id they used before, or by Clik's verified email the first time.
+        let u = await db.get('SELECT * FROM staff_users WHERE tenant_id = ? AND clik_sub = ?', [req.tenant.id, c.sub]);
+        if (!u && c.email && c.email_verified) u = await db.get('SELECT * FROM staff_users WHERE tenant_id = ? AND email = ?', [req.tenant.id, c.email.toLowerCase()]);
+        if (!u) throw new SalesError('No staff account here matches your Clik email. Ask an owner to add you, or sign in with your password.', 403);
+        await db.run('UPDATE staff_users SET clik_sub = ? WHERE tenant_id = ? AND id = ?', [c.sub, req.tenant.id, u.id]);
+        const handoff = await tenants.issueToken(db, req.tenant.id, u.id, 'handoff');
+        await audit.record({ tenantId: req.tenant.id, actor: { kind: 'staff', name: u.email }, action: 'staff.login', detail: { via: 'Sign in with Clik' }, ip: req.ip });
+        return res.redirect(303, `/admin.html#handoff=${handoff}`);
+      }
+      // Buyer: the company's customer with this Clik id (made the first time), and a cookie session.
+      let cust = await db.get("SELECT * FROM customers WHERE tenant_id = ? AND (clik_customer = ? OR phone = ?) ORDER BY id LIMIT 1", [req.tenant.id, c.sub, `clik:${c.sub}`]);
+      if (!cust) {
+        cust = await db.get('INSERT INTO customers (tenant_id, name, phone, email, clik_customer) VALUES (?, ?, ?, ?, ?) RETURNING *',
+          [req.tenant.id, (c.name || 'Clik customer').slice(0, 120), `clik:${c.sub}`, (c.email || '').slice(0, 200), c.sub]);
+      } else {
+        await db.run("UPDATE customers SET clik_customer = ?, name = CASE WHEN ? <> '' THEN ? ELSE name END, email = CASE WHEN ? <> '' THEN ? ELSE email END WHERE tenant_id = ? AND id = ?",
+          [c.sub, c.name, c.name.slice(0, 120), c.email, c.email.slice(0, 200), req.tenant.id, cust.id]);
+      }
+      const token = crypto.randomBytes(24).toString('base64url');
+      await db.run(`INSERT INTO buyer_sessions (token_hash, tenant_id, customer_id, clik_customer, expires_at) VALUES (?, ?, ?, ?, now() + make_interval(days => ?::int))`,
+        [sha(token), req.tenant.id, cust.id, c.sub, BUYER_DAYS]);
+      res.setHeader('Set-Cookie', `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${BUYER_DAYS * 86400}${req.secure ? '; Secure' : ''}`);
+      return res.redirect(303, r.returnTo || '/account.html');
+    } catch (e) {
+      return res.redirect(303, `${purpose === 'staff' ? '/admin.html' : '/account.html'}#error=${encodeURIComponent(e.message)}`);
+    }
+  });
+
+  // ---------------- the buyer's own area (signed in with Clik) ----------------
+  async function buyer(req) {
+    const token = cookies(req)[COOKIE];
+    if (!token) throw new SalesError('Please sign in', 401);
+    const s = await db.get('SELECT * FROM buyer_sessions WHERE token_hash = ? AND tenant_id = ? AND expires_at > now()', [sha(token), req.tenant.id]);
+    if (!s) throw new SalesError('Please sign in again', 401);
+    const ids = (await db.all("SELECT id FROM customers WHERE tenant_id = ? AND (clik_customer = ? OR phone = ?)", [req.tenant.id, s.clik_customer, `clik:${s.clik_customer}`])).map((r) => r.id);
+    return { session: s, customerIds: ids.length ? ids : [s.customer_id] };
+  }
+  const buyerDeals = async (req, b) => db.all(
+    `SELECT d.*, p.name AS project, p.location, p.kind, pl.number AS plot_number, pl.unit_type, pl.property_type, pl.rent_monthly, pl.nightly_rate, pl.tour
+       FROM deals d JOIN projects p ON p.tenant_id = d.tenant_id AND p.id = d.project_id LEFT JOIN plots pl ON pl.tenant_id = d.tenant_id AND pl.id = d.plot_id
+      WHERE d.tenant_id = ? AND d.customer_id IN (${b.customerIds.map(() => '?').join(',')}) ORDER BY d.updated_at DESC`, [req.tenant.id, ...b.customerIds]);
+  const dealCard = (d) => ({
+    ref: d.ref, project: d.project, location: d.location, kind: d.kind, plot: d.plot_number, unitType: d.unit_type, propertyType: d.property_type,
+    tour: d.tour ? d.plot_id : '', stage: d.stage, onClik: Boolean(d.clik_deal), timeline: clikDeals.timeline(clikDeals.snapshotOf(d), { side: 'customer' }),
+    rentMonthly: d.rent_monthly, nightlyRate: d.nightly_rate, price: d.price, updatedAt: d.updated_at,
+  });
+
+  app.get('/api/me', limit('me', 60, 60000), wrap(async (req) => {
+    const b = await buyer(req);
+    const c = await db.get('SELECT name, email FROM customers WHERE tenant_id = ? AND id = ?', [req.tenant.id, b.session.customer_id]);
+    const deals = (await buyerDeals(req, b)).map(dealCard);
+    return { customer: { name: c?.name || '', email: c?.email || '' }, deals, notifications: await clikDeals.feed(req.tenant.id, { audience: 'customer', customerIds: b.customerIds, limit: 20 }) };
+  }));
+
+  app.get('/api/me/deals/:ref', limit('me', 60, 60000), wrap(async (req) => {
+    const b = await buyer(req);
+    const d = (await buyerDeals(req, b)).find((x) => x.ref === String(req.params.ref).toUpperCase());
+    if (!d) throw new SalesError('Not found', 404);
+    let messages = [];
+    let deal = clikDeals.snapshotOf(d);
+    if (d.clik_deal && clik.enabled(req.tenant)) {
+      deal = (await fresh(req.tenant, d)).deal;
+      messages = ((await clik.listMessages(req.tenant, d.clik_deal, { limit: 50 }).catch(() => ({ data: [] }))).data || []).reverse();
+    }
+    const card = dealCard(d);
+    card.timeline = clikDeals.timeline(deal, { side: 'customer' });
+    const help = await db.all("SELECT note, created_at FROM events WHERE tenant_id = ? AND deal_id = ? AND kind = 'support' ORDER BY id DESC LIMIT 10", [req.tenant.id, d.id]);
+    // Messages are the deal's Clik chat. The buyer replies in Clik (the API posts only as the company).
+    return { ...card, messages: messages.map((m) => ({ id: m.id, from: m.from, text: m.text, attachment: m.attachment, createdAt: m.created_at, via: m.via_api ? 'Kweli' : '' })), help };
+  }));
+
+  // Help with a deal: the question reaches the company's staff (notification and the deal's history); they answer in the chat.
+  app.post('/api/me/deals/:ref/help', limit('help', 6, 60000), wrap(async (req) => {
+    const b = await buyer(req);
+    const d = (await buyerDeals(req, b)).find((x) => x.ref === String(req.params.ref).toUpperCase());
+    if (!d) throw new SalesError('Not found', 404);
+    const topic = ['payment', 'documents', 'visit', 'terms', 'other'].includes(req.body?.topic) ? req.body.topic : 'other';
+    const text = String(req.body?.text || '').trim().slice(0, 1000);
+    if (text.length < 3) throw new SalesError('Tell us what you need help with');
+    await logEvent(db, req.tenant.id, d.id, 'support', `[${topic}] ${text}`);
+    await clikDeals.notify(db, { tenantId: req.tenant.id, audience: 'staff', dealId: d.id, customerId: d.customer_id, kind: 'support', title: `Help asked on ${d.plot_number || d.ref} (${topic})`, body: text });
+    return { ok: true };
+  }));
+
+  app.post('/api/me/notifications/read', wrap(async (req) => {
+    const b = await buyer(req);
+    await clikDeals.markRead(req.tenant.id, { audience: 'customer', customerIds: b.customerIds, upTo: Number(req.body?.upTo) || null });
+    return { ok: true };
+  }));
+  app.post('/api/me/logout', wrap(async (req, res) => {
+    const token = cookies(req)[COOKIE];
+    if (token) await db.run('DELETE FROM buyer_sessions WHERE token_hash = ?', [sha(token)]);
+    res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+    return { ok: true };
+  }));
+}
+
+/** Super-admin: Clik usage per company (#691), joined to Kweli's own companies. */
+export function mountSuperClik(app, { wrap }) {
+  app.get('/api/super/clik/usage', wrap(async (req) => {
+    if (!clikPlatform.available()) return { available: false, reason: 'Set CLIK_PLATFORM_KEY to read usage from Clik.' };
+    let u;
+    try {
+      u = await clikPlatform.usage({ from: String(req.query.from || '') || undefined, to: String(req.query.to || '') || undefined });
+    } catch (e) {
+      return { available: false, reason: e.status === 404 ? 'This Clik has no usage API yet (Clik PR #691).' : e.message };
+    }
+    const names = new Map((await db.all('SELECT id, name, clik_business FROM tenants')).map((t) => [t.id, t]));
+    return { available: true, period: u.period, totals: u.totals, businesses: u.businesses.map((b) => ({ ...b, tenant: names.get(b.external_id)?.name || '', kweli: Boolean(names.get(b.external_id)) })) };
+  }));
+}

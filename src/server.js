@@ -7,6 +7,7 @@ import { createApp } from './app.js';
 import * as sales from './sales.js';
 import * as mpesa from './mpesa.js';
 import * as clik from './clik.js';
+import * as clikPlatform from './clik-platform.js';
 import * as clikWebhooks from './clik-webhooks.js';
 import * as billing from './billing.js';
 import { getTenant, PLATFORM_HOST, BASE_DOMAIN } from './tenants.js';
@@ -47,6 +48,12 @@ if (process.env.DEMO_CLIENT_PORT) {
 // Keep every connected tenant's listings in sync with Clik: what changed is sent within a minute
 // (sooner: changes nudge a sync), each tenant with its own key.
 clik.startSyncLoop();
+// Clik sends no event when an owner disconnects Kweli or ops suspends a business: look every five minutes.
+setInterval(async () => {
+  for (const { id } of await db.all("SELECT id FROM tenants WHERE clik_link = 'platform' AND clik_business <> ''").catch(() => [])) {
+    await clikPlatform.refreshBusiness(await getTenant(id)).catch(() => {});
+  }
+}, 300e3).unref();
 
 app.listen(PORT, HOST, () => {
   const tenants = ['savanna', 'mlima'].map((t) => `http://${t}.${BASE_DOMAIN}:${PORT}`).join('  ');

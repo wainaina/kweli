@@ -254,7 +254,7 @@ export async function dealSummary(deal, q = db) {
     customer: { name: customer.name, phone: customer.phone, email: customer.email },
     project: { id: project.id, name: project.name, location: project.location, titleDays: project.title_days },
     plot: plot && { id: plot.id, number: plot.number, sizeLabel: plot.size_label, status: plot.status, floor: plot.floor, tour: plot.tour },
-    noun: project.kind === 'apartments' ? 'Apartment' : 'Plot',
+    noun: { apartments: 'Apartment', houses: 'House', commercial: 'Unit' }[project.kind] || 'Plot',
     planMonths: deal.plan_months,
     price: deal.price,
     deposit: deal.deposit,
