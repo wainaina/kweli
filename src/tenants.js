@@ -105,7 +105,7 @@ export function cleanBrand(input = {}, base = DEFAULT_BRAND, { ownLogo = () => f
   set('paybill', str(input.paybill, 10).replace(/\D/g, ''));
   set('legalFooter', str(input.legalFooter, 500));
   if (input.fx !== undefined) {
-    try { b.fx = fx.parse(input.fx, new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' })); } catch (e) { throw new SalesError(e.message); }
+    try { b.fx = fx.parse(input.fx, new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' }), b.fx); } catch (e) { throw new SalesError(e.message); }
   }
   if (input.privacyNotice !== undefined) b.privacyNotice = String(input.privacyNotice ?? '').replace(/\r\n?/g, '\n').trim().slice(0, 6000);
   if (Array.isArray(input.siteVisitPickupPoints)) {

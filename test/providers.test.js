@@ -202,3 +202,45 @@ test("Africa's Talking: sender ID optional; sent, then a delivery report marks i
   assert.equal((await h.db.get('SELECT delivery FROM outbox WHERE id = ?', [id])).delivery, 'delivered');
   delete process.env.KWELI_MESSAGES_LIVE;
 });
+
+test('review fixes: key hints, regions, private addresses, attribute escaping, opt-out and stuck sends', async () => {
+  const providers = await import('../src/providers.js');
+  const { cleanHtml } = await import('../src/email-layout.js');
+  // Short secrets show nothing; long ones only the last 4. Viewers see only the type.
+  const r = await h.request(MLI, 'PUT', '/api/admin/messages/providers/email', { token: own, body: { type: 'webhook', enabled: false, from: 'hi@mlima.test', config: { url: 'https://mail.example.test/send', signingSecret: 'hunter12' } } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.providers.email.saved.signingSecret, 'saved');
+  const v = (await h.request(MLI, 'GET', '/api/admin/messages', { token: view })).body.settings.providers.email;
+  assert.deepEqual(Object.keys(v).sort(), ['enabled', 'type']);
+  // Region names only
+  const ses = await h.request(MLI, 'PUT', '/api/admin/messages/providers/email', { token: own, body: { type: 'ses', from: 'hi@mlima.test', config: { region: '10.0.0.5.nip.io:6443/#', accessKeyId: 'AKIAFAKE', secretAccessKey: 'fake-secret-for-test-only' } } });
+  assert.equal(ses.status, 400);
+  // Private addresses, including IPv4 written as IPv6
+  for (const a of ['::ffff:169.254.169.254', '::ffff:172.16.0.1', '::', '100.64.0.1', '10.1.2.3', 'fd00::1']) assert.ok(providers.isPrivate(a), a);
+  for (const a of ['41.90.64.1', '2c0f:fe38::1']) assert.ok(!providers.isPrivate(a), a);
+  // Attributes escaped once; encoded javascript: still refused
+  assert.match(cleanHtml('<a href="https://x.co/?a=1&amp;b=2">x</a>'), /href="https:\/\/x\.co\/\?a=1&amp;b=2"/);
+  assert.doesNotMatch(cleanHtml('<a href="&#106;avascript:alert(1)">x</a>'), /href/);
+  assert.doesNotMatch(cleanHtml('<a href="java&#9;script:alert(1)">x</a>'), /href/);
+});
+
+test('review fixes: no send after opting out; a send cut off mid-way is marked for staff', async () => {
+  process.env.KWELI_MESSAGES_LIVE = '1';
+  await h.request(MLI, 'PUT', '/api/admin/messages/providers/sms', { token: own, body: { type: 'africastalking', enabled: true, config: { username: 'sandbox', apiKey: 'atsk_fake_test_key' } } });
+  const land = (await h.request(MLI, 'GET', '/api/projects')).body.find((p) => p.available > 0);
+  const plot = (await h.request(MLI, 'GET', `/api/projects/${land.id}`)).body.plots.find((x) => x.status === 'available');
+  const res = await (await import('../src/sales.js')).startReservation('mlima', { plotId: plot.id, months: 12, name: 'Opt Out (test)', phone: '0712000941' });
+  const deal = await h.db.get('SELECT id, customer_id FROM deals WHERE ref = ?', [res.ref]);
+  const sent = await h.request(MLI, 'POST', `/api/admin/deals/${deal.id}/messages`, { token: sales, body: { channel: 'text', text: 'Habari' } });
+  await h.db.run('UPDATE customers SET no_messages = true WHERE id = ?', [deal.customer_id]);
+  let calls = 0;
+  await messages.deliver({ fetchImpl: async () => { calls++; return new Response('{}', { status: 201 }); } });
+  assert.equal(calls, 0);
+  assert.equal((await h.db.get('SELECT status FROM outbox WHERE id = ?', [sent.body.ids[0]])).status, 'simulated');
+  await h.db.run("UPDATE outbox SET status = 'sending', next_try_at = now() - interval '1 hour' WHERE id = ?", [sent.body.ids[0]]);
+  await messages.deliver({ fetchImpl: async () => new Response('{}', { status: 201 }) });
+  const row = await h.db.get('SELECT status, error FROM outbox WHERE id = ?', [sent.body.ids[0]]);
+  assert.equal(row.status, 'failed');
+  assert.match(row.error, /stopped while sending/);
+  delete process.env.KWELI_MESSAGES_LIVE;
+});

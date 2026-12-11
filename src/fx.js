@@ -4,7 +4,7 @@
 export const CURRENCIES = { USD: 'US$', GBP: '£', EUR: '€' };
 
 /** Clean what an owner typed. Returns the stored form, or throws a message. */
-export function parse(input = {}, today = new Date().toISOString().slice(0, 10)) {
+export function parse(input = {}, today = new Date().toISOString().slice(0, 10), before = null) {
   const out = { enabled: Boolean(input.enabled), rates: {}, asOf: '' };
   for (const c of Object.keys(CURRENCIES)) {
     const raw = input.rates?.[c];
@@ -15,7 +15,9 @@ export function parse(input = {}, today = new Date().toISOString().slice(0, 10))
   }
   if (out.enabled && !Object.keys(out.rates).length) throw new Error('Enter at least one exchange rate, or switch other currencies off');
   const d = String(input.asOf || '');
-  out.asOf = /^\d{4}-\d{2}-\d{2}$/.test(d) && d <= today ? d : today;
+  // The date the rates were set: kept while the rates stay the same.
+  const same = before?.asOf && JSON.stringify(before.rates || {}) === JSON.stringify(out.rates);
+  out.asOf = /^\d{4}-\d{2}-\d{2}$/.test(d) && d <= today ? d : same ? before.asOf : today;
   return out;
 }
 

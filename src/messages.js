@@ -434,16 +434,25 @@ export async function sendTest(tenantId, { channel, to, kind = 'payment_received
 /** Hand queued messages to each company's provider. Failures are tried again later, up to 4 times. */
 export async function deliver({ fetchImpl } = {}) {
   let sent = 0;
+  // Claimed but never finished (the server stopped mid-send): we can't know if it went, so staff decide.
+  await db.run(`UPDATE outbox SET status = 'failed', error = 'The server stopped while sending: check with the person before trying again'
+    WHERE status = 'sending' AND COALESCE(next_try_at, created_at) < now() - interval '10 minutes'`);
   const rows = await db.all("SELECT * FROM outbox WHERE status = 'queued' AND (next_try_at IS NULL OR next_try_at <= now()) ORDER BY id LIMIT 50");
   const cache = new Map();
   for (const m of rows) {
-    const claimed = await db.get("UPDATE outbox SET status = 'sending', attempts = attempts + 1 WHERE id = ? AND status = 'queued' RETURNING attempts", [m.id]);
+    const claimed = await db.get("UPDATE outbox SET status = 'sending', attempts = attempts + 1, next_try_at = now() WHERE id = ? AND status = 'queued' RETURNING attempts", [m.id]);
     if (!claimed) continue;
     if (!cache.has(m.tenant_id)) cache.set(m.tenant_id, { s: await raw(m.tenant_id), brand: await brandOf(m.tenant_id) });
     const { s, brand } = cache.get(m.tenant_id);
     const p = s.providers?.[channelOf(m.channel)];
     if (!isLiveRaw(s, m.channel)) {
       await db.run("UPDATE outbox SET status = 'simulated', error = 'Live sending was switched off before it went' WHERE id = ?", [m.id]);
+      continue;
+    }
+    // They may have opted out after it was queued.
+    const who = m.deal_id ? 'SELECT c.no_messages FROM deals d JOIN customers c ON c.id = d.customer_id WHERE d.id = ?' : m.tenancy_id ? 'SELECT c.no_messages FROM tenancies t JOIN customers c ON c.id = t.customer_id WHERE t.id = ?' : null;
+    if (who && (await db.get(who, [m.deal_id || m.tenancy_id]))?.no_messages) {
+      await db.run("UPDATE outbox SET status = 'simulated', error = 'Not sent: the person asked not to get messages' WHERE id = ?", [m.id]);
       continue;
     }
     const ref = m.deal_id ? (await db.get('SELECT ref FROM deals WHERE id = ?', [m.deal_id]))?.ref : m.tenancy_id ? (await db.get('SELECT ref FROM tenancies WHERE id = ?', [m.tenancy_id]))?.ref : '';

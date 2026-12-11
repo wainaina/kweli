@@ -744,7 +744,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   });
 
   // Messages to buyers (simulated until an SMS and email provider is connected).
-  app.get('/api/admin/messages', wrap(async (req) => ({ settings: await messages.settings(req.tenant.id).then((s) => { if (req.user.role !== 'owner') delete s.providers.sms.deliveryPath; return s; }), sample: await messages.sampleFor(req.tenant.id), outbox: await messages.outbox(req.tenant.id, { dealId: req.query.deal, limit: req.query.limit }) })));
+  app.get('/api/admin/messages', wrap(async (req) => ({ settings: await messages.settings(req.tenant.id).then((s) => { if (req.user.role !== 'owner') {
+    // Only owners see how providers are set up (account names, key hints, the report address).
+    for (const ch of Object.keys(s.providers || {})) s.providers[ch] = { type: s.providers[ch].type, enabled: s.providers[ch].enabled };
+  }
+  return s; }), sample: await messages.sampleFor(req.tenant.id), outbox: await messages.outbox(req.tenant.id, { dealId: req.query.deal, limit: req.query.limit }) })));
   app.put('/api/admin/messages/settings', wrap(async (req) => {
     ownerOnly(req, 'change messages');
     const r = await messages.saveSettings(req.tenant.id, req.body || {});

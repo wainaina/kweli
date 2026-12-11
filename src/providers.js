@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import https from 'node:https';
 import { seal, open, hint } from './secrets.js';
 
 export const liveOnServer = () => process.env.KWELI_MESSAGES_LIVE === '1';
@@ -64,6 +65,10 @@ export function store(tenantId, channel, input = {}, current = {}) {
   // Africa's Talking posts delivery reports to an address with this company's own unguessable token.
   if (input.type === 'africastalking') out.deliveryToken = same && current.deliveryToken ? current.deliveryToken : crypto.randomBytes(18).toString('base64url');
   if (out.config.url) checkUrl(out.config.url);
+  // Regions become part of the provider's host name: only real region names.
+  if (input.type === 'ses' && !/^[a-z]{2}(-[a-z]+)+-\d{1,2}$/.test(out.config.region || '')) throw new ProviderError('Enter an AWS region such as eu-west-1');
+  if (input.type === 'mailgun' && out.config.region && !['us', 'eu'].includes(out.config.region)) throw new ProviderError('Pick the Mailgun region');
+  if (input.type === 'smtp' && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(out.config.host || '')) throw new ProviderError('Enter the mail server name, e.g. smtp.example.co.ke');
   if (out.config.baseUrl && !/^[a-z0-9.-]+\.infobip\.com$/i.test(out.config.baseUrl.replace(/^https:\/\//, ''))) throw new ProviderError('The Infobip base URL looks like xxxxx.api.infobip.com');
   return out;
 }
@@ -73,7 +78,8 @@ export function masked(tenantId, p = {}) {
   if (!p.type || p.type === 'none') return { type: 'none' };
   const saved = {};
   for (const [k, v] of Object.entries(p.secrets || {})) {
-    try { saved[k] = hint(open(tenantId, v)).replace(/^(.{4}).*(….{4})$/, '$1$2'); } catch { saved[k] = 'saved (unreadable: enter it again)'; }
+    // Never enough to rebuild it: the last 4 characters of a long key, nothing of a short secret.
+    try { const v2 = open(tenantId, v); saved[k] = v2.length >= 16 ? `saved (…${v2.slice(-4)})` : 'saved'; } catch { saved[k] = 'saved (unreadable: enter it again)'; }
   }
   return { type: p.type, enabled: Boolean(p.enabled), from: p.from || '', config: p.config || {}, saved, ...(p.deliveryToken ? { deliveryPath: `/api/messages/delivery/africastalking/${encodeURIComponent(tenantId)}/${p.deliveryToken}` } : {}) };
 }
@@ -89,12 +95,36 @@ function checkUrl(u) {
 }
 
 /** No requests to private networks from a company-supplied address (outside development). */
-async function publicOnly(u) {
-  if (process.env.NODE_ENV !== 'production') return;
-  const { hostname } = new URL(u);
-  const addrs = net.isIP(hostname) ? [{ address: hostname }] : await dns.lookup(hostname, { all: true });
-  const priv = (a) => /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(a) || /^(::1|f[cd]|fe80|::ffff:(10|127|192\.168)\.)/i.test(a);
-  if (addrs.some((a) => priv(a.address))) throw new ProviderError('That address points to a private network');
+const BLOCKED = new net.BlockList();
+for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]]) BLOCKED.addSubnet(a, n, 'ipv4');
+for (const [a, n] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b::', 96], ['2002::', 16]]) BLOCKED.addSubnet(a, n, 'ipv6');
+export function isPrivate(addr) {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(addr);
+  if (mapped) return BLOCKED.check(mapped[1], 'ipv4');
+  return net.isIPv6(addr) ? BLOCKED.check(addr, 'ipv6') : BLOCKED.check(addr, 'ipv4');
+}
+
+/** The one public address a company-supplied host resolves to; refuses private networks (outside development). */
+async function publicAddress(hostname) {
+  const addrs = net.isIP(hostname) ? [{ address: hostname, family: net.isIP(hostname) }] : await dns.lookup(hostname, { all: true });
+  if (!addrs.length || addrs.some((a) => isPrivate(a.address))) throw new ProviderError('That address points to a private network');
+  return addrs[0];
+}
+
+/** POST to the address that was checked, so DNS can't change between the check and the request. */
+function pinnedPost(url, { headers, body }, addr) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, { method: 'POST', headers: { ...headers, 'Content-Length': Buffer.byteLength(body) }, timeout: 15000,
+      lookup: (_h, opts, cb) => (opts?.all ? cb(null, [addr]) : cb(null, addr.address, addr.family)) }, (res) => {
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { if (data.length < 65536) data += c; });
+      res.on('end', () => resolve({ status: res.statusCode, text: async () => data }));
+    });
+    req.on('timeout', () => req.destroy(new Error('timed out')));
+    req.on('error', reject);
+    req.end(body);
+  });
 }
 
 const plus = (phone) => `+${String(phone).replace(/\D/g, '')}`;
@@ -198,7 +228,8 @@ async function smtpSend(p, s, msg) {
   try { nodemailer = (await import('nodemailer')).default; } catch { throw new ProviderError('SMTP needs the nodemailer package installed on the server'); }
   const c = p.config;
   const port = Number(c.port) || (c.secure === 'tls' ? 465 : 587);
-  const tr = nodemailer.createTransport({ host: c.host, port, secure: c.secure === 'tls', auth: c.user ? { user: c.user, pass: s.password } : undefined, connectionTimeout: 15000 });
+  const addr = process.env.NODE_ENV === 'production' ? await publicAddress(c.host) : null;
+  const tr = nodemailer.createTransport({ host: addr ? addr.address : c.host, port, secure: c.secure === 'tls', requireTLS: c.secure !== 'tls', tls: { servername: c.host }, auth: c.user ? { user: c.user, pass: s.password } : undefined, connectionTimeout: 15000 });
   const r = await tr.sendMail({ from: fromHeader(msg.fromName, p.from), to: msg.to, replyTo: msg.replyTo || undefined, subject: msg.subject, text: msg.text, html: msg.html || undefined });
   return { id: r.messageId || '' };
 }
@@ -209,12 +240,15 @@ export async function send(tenantId, p, msg, { fetchImpl = globalThis.fetch } = 
   const s = unseal(tenantId, p);
   if (p.type === 'smtp') return { provider: 'smtp', ...(await smtpSend(p, s, msg)) };
   const req = buildRequest(p, s, msg);
-  if (p.config?.url) await publicOnly(req.url);
+  // A company's own address: checked to be public, then called at exactly that address (production).
+  const pin = p.config?.url && process.env.NODE_ENV === 'production' && fetchImpl === globalThis.fetch ? await publicAddress(new URL(req.url).hostname) : null;
   let res;
   try {
-    res = await fetchImpl(req.url, { method: 'POST', headers: req.headers, body: req.body, signal: AbortSignal.timeout(15000), redirect: 'error' });
+    res = pin ? await pinnedPost(req.url, req, pin) : await fetchImpl(req.url, { method: 'POST', headers: req.headers, body: req.body, signal: AbortSignal.timeout(15000), redirect: 'error' });
   } catch (e) {
-    throw new ProviderError(`Could not reach ${p.type}: ${e.message}`, { retry: true });
+    // A timeout may mean it went through: don't send it again on our own (staff can).
+    const timeout = /timed? ?out|abort/i.test(`${e.name} ${e.message}`);
+    throw new ProviderError(`Could not reach ${p.type}: ${timeout ? 'no answer in 15 seconds (it may have been sent)' : e.message}`, { retry: !timeout });
   }
   const raw = await res.text().catch(() => '');
   let data = null;

@@ -156,3 +156,10 @@ test('optional exchange rates: off by default, owner sets them, listing page sho
   await h.request(MLI, 'PUT', '/api/admin/settings/brand', { token: own, body: { fx: { enabled: false, rates: { USD: 129.5 } } } });
   assert.doesNotMatch(await page(), /l-fx/);
 });
+
+test('exchange-rate date stays while the rates stay the same', async () => {
+  const fx = await import('../src/fx.js');
+  const before = fx.parse({ enabled: true, rates: { USD: 129 } }, '2026-03-01');
+  assert.equal(fx.parse({ enabled: true, rates: { USD: '129' } }, '2026-12-11', before).asOf, '2026-03-01');
+  assert.equal(fx.parse({ enabled: true, rates: { USD: '131' } }, '2026-12-11', before).asOf, '2026-12-11');
+});

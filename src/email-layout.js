@@ -13,6 +13,13 @@ export const DEFAULT_LAYOUT = {
 const TAGS = new Set(['p', 'br', 'b', 'strong', 'i', 'em', 'u', 'a', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'table', 'thead', 'tbody', 'tr', 'td', 'th', 'img', 'span', 'div', 'hr', 'blockquote', 'small', 'sup', 'sub', 'center']);
 const DROP_WITH_CONTENT = /<(script|style|iframe|object|embed|noscript|template|svg|math|form|textarea|select|title|head)\b[\s\S]*?<\/\1\s*>/gi;
 const ATTRS = { a: ['href', 'title', 'style'], img: ['src', 'alt', 'width', 'height', 'style'], td: ['colspan', 'rowspan', 'align', 'style', 'width'], th: ['colspan', 'rowspan', 'align', 'style', 'width'], table: ['width', 'align', 'style', 'cellpadding', 'cellspacing', 'border', 'role'], '*': ['style', 'align'] };
+// Attribute values as the browser reads them, so they are checked and escaped once.
+const NAMED = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: '\u00a0' };
+const decode = (v) => v.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);?/gi, (m, e) => {
+  if (e[0] !== '#') return NAMED[e.toLowerCase()] ?? m;
+  const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1));
+  return n > 31 && n < 0x110000 && n !== 127 ? String.fromCodePoint(n) : '';
+}).replace(/[\u0000-\u001f\u007f]/g, '');
 const okUrl = (u, img) => (img ? /^(https:\/\/|\{\w+\})/i : /^(https?:\/\/|mailto:|tel:|\{\w+\}|#)/i).test(u.trim());
 const okStyle = (s) => !/(expression|javascript:|url\s*\(|@import|behavior|-moz-binding|<|>)/i.test(s);
 
@@ -27,7 +34,7 @@ export function cleanHtml(html) {
     const attrs = [];
     for (const a of rest.matchAll(/([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
       const name = a[1].toLowerCase();
-      const val = (a[3] ?? a[4] ?? a[5] ?? '').replace(/&#x?[0-9a-f]+;?/gi, '');
+      const val = decode(a[3] ?? a[4] ?? a[5] ?? '');
       if (!allowed.includes(name)) continue;
       if ((name === 'href' || name === 'src') && !okUrl(val, name === 'src')) continue;
       if (name === 'style' && !okStyle(val)) continue;
