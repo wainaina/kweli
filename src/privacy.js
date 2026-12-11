@@ -70,7 +70,8 @@ export async function askErase(deal, reason = '') {
 
 export const requests = (t) => db.all(
   `SELECT r.id, r.kind, r.note, r.status, r.created_at, r.closed_by, r.outcome, c.name AS customer, c.id AS customer_id,
-     (SELECT count(*) FROM deals d WHERE d.tenant_id = r.tenant_id AND d.customer_id = r.customer_id AND d.stage IN ('${LIVE.join("','")}'))::int AS live
+     ((SELECT count(*) FROM deals d WHERE d.tenant_id = r.tenant_id AND d.customer_id = r.customer_id AND d.stage IN ('${LIVE.join("','")}'))
+      + (SELECT count(*) FROM tenancies x WHERE x.tenant_id = r.tenant_id AND x.customer_id = r.customer_id AND x.status = 'active'))::int AS live
    FROM privacy_requests r JOIN customers c ON c.tenant_id = r.tenant_id AND c.id = r.customer_id
    WHERE r.tenant_id = ? ORDER BY (r.status = 'open') DESC, r.id DESC LIMIT 100`, [t]);
 
@@ -83,8 +84,20 @@ export async function erase(t, requestId, user) {
     if (await q.get(`SELECT 1 FROM deals WHERE tenant_id = ? AND customer_id = ? AND stage IN ('${LIVE.join("','")}')`, [t, r.customer_id])) {
       throw new SalesError('This buyer has a sale under way: their details are needed until it is finished. Tell them so and close the request when it is.');
     }
+    if (await q.get("SELECT 1 FROM tenancies WHERE tenant_id = ? AND customer_id = ? AND status = 'active'", [t, r.customer_id])) {
+      throw new SalesError('This person is a tenant now: their details are needed until the tenancy ends. Tell them so and close the request when it does.');
+    }
+    const c = await q.get('SELECT name, phone, email FROM customers WHERE tenant_id = ? AND id = ?', [t, r.customer_id]);
     await q.run("UPDATE customers SET name = 'Erased customer', phone = 'erased:' || id, email = '', no_messages = true WHERE tenant_id = ? AND id = ?", [t, r.customer_id]);
-    await q.run("UPDATE outbox SET to_addr = 'erased', body = '(erased)', subject = '' WHERE tenant_id = ? AND deal_id IN (SELECT id FROM deals WHERE tenant_id = ? AND customer_id = ?)", [t, t, r.customer_id]);
+    // Messages: those on their deals and tenancies, and any sent to their phone or email (a sale moved away from them).
+    await q.run(`UPDATE outbox SET to_addr = 'erased', body = '(erased)', subject = '', html = '' WHERE tenant_id = ? AND (deal_id IN (SELECT id FROM deals WHERE tenant_id = ? AND customer_id = ?)
+      OR tenancy_id IN (SELECT id FROM tenancies WHERE tenant_id = ? AND customer_id = ?) OR to_addr = ? OR (to_addr = ? AND ? <> ''))`, [t, t, r.customer_id, t, r.customer_id, c.phone, c.email, c.email]);
+    // The payer's phone on M-Pesa payments; the amounts and receipt numbers stay for the accounts.
+    await q.run("UPDATE payments SET phone = '' WHERE tenant_id = ? AND (phone = ? OR deal_id IN (SELECT id FROM deals WHERE tenant_id = ? AND customer_id = ?))", [t, c.phone, t, r.customer_id]);
+    // A sale moved to or from them names them in the change and its notes.
+    const named = `%+${c.phone}%`;
+    await q.run("UPDATE deal_changes SET words = '(erased)', detail = '{}', note = '' WHERE tenant_id = ? AND kind = 'move_buyer' AND (words LIKE ? OR detail LIKE ?)", [t, named, `%"phone":"${c.phone}"%`]);
+    await q.run("UPDATE events SET note = '(erased)' WHERE tenant_id = ? AND kind = 'change' AND note LIKE ?", [t, named]);
     await q.run("UPDATE events SET note = '(erased)' WHERE tenant_id = ? AND deal_id IN (SELECT id FROM deals WHERE tenant_id = ? AND customer_id = ?) AND kind IN ('enquiry', 'note', 'message')", [t, t, r.customer_id]);
     await q.run("UPDATE privacy_requests SET status = 'done', closed_by = ?, outcome = 'Erased', closed_at = now() WHERE id = ?", [user.name || user.email, r.id]);
     return { ok: true };

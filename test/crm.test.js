@@ -20,7 +20,7 @@ after(() => h.close());
 const day = (n) => { const d = new Date(Date.now() + n * 864e5); return d.toISOString().slice(0, 10); };
 
 test('an enquiry from the site starts a lead at the Enquiry stage; a visit booked later moves it on', async () => {
-  const r = await h.request(MLI, 'POST', '/api/enquiries', { body: { projectId: land.id, name: 'Asker (test)', phone: '0712000501', message: 'Is the title ready?', campaign: { source: 'instagram' } } });
+  const r = await h.request(MLI, 'POST', '/api/enquiries', { body: { consent: '1', projectId: land.id, name: 'Asker (test)', phone: '0712000501', message: 'Is the title ready?', campaign: { source: 'instagram' } } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   let deal = await h.db.get('SELECT * FROM deals WHERE ref = ?', [r.body.ref]);
   assert.equal(deal.stage, 'enquiry');
@@ -28,26 +28,26 @@ test('an enquiry from the site starts a lead at the Enquiry stage; a visit booke
   assert.equal(JSON.parse(deal.campaign).source, 'instagram');
   assert.ok(await h.db.get("SELECT 1 FROM events WHERE deal_id = ? AND kind = 'enquiry' AND note = 'Is the title ready?'", [deal.id]));
   // Asking again adds to the same lead
-  const again = await h.request(MLI, 'POST', '/api/enquiries', { body: { projectId: land.id, name: 'Asker (test)', phone: '0712000501', message: 'And the deposit?' } });
+  const again = await h.request(MLI, 'POST', '/api/enquiries', { body: { consent: '1', projectId: land.id, name: 'Asker (test)', phone: '0712000501', message: 'And the deposit?' } });
   assert.equal(again.body.ref, r.body.ref);
   // Booking a visit moves the same lead to Site visit booked
   const { body: brand } = await h.request(MLI, 'GET', '/api/brand');
   const d = new Date(Date.now() + 2 * 864e5);
   while (!brand.siteVisitDays.includes(d.getUTCDay())) d.setUTCDate(d.getUTCDate() + 1);
-  const v = await h.request(MLI, 'POST', '/api/site-visits', { body: { projectId: land.id, name: 'Asker (test)', phone: '0712000501', date: d.toISOString().slice(0, 10), pickup: brand.siteVisitPickupPoints[0] } });
+  const v = await h.request(MLI, 'POST', '/api/site-visits', { body: { consent: '1', projectId: land.id, name: 'Asker (test)', phone: '0712000501', date: d.toISOString().slice(0, 10), pickup: brand.siteVisitPickupPoints[0] } });
   assert.equal(v.body.ref, r.body.ref);
   deal = await h.db.get('SELECT * FROM deals WHERE ref = ?', [r.body.ref]);
   assert.equal(deal.stage, 'visit_booked');
   // Bad input
-  assert.equal((await h.request(MLI, 'POST', '/api/enquiries', { body: { projectId: 'nope', name: 'X (test)', phone: '0712000502' } })).status, 404);
-  assert.equal((await h.request(MLI, 'POST', '/api/enquiries', { body: { projectId: land.id, name: 'X (test)', phone: '12' } })).status, 400);
+  assert.equal((await h.request(MLI, 'POST', '/api/enquiries', { body: { consent: '1', projectId: 'nope', name: 'X (test)', phone: '0712000502' } })).status, 404);
+  assert.equal((await h.request(MLI, 'POST', '/api/enquiries', { body: { consent: '1', projectId: land.id, name: 'X (test)', phone: '12' } })).status, 400);
   // The pipeline knows the new stage
   const pipe = (await h.request(MLI, 'GET', '/api/admin/pipeline', { token: own })).body;
   assert.equal(pipe.stages[0].id, 'enquiry');
 });
 
 test('assign a lead and set a call-back; it shows in the follow-up list (mine and everyone\'s)', async () => {
-  const r = await h.request(MLI, 'POST', '/api/enquiries', { body: { projectId: land.id, name: 'Caller (test)', phone: '0712000503', message: 'Call me' } });
+  const r = await h.request(MLI, 'POST', '/api/enquiries', { body: { consent: '1', projectId: land.id, name: 'Caller (test)', phone: '0712000503', message: 'Call me' } });
   const deal = await h.db.get('SELECT id FROM deals WHERE ref = ?', [r.body.ref]);
   const salesUser = team.find((u) => u.role === 'sales');
   assert.ok(salesUser, 'the team list has the sales person');

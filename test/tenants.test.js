@@ -24,7 +24,7 @@ async function makeDeals(host, projectId) {
   const day = new Date(Date.now() + 86400000 * 2);
   while (![1, 3, 5].includes(day.getUTCDay())) day.setUTCDate(day.getUTCDate() + 1);
   const { body: brand } = await h.request(host, 'GET', '/api/brand');
-  const visit = await h.request(host, 'POST', '/api/site-visits', { body: {
+  const visit = await h.request(host, 'POST', '/api/site-visits', { body: { consent: '1',
     projectId, name: 'Visitor (test)', phone: '0712000001', date: day.toISOString().slice(0, 10), pickup: brand.siteVisitPickupPoints[0] } });
   assert.equal(visit.status, 200, JSON.stringify(visit.body));
   const res = await h.request(host, 'POST', '/api/reservations', { body: { plotId: plot.id, months: 0, name: 'Buyer (test)', phone: '0712000002' } });
@@ -58,7 +58,7 @@ test('catalogues are separate', async () => {
 test('a buyer on one site cannot book or reserve the other site\'s listings', async () => {
   const r = await h.request(MLI, 'POST', '/api/reservations', { body: { plotId: 'acacia-ridge-AR005', months: 0, name: 'Sneaky (test)', phone: '0712000009' } });
   assert.equal(r.status, 404);
-  const v = await h.request(MLI, 'POST', '/api/site-visits', { body: { projectId: 'acacia-ridge', name: 'Sneaky (test)', phone: '0712000009', date: '2030-01-07', pickup: 'x' } });
+  const v = await h.request(MLI, 'POST', '/api/site-visits', { body: { consent: '1', projectId: 'acacia-ridge', name: 'Sneaky (test)', phone: '0712000009', date: '2030-01-07', pickup: 'x' } });
   assert.equal(v.status, 404);
   const { body: plot } = await h.request(SAV, 'GET', '/api/units/acacia-ridge-AR005');
   assert.equal(plot.status, 'available', 'the plot was not held');

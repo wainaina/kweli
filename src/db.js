@@ -354,6 +354,7 @@ CREATE TABLE IF NOT EXISTS tenancies (
   FOREIGN KEY (tenant_id, plot_id) REFERENCES plots(tenant_id, id),
   FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)
 );
+ALTER TABLE tenancies ADD COLUMN IF NOT EXISTS plot_status_before TEXT NOT NULL DEFAULT 'available';  -- restored when it ends
 CREATE TABLE IF NOT EXISTS rent_charges (
   id BIGSERIAL PRIMARY KEY,
   tenant_id TEXT NOT NULL,

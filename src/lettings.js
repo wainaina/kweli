@@ -30,8 +30,10 @@ async function charge(q, t, ten, today = nairobiDay()) {
   let period = ten.start_on.slice(0, 7);
   const end = (ten.end_on && ten.end_on < today ? ten.end_on : today).slice(0, 7);
   while (period <= end) {
+    // The first month's rent is due on the start day if the usual due day has already passed.
+    const due = dueIn(period, ten.due_day);
     await q.run(`INSERT INTO rent_charges (tenant_id, tenancy_id, period, amount, due_on) VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenancy_id, period) DO NOTHING`,
-      [t, ten.id, period, ten.rent, dueIn(period, ten.due_day)]);
+      [t, ten.id, period, ten.rent, due < ten.start_on ? ten.start_on : due]);
     period = nextPeriod(period);
   }
 }
@@ -78,11 +80,11 @@ export async function create(t, b = {}, by = '') {
     if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 28) throw new SalesError('Rent due day: 1 to 28');
     if (!dayOk(b.start)) throw new SalesError('Pick the day the tenancy starts');
     if (b.end && (!dayOk(b.end) || b.end <= b.start)) throw new SalesError('The end date must be after the start');
-    const customerId = await upsertCustomerFor(q, t, { name: b.name, phone: normalizePhone(b.phone), email: b.email });
+    const customerId = await upsertCustomerFor(q, t, { name: b.name, phone: normalizePhone(b.phone), email: b.email }, { rename: false });
     const ten = await q.get(
-      `INSERT INTO tenancies (tenant_id, ref, plot_id, customer_id, rent, deposit, due_day, start_on, end_on, status, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?) RETURNING id, ref, rent, due_day, status, to_char(start_on, 'YYYY-MM-DD') AS start_on, to_char(end_on, 'YYYY-MM-DD') AS end_on`,
-      [t, newRef('TN'), plot.id, customerId, rent, deposit, dueDay, b.start, b.end || null, by]);
+      `INSERT INTO tenancies (tenant_id, ref, plot_id, customer_id, rent, deposit, due_day, start_on, end_on, status, created_by, plot_status_before)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?) RETURNING id, ref, rent, due_day, status, to_char(start_on, 'YYYY-MM-DD') AS start_on, to_char(end_on, 'YYYY-MM-DD') AS end_on`,
+      [t, newRef('TN'), plot.id, customerId, rent, deposit, dueDay, b.start, b.end || null, by, plot.status]);
     await q.run("UPDATE plots SET status = 'let' WHERE tenant_id = ? AND id = ?", [t, plot.id]);
     await charge(q, t, ten);
     return ten;
@@ -131,9 +133,13 @@ export async function end(t, id, { endOn } = {}) {
     if (x.status !== 'active') throw new SalesError('This tenancy has already ended');
     const day = endOn || nairobiDay();
     if (!dayOk(day) || day < x.start_day) throw new SalesError('Pick the day it ended');
+    if (day > nairobiDay()) throw new SalesError('End a tenancy on the day the tenant leaves (today or earlier); until then rent keeps being charged');
     await charge(q, t, { ...x, start_on: x.start_day, end_on: day });
+    // Months after the one it ended in were charged in advance of the end: take them off.
+    await q.run('DELETE FROM rent_charges WHERE tenancy_id = ? AND period > ?', [x.id, day.slice(0, 7)]);
     await q.run("UPDATE tenancies SET status = 'ended', end_on = ? WHERE id = ?", [day, x.id]);
-    await q.run("UPDATE plots SET status = 'available' WHERE tenant_id = ? AND id = ? AND status = 'let'", [t, x.plot_id]);
+    // The unit goes back to how it was before it was let (on sale, or not for sale).
+    await q.run("UPDATE plots SET status = ? WHERE tenant_id = ? AND id = ? AND status = 'let'", [x.plot_status_before || 'available', t, x.plot_id]);
     return { ok: true };
   }).then((r) => { clik.nudge(t); return r; });
 }

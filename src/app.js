@@ -391,8 +391,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // ---------------- public: site visits & reservations ----------------
   // The forms ask for consent; it is recorded on the buyer when given.
   const consented = (where) => async (req, r) => { if (req.body?.consent) await privacy.recordConsent(req.tenant.id, req.body.phone, where); return r; };
-  app.post('/api/enquiries', limit('enquiry', 6, 60000), wrap(async (req) => consented('question')(req, await sales.enquire(req.tenant.id, req.body || {}))));
-  app.post('/api/site-visits', limit('visit', 10, 60000), wrap(async (req) => consented('site visit')(req, await sales.bookSiteVisit(req.tenant.id, req.body || {}, req.tenant.brand))));
+  // A question or a visit means we will contact them: the form must carry their agreement (so no one can
+  // have messages sent to someone else's number without it).
+  const mustConsent = (req) => { if (!req.body?.consent) throw new sales.SalesError('Please tick the box to agree that we may contact you'); };
+  app.post('/api/enquiries', limit('enquiry', 6, 60000), wrap(async (req) => { mustConsent(req); return consented('question')(req, await sales.enquire(req.tenant.id, req.body || {})); }));
+  app.post('/api/site-visits', limit('visit', 10, 60000), wrap(async (req) => { mustConsent(req); return consented('site visit')(req, await sales.bookSiteVisit(req.tenant.id, req.body || {}, req.tenant.brand)); }));
 
   app.post('/api/reservations', limit('reserve', 6, 60000), wrap(async (req) => {
     const r = await sales.startReservation(req.tenant.id, req.body || {});
@@ -802,7 +805,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.get('/api/admin/changes', wrap((req) => plans.list(req.tenant.id, { dealId: req.query.deal, status: req.query.status })));
   app.post('/api/admin/deals/:id/changes', wrap(async (req) => {
     const r = await plans.request(req.tenant.id, req.params.id, req.body || {}, req.user);
-    await audit.fromReq(req, `deal.change.${r.status === 'approved' ? 'made' : 'asked'}`, String(req.params.id), { kind: req.body?.kind, words: r.words });
+    // No buyer's contacts in the audit log (they could not be erased from it later).
+    await audit.fromReq(req, `deal.change.${r.status === 'approved' ? 'made' : 'asked'}`, String(req.params.id), { kind: req.body?.kind, words: req.body?.kind === 'move_buyer' ? 'Move the sale to another buyer' : r.words });
     return r;
   }));
   for (const decision of ['approve', 'reject']) {

@@ -113,7 +113,7 @@ test('the share card is used while it matches the listing, and only the company\
 
 test('the ad a lead came from follows it into the pipeline, cleaned', async () => {
   const { body: brand } = await h.request(MLI, 'GET', '/api/brand');
-  const visit = await h.request(MLI, 'POST', '/api/site-visits', { body: {
+  const visit = await h.request(MLI, 'POST', '/api/site-visits', { body: { consent: '1',
     projectId: land.id, name: 'Ad Visitor (test)', phone: '0712000101', date: await visitDay(), pickup: brand.siteVisitPickupPoints[0],
     campaign: { source: 'facebook', medium: 'paid_social', campaign: 'december-plots<img src=x>', click: 'facebook', landing: `/p/${land.id}`, extra: 'dropped' } } });
   assert.equal(visit.status, 200, JSON.stringify(visit.body));
@@ -136,7 +136,7 @@ test('the ad a lead came from follows it into the pipeline, cleaned', async () =
   assert.equal(src.bookings, 1);
   assert.equal(share.company, 'Mlima Estates (test)');
   // A lead with no tags at all
-  const plain = await h.request(MLI, 'POST', '/api/site-visits', { body: {
+  const plain = await h.request(MLI, 'POST', '/api/site-visits', { body: { consent: '1',
     projectId: land.id, name: 'Walk-in (test)', phone: '0712000102', date: await visitDay(), pickup: brand.siteVisitPickupPoints[0], campaign: 'nonsense' } });
   assert.equal((await h.db.get('SELECT campaign FROM deals WHERE ref = ?', [plain.body.ref])).campaign, '');
 });
@@ -163,7 +163,7 @@ test('review fixes: public addresses are https; by-the-night listings show a nig
 
   // Someone who first came with no tag, then books again from an ad: the ad is kept.
   const { body: brand } = await h.request(MLI, 'GET', '/api/brand');
-  const book = (campaign) => h.request(MLI, 'POST', '/api/site-visits', { body: {
+  const book = (campaign) => h.request(MLI, 'POST', '/api/site-visits', { body: { consent: '1',
     projectId: land.id, name: 'Returning (test)', phone: '0712000201', date: visitOn, pickup: brand.siteVisitPickupPoints[0], campaign } });
   const visitOn = await visitDay();
   const first = await book(undefined);

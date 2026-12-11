@@ -82,7 +82,8 @@ export async function render(tenant, deal, kind, { paymentId, base } = {}) {
     const r = list.find((x) => String(x.id) === String(paymentId));
     if (!r) throw new SalesError('Receipt not found', 404);
     const p = await db.get('SELECT method FROM payments WHERE tenant_id = ? AND id = ?', [tenant.id, r.id]);
-    const before = list.slice(0, list.indexOf(r) + 1).reduce((t, x) => t + x.amount, 0);
+    const refunded = (await db.get("SELECT COALESCE(sum(amount), 0)::bigint AS n FROM payments WHERE tenant_id = ? AND deal_id = ? AND status = 'success' AND amount < 0 AND completed_at <= ?", [tenant.id, deal.id, r.date])).n;
+    const before = list.slice(0, list.indexOf(r) + 1).reduce((t, x) => t + x.amount, 0) + Number(refunded);
     return page(brand, base, `Receipt ${r.no}`, `
       <h1>Payment receipt</h1><p class="muted">Receipt no. <b>${esc(r.no)}</b> · ${esc(day(r.date))}</p>
       <div class="box"><div class="muted">Received from</div><div style="font-size:17px;font-weight:600">${esc(s.customer.name)}</div></div>

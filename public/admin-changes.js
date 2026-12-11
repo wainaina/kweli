@@ -44,7 +44,9 @@ export async function changeBox(el, { token, dealId, deal, isOwner, after }) {
     <form class="vstack" style="gap:.5rem;margin-top:.5rem" id="chg">
       <select name="kind" style="width:auto">${Object.entries(KINDS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>
       <div class="row" style="gap:.5rem;flex-wrap:wrap" data-for="discount charge refund"><label>Amount (KES)<input name="amount" type="number" min="1"></label></div>
-      <div class="row" style="gap:.5rem;flex-wrap:wrap" data-for="refund"><label>Reference of the refund you paid<input name="receipt" maxlength="60" placeholder="bank or M-Pesa ref"></label></div>
+      <div class="row" style="gap:.5rem;flex-wrap:wrap" data-for="charge"><label>Due in (days)<input name="dueInDays" type="number" min="0" max="180" value="14"></label></div>
+      <div class="row" style="gap:.5rem;flex-wrap:wrap;align-items:flex-end" data-for="refund"><label>Reference of the refund you paid<input name="receipt" maxlength="60" placeholder="bank or M-Pesa ref"></label>
+        <label class="check small"><input type="checkbox" name="cancel" value="1"> Cancel the sale and free the unit</label></div>
       <div class="row" style="gap:.5rem;flex-wrap:wrap" data-for="plan"><label>Months for the balance<input name="months" type="number" min="0" max="120" value="${esc(deal.planMonths ?? 12)}"></label><label>Starting<input name="start" type="date" value="${today}"></label></div>
       <div class="row" style="gap:.5rem;flex-wrap:wrap" data-for="move_unit"><label>Unit<select name="plotId">${units.map((u) => `<option value="${esc(u.id)}" data-price="${u.price}">${esc(u.number)} · ${esc(kes(u.price))}</option>`).join('') || '<option value="">None available in this project</option>'}</select></label>
         <label>Price for this buyer<input name="price" type="number" min="1" value="${esc(deal.price)}"></label></div>
@@ -61,8 +63,9 @@ export async function changeBox(el, { token, dealId, deal, isOwner, after }) {
   f.onsubmit = async (e) => {
     e.preventDefault();
     const all = Object.fromEntries(new FormData(f));
-    const keep = { discount: ['amount'], charge: ['amount'], refund: ['amount', 'receipt'], plan: ['months', 'start'], move_unit: ['plotId', 'price'], move_buyer: ['name', 'phone', 'email'] }[all.kind];
+    const keep = { discount: ['amount'], charge: ['amount', 'dueInDays'], refund: ['amount', 'receipt', 'cancel'], plan: ['months', 'start'], move_unit: ['plotId', 'price'], move_buyer: ['name', 'phone', 'email'] }[all.kind];
     const body = { kind: all.kind, note: all.note, ...Object.fromEntries(keep.map((k) => [k, all[k]])) };
+    if (body.cancel && !confirm('Cancel this sale? The unit goes back on sale and no more reminders go to the buyer.')) return;
     try {
       const r = await api(`/api/admin/deals/${dealId}/changes`, { method: 'POST', token: token(), body });
       toast(r.status === 'approved' ? 'Changed' : 'Sent to an owner to approve', 'ok');

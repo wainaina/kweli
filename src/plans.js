@@ -28,6 +28,8 @@ async function check(q, deal, kind, b) {
   if (!KINDS[kind]) throw new SalesError('Pick a change');
   if (deal.clik_deal) throw new SalesError('This sale is run on Clik: change it there');
   if (!deal.plot_id || LEAD_STAGES.includes(deal.stage) || deal.stage === 'checkout') throw new SalesError('Only a reserved or sold unit can be changed here');
+  if (deal.stage === 'lost') throw new SalesError('This sale is closed: its unit may be with someone else now. Start a new sale instead');
+  if (deal.stage === 'title_issued' && kind === 'move_unit') throw new SalesError('The title is issued: this unit can no longer be swapped');
   const paid = await paidTotal(q, deal.tenant_id, deal.id);
   const total = deal.price + deal.title_fee + (deal.charges || 0);
   if (kind === 'discount') {
@@ -38,12 +40,17 @@ async function check(q, deal, kind, b) {
   if (kind === 'charge') {
     const amount = money(b.amount, 'charge');
     if (amount > deal.price) throw new SalesError('That charge is larger than the price');
-    return { amount, detail: {}, words: `Late-payment charge of ${kes(amount)}, due when approved` };
+    // Due a while after it is approved, so it is not overdue (and no overdue message goes) the moment it is added.
+    const days = b.dueInDays === undefined || b.dueInDays === '' ? 14 : Number(b.dueInDays);
+    if (!Number.isInteger(days) || days < 0 || days > 180) throw new SalesError('Due in: 0 to 180 days');
+    return { amount, detail: { dueInDays: days }, words: `Late-payment charge of ${kes(amount)}, due ${days ? `${days} days after it is approved` : 'when approved'}` };
   }
   if (kind === 'plan') {
     const months = Number(b.months);
     if (!Number.isInteger(months) || months < 0 || months > 120) throw new SalesError('Months: a whole number from 0 (pay the rest at once) to 120');
     if (!dayOk(b.start)) throw new SalesError('Pick the date the new plan starts');
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' });
+    if (b.start < today) throw new SalesError('The new plan can start today or later, not in the past');
     return { amount: 0, detail: { months, start: b.start, from: { months: deal.plan_months, start: deal.plan_start || deal.reserved_at } },
       words: `New plan: the balance over ${months ? `${months} months` : 'one payment'}, starting ${b.start} (was ${deal.plan_months} months)` };
   }
@@ -53,7 +60,8 @@ async function check(q, deal, kind, b) {
     const receipt = String(b.receipt || '').trim().slice(0, 60);
     if (!receipt) throw new SalesError('Enter the reference of the refund you paid (bank or M-Pesa)');
     if (await q.get('SELECT 1 FROM payments WHERE tenant_id = ? AND receipt = ?', [deal.tenant_id, receipt])) throw new SalesError('That reference is already recorded');
-    return { amount, detail: { receipt }, words: `Refund of ${kes(amount)} paid out, ref ${receipt}` };
+    const cancel = b.cancel === true || b.cancel === '1' || b.cancel === 'true';
+    return { amount, detail: { receipt, cancel }, words: `Refund of ${kes(amount)} paid out, ref ${receipt}${cancel ? '; the sale is cancelled and the unit freed' : ''}` };
   }
   if (kind === 'move_unit') {
     const plot = await getPlot(q, deal.tenant_id, b.plotId);
@@ -86,22 +94,35 @@ async function apply(q, deal, adj) {
     await q.run('UPDATE deals SET charges = charges + ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [adj.amount, t, deal.id]);
   } else if (adj.kind === 'plan') {
     await q.run('UPDATE deals SET plan_months = ?, plan_start = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [d.months, `${d.start}T00:00:00+03:00`, t, deal.id]);
+    // The deposit now falls due counting from the new start: keep the reservation open until then.
+    if (deal.stage === 'reserved') {
+      const project = await getProject(q, t, deal.project_id);
+      await q.run(`UPDATE deals SET reserved_until = GREATEST(reserved_until, ?::timestamptz + make_interval(days => COALESCE(deposit_days, ?)::int)) WHERE tenant_id = ? AND id = ?`,
+        [`${d.start}T23:59:59+03:00`, project.reservation_days, t, deal.id]);
+    }
   } else if (adj.kind === 'refund') {
     await q.run("INSERT INTO payments (tenant_id, deal_id, amount, method, status, receipt, result_desc, completed_at) VALUES (?, ?, ?, 'refund', 'success', ?, 'Refund recorded by staff', now())",
       [t, deal.id, -adj.amount, d.receipt]);
+    if (d.cancel) {
+      await q.run("UPDATE plots SET status = 'available' WHERE tenant_id = ? AND id = ? AND status IN ('reserved', 'sold')", [t, deal.plot_id]);
+      await q.run("UPDATE deals SET stage = 'lost', lost_reason = 'Refunded and cancelled', updated_at = now() WHERE tenant_id = ? AND id = ?", [t, deal.id]);
+      await logEvent(q, t, deal.id, 'stage', `${deal.stage} → lost: refunded and cancelled`);
+      deal.stage = 'lost';
+    }
   } else if (adj.kind === 'move_unit') {
     const old = await getPlot(q, t, deal.plot_id);
     const plot = await getPlot(q, t, d.plotId);
-    await q.run("UPDATE plots SET status = 'available' WHERE tenant_id = ? AND id = ?", [t, old.id]);
+    // Free the old unit only if it is still held for this sale.
+    await q.run("UPDATE plots SET status = 'available' WHERE tenant_id = ? AND id = ? AND status IN ('reserved', 'sold')", [t, old.id]);
     await q.run('UPDATE plots SET status = ? WHERE tenant_id = ? AND id = ?', [old.status === 'available' ? 'reserved' : old.status, t, plot.id]);
     await q.run('UPDATE deals SET plot_id = ?, project_id = ?, price = ?, deposit = LEAST(deposit, ?), updated_at = now() WHERE tenant_id = ? AND id = ?', [plot.id, plot.project_id, d.price, d.price, t, deal.id]);
   } else if (adj.kind === 'move_buyer') {
-    const customerId = await upsertCustomerFor(q, t, d);
+    const customerId = await upsertCustomerFor(q, t, d, { rename: false });
     await q.run('UPDATE deals SET customer_id = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [customerId, t, deal.id]);
   }
   await logEvent(q, t, deal.id, 'change', `${KINDS[adj.kind]} applied: ${adj.words}`);
   // A discount or refund can change what is paid against what is due.
-  await advanceForPaymentsFor(q, t, deal.id);
+  if (deal.stage !== 'lost') await advanceForPaymentsFor(q, t, deal.id);
 }
 
 const getDeal = (q, t, id) => q.get('SELECT * FROM deals WHERE tenant_id = ? AND id = ? FOR UPDATE', [t, Number(id) || 0]);

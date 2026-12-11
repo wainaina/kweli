@@ -117,14 +117,16 @@ export function quote(project, plot, months, startIso = new Date().toISOString()
   };
 }
 
-async function upsertCustomer(q, t, { name, phone, email }) {
+async function upsertCustomer(q, t, { name, phone, email }, { rename = true } = {}) {
   name = String(name || '').trim().slice(0, 120);
   if (name.length < 2) throw new SalesError('Enter your full name');
   email = String(email || '').trim().slice(0, 200);
   if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new SalesError('Enter a valid email address');
   const existing = await q.get('SELECT * FROM customers WHERE tenant_id = ? AND phone = ?', [t, phone]);
   if (existing) {
-    await q.run("UPDATE customers SET name = ?, email = COALESCE(NULLIF(?, ''), email) WHERE tenant_id = ? AND id = ?", [name, email, t, existing.id]);
+    // Staff adding a known phone (a move or a tenancy) keep the name the person gave; the person's own forms update it.
+    if (rename) await q.run("UPDATE customers SET name = ?, email = COALESCE(NULLIF(?, ''), email) WHERE tenant_id = ? AND id = ?", [name, email, t, existing.id]);
+    else await q.run("UPDATE customers SET email = COALESCE(NULLIF(email, ''), ?) WHERE tenant_id = ? AND id = ?", [email, t, existing.id]);
     return existing.id;
   }
   return (await q.get('INSERT INTO customers (tenant_id, name, phone, email) VALUES (?, ?, ?, ?) RETURNING id', [t, name, phone, email])).id;
@@ -246,9 +248,12 @@ export async function dealSummary(deal, q = db) {
       depositDays: deal.deposit_days ?? (deal.plan_months === 0 ? CASH_DAYS : project.reservation_days), depositPct: project.deposit_pct,
     });
     // Approved late-payment charges join the schedule on the day they were approved.
-    const charges = await q.all("SELECT amount, decided_at FROM deal_changes WHERE tenant_id = ? AND deal_id = ? AND kind = 'charge' AND status = 'approved' ORDER BY decided_at", [t, deal.id]);
+    const charges = await q.all("SELECT amount, decided_at, detail FROM deal_changes WHERE tenant_id = ? AND deal_id = ? AND kind = 'charge' AND status = 'approved' ORDER BY decided_at", [t, deal.id]);
     if (charges.length) {
-      for (const c of charges) s.schedule.push({ label: 'Late-payment charge', amount: c.amount, due: iso(c.decided_at) });
+      for (const c of charges) {
+        const days = JSON.parse(c.detail || '{}').dueInDays ?? 0;
+        s.schedule.push({ label: 'Late-payment charge', amount: c.amount, due: iso(new Date(Date.parse(iso(c.decided_at)) + days * 864e5)) });
+      }
       s.schedule.sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
       let cum = 0;
       for (const r of s.schedule) r.cumulative = cum += r.amount;
@@ -299,7 +304,7 @@ export async function dealSummary(deal, q = db) {
 export async function advanceForPaymentsFor(q, t, dealId) {
   await advanceForPayments(q, await getDeal(q, t, dealId));
 }
-export const upsertCustomerFor = (q, t, c) => upsertCustomer(q, t, c);
+export const upsertCustomerFor = (q, t, c, o) => upsertCustomer(q, t, c, o);
 
 async function advanceForPayments(q, deal) {
   const t = deal.tenant_id;

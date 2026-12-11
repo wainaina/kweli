@@ -147,7 +147,9 @@ test('live: queued, handed to the provider, retried when it is down, failed when
 
 test('stage and tenancy messages; questions get a reply only with consent', async () => {
   const land = (await h.request(MLI, 'GET', '/api/projects')).body.find((p) => p.kind === 'land');
-  await h.request(MLI, 'POST', '/api/enquiries', { body: { projectId: land.id, name: 'No Consent (test)', phone: '0712000911', message: 'Hi' } });
+  const no = await h.request(MLI, 'POST', '/api/enquiries', { body: { projectId: land.id, name: 'No Consent (test)', phone: '0712000911', message: 'Hi' } });
+  assert.equal(no.status, 400, 'no consent, no question (and no message to that number)');
+  assert.match(no.body.error, /agree/);
   await h.request(MLI, 'POST', '/api/enquiries', { body: { projectId: land.id, name: 'Yes Consent (test)', phone: '0712000912', message: 'Hi', consent: '1' } });
   await messages.run();
   const to = (await h.db.all("SELECT to_addr FROM outbox WHERE kind = 'enquiry' AND tenant_id = 'mlima'")).map((x) => x.to_addr);
