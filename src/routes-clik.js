@@ -133,7 +133,10 @@ export function mountClik(app, { wrap, limit, origin }) {
     const rows = await db.all(
       `SELECT clik_customer AS id, name, email FROM customers WHERE tenant_id = ? AND clik_customer <> ''
        UNION SELECT customer AS id, name, '' AS email FROM clik_customers WHERE tenant_id = ? AND status = 'completed' AND customer IS NOT NULL`, [req.tenant.id, req.tenant.id]);
-    const customers = [...new Map(rows.map((c) => [c.id, c])).values()].sort((a, b) => a.name.localeCompare(b.name));
+    // Plus everyone connected to this business on Clik itself (not only through Kweli): Clik's own list.
+    const onClik = clik.enabled(req.tenant) ? await clik.connectedCustomers(req.tenant).catch(() => []) : [];
+    for (const c of onClik) if (!rows.some((r) => r.id === c.id)) rows.push({ id: c.id, name: c.name || c.phone || c.id, email: '' });
+    const customers = [...new Map(rows.map((c) => [c.id, c])).values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
     return { plots, customers };
   }));
 

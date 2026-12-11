@@ -64,6 +64,8 @@ async function storeKey(tenantId, business, apiKey) {
   if (!KEY.test(String(apiKey || ''))) throw new SalesError('Clik returned no usable key', 502);
   // A business belongs to one company here: a stale link elsewhere (revoked, re-linked) lets go of it.
   await db.run("UPDATE tenants SET clik_business = '' WHERE clik_business = ? AND id <> ?", [business, tenantId]);
+  // Linked to a different Clik business than before: its old Sign in with Clik client doesn't belong to this one.
+  await db.run("UPDATE tenants SET oidc_client_id = '', oidc_redirects = '[]' WHERE id = ? AND clik_business <> '' AND clik_business <> ?", [tenantId, business]);
   await db.run("UPDATE tenants SET clik_key_enc = ?, clik_link = 'platform', clik_business = ?, clik_link_session = '' WHERE id = ?",
     [secrets.seal(tenantId, apiKey), business, tenantId]);
 }
@@ -166,7 +168,7 @@ export async function refreshBusiness(tenant) {
   const b = await call('GET', `/api/v1/platform/businesses/${tenant.clik_business}`);
   await db.run('UPDATE tenants SET clik_biz_status = ?, clik_revoked_by = ?, clik_biz_checked_at = now() WHERE id = ?', [b.status, b.revoked_by || '', tenant.id]);
   // Disconnected on Clik's side (Clik sends no event for it): the stored key is dead, so drop it.
-  if (b.status === 'revoked') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none' WHERE id = ?", [tenant.id]);
+  if (b.status === 'revoked') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', oidc_client_id = '', oidc_redirects = '[]' WHERE id = ?", [tenant.id]);
   return b;
 }
 

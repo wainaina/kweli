@@ -81,7 +81,8 @@ const WORDS = {
 export async function setManualKey(tenant, key, { verify = true } = {}) {
   key = String(key || '').trim();
   if (!key) {
-    await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '', clik_biz_status = '', clik_revoked_by = '' WHERE id = ?", [tenant.id]);
+    // The Sign in with Clik client was registered for the platform-linked business: it goes with the link.
+    await db.run(`UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '', clik_biz_status = '', clik_revoked_by = ''${tenant.clik_link === 'platform' ? ", oidc_client_id = '', oidc_redirects = '[]'" : ''} WHERE id = ?`, [tenant.id]);
     return status({ ...tenant, clik_key_enc: '', clik_link: 'none', clik_business: '' });
   }
   if (!KEY.test(key)) throw new SalesError('A Clik API key starts with clik_test_ or clik_live_');
@@ -269,6 +270,17 @@ export async function startConnect(tenant, returnUrl) {
 }
 
 /** Read the outcome of open consent requests (never trust a redirect alone) and list connected customers. */
+/** Everyone connected to this business on Clik (GET /api/v1/customers, active only), across pages. */
+export async function connectedCustomers(tenant) {
+  const out = [];
+  let after = null;
+  do {
+    const page = await call(tenant, 'GET', `/api/v1/customers?limit=100${after ? `&starting_after=${encodeURIComponent(after)}` : ''}`);
+    out.push(...(page.data || []).filter((c) => /^cus_[0-9a-f]{24}$/.test(String(c.id)) && (c.status || 'active') === 'active'));
+    after = page.has_more ? page.data.at(-1)?.id : null;
+  } while (after && out.length < 1000);
+  return out;
+}
 export async function customers(tenant) {
   const t = tenant.id;
   for (const { session_id } of await db.all("SELECT session_id FROM clik_customers WHERE tenant_id = ? AND status = 'open'", [t])) {

@@ -244,6 +244,10 @@ test('permissions: viewers only look; another company cannot reach this deal; of
   assert.equal((await h.request('savanna.localhost', 'GET', `/api/admin/deals/${kdeal}/clik`, { token: sav })).status, 404);
   const o = (await h.request(MLI, 'GET', '/api/admin/clik/offer-options', { token: sales })).body;
   assert.ok(o.customers.some((c) => c.name === 'Wanjiru Kamau (test)' && /^cus_/.test(c.id)));
+  // Buyers connected to the business on Clik itself (not through Kweli) are offered too.
+  const direct = clik.customerFor(biz, 'p4');
+  const o2 = (await h.request(MLI, 'GET', '/api/admin/clik/offer-options', { token: own })).body;
+  assert.ok(o2.customers.some((c) => c.id === direct.id), 'a buyer connected on Clik directly');
   assert.ok(o.plots.every((p) => p.clik_action));
 });
 
