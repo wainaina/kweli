@@ -50,6 +50,8 @@ test('link states: not connected → waiting → connected (with Sign in with Cl
   assert.deepEqual(client.redirect_uris.includes(`http://${MLI}:${h.port}/clik/auth/callback`), true);
   assert.equal((await h.request(MLI, 'GET', '/api/brand')).body.signInWithClik, true);
 
+  // Let the sync the link started finish first: a call still in flight while suspended would answer "suspended".
+  await (await import('../src/clik.js')).syncChanged('mlima');
   // Suspended on Clik (ops or the platform): seen at the next look.
   clik.state.businesses.get(biz).status = 'suspended';
   await h.db.run("UPDATE tenants SET clik_biz_checked_at = now() - interval '2 minutes' WHERE id = 'mlima'");

@@ -37,6 +37,7 @@ export function status(tenant) {
 
 async function call(tenant, method, path, body) {
   if (!enabled(tenant)) throw new SalesError('Clik is not connected for this company', 404);
+  const started = new Date();
   const res = await fetch(baseUrl() + path, {
     method,
     headers: { Authorization: `Bearer ${keyOf(tenant)}`, 'Content-Type': 'application/json' },
@@ -48,7 +49,10 @@ async function call(tenant, method, path, body) {
     const type = json?.error?.type || '';
     // The business key stopped working: Clik suspended or revoked the link. Remember it for the owner's status.
     if (['suspended_key', 'revoked_key'].includes(type)) {
-      await db.run('UPDATE tenants SET clik_biz_status = ?, clik_biz_checked_at = now() WHERE id = ?', [type === 'suspended_key' ? 'suspended' : 'revoked', tenant.id]).catch(() => {});
+      // Only if nothing newer was learnt meanwhile: a slow call that began while suspended must not
+      // overwrite a later check that found the business active again.
+      await db.run('UPDATE tenants SET clik_biz_status = ?, clik_biz_checked_at = now() WHERE id = ? AND (clik_biz_checked_at IS NULL OR clik_biz_checked_at < ?)',
+        [type === 'suspended_key' ? 'suspended' : 'revoked', tenant.id, started.toISOString()]).catch(() => {});
     }
     const e = new SalesError(`Clik: ${WORDS[type] || json?.error?.message || `HTTP ${res.status}`}`, res.status >= 500 ? 502 : res.status === 404 ? 404 : res.status === 409 ? 409 : 400);
     e.clikType = type;
@@ -192,13 +196,18 @@ export function nudge(tenantId, delay = 1500) {
   clearTimeout(timers.get(tenantId));
   timers.set(tenantId, setTimeout(() => syncChanged(tenantId).catch(() => {}), delay).unref?.() ?? 0);
 }
-export async function syncChanged(tenantId) {
-  if (running.get(tenantId)) return running.get(tenantId);
+/** One sync per company at a time (changed listings, or all of them). A full sync asked for while
+ *  another runs waits for it, then runs. Errors are logged and returned, not thrown. */
+export async function syncChanged(tenantId, { all = false } = {}) {
+  const prev = running.get(tenantId);
+  if (prev && !all) return prev;
+  if (prev) await prev.catch(() => {});
+  if (running.get(tenantId) && !all) return running.get(tenantId);
   const p = (async () => {
     const t = await db.get("SELECT * FROM tenants WHERE id = ? AND status = 'active'", [tenantId]);
     if (!t || !enabled(t)) return {};
     try {
-      const r = await syncListings(t, { all: false });
+      const r = await syncListings(t, { all });
       if (Object.keys(r).length) console.log(`Clik (${tenantId}): listings synced`, r);
       return r;
     } catch (e) {

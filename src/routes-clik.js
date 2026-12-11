@@ -46,7 +46,7 @@ export function mountClik(app, { wrap, limit, origin }) {
     // Clik sends no event when an owner disconnects or ops suspends: look, at most once a minute.
     const stale = !t.clik_biz_checked_at || Date.now() - new Date(t.clik_biz_checked_at).getTime() > 60e3;
     if (t.clik_link === 'platform' && stale) {
-      await clikPlatform.refreshBusiness(t).catch(() => null);
+      await clikPlatform.refreshBusiness(t).catch((e) => console.error(`[clik] ${t.id}: business status check failed:`, e.message));
       t = await tenants.getTenant(t.id);
     }
     return { ...linkState(t), sync: clik.enabled(t) ? await clik.syncStatus(t) : null, platformAvailable: clikPlatform.available() };

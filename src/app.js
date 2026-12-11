@@ -453,7 +453,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       await audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.linked', target: r.business });
       await db.run("UPDATE tenants SET clik_biz_status = 'active', clik_revoked_by = '', clik_biz_checked_at = now() WHERE id = ?", [tenant.id]);
       const fresh = await tenants.getTenant(tenant.id);
-      clik.syncListings(fresh).catch((e) => console.error(`Clik (${tenant.id}): sync after link failed:`, e.message));
+      clik.syncChanged(fresh.id, { all: true }); // logs its own errors
       // Sign in with Clik for buyers and staff, if the owner allowed it (identity:sign_in) and this Clik has it.
       if (!fresh.oidc_client_id && req) {
         const o = new URL(origin(req));
@@ -486,7 +486,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.post('/api/admin/clik/link/check', wrap((req) => finishLink(req.tenant, req)));
 
   // Clik (staff): sync listings, see connected customers, offer a deal, and chat on it.
-  app.post('/api/admin/clik/sync', wrap((req) => clik.syncListings(req.tenant)));
+  app.post('/api/admin/clik/sync', wrap(async (req) => {
+    const r = await clik.syncChanged(req.tenant.id, { all: true });
+    if (r?.error) throw new sales.SalesError(r.error, 502);
+    return r;
+  }));
   app.get('/api/admin/clik/listings', wrap((req) => clik.syncStatus(req.tenant)));
   app.get('/api/admin/clik/customers', wrap((req) => clik.customers(req.tenant)));
   app.get('/api/admin/clik/plots/:id/deals', wrap(async (req) => {
