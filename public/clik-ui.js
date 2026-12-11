@@ -1,6 +1,6 @@
 // Clik deal pieces shared by the staff area and the buyer's account: the timeline (stages, terms, documents,
 // payments), the deal chat, and the notifications panel. Everything shown comes from Clik's deal JSON.
-import { esc, kes, date } from './common.js';
+import { esc, kes, date, icon } from './common.js';
 
 const when = (iso) => (iso ? new Date(iso).toLocaleString('en-KE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 const ICON = { complete: '✓', open: '●', failed: '!', not_started: '', locked: '' };
@@ -18,7 +18,7 @@ export function timelineHtml(t, { side = 'business' } = {}) {
       <div class="row" style="margin-top:.2rem">${stateBadge(t)}${t.terms.version && side === 'business' ? `<span class="pill">Terms v${esc(t.terms.version)}</span>` : ''}${t.price ? `<span class="pill">${esc(kes(t.price.amount ?? t.price))}</span>` : ''}</div></div>
     <div style="min-width:140px;flex:0 1 200px"><div class="small muted">${esc(t.progress)}% done</div><div class="progress" role="progressbar" aria-valuenow="${esc(t.progress)}" aria-valuemin="0" aria-valuemax="100"><div style="width:${Number(t.progress) || 0}%"></div></div></div>
   </div>
-  ${t.next ? `<div class="next"><div class="icon" aria-hidden="true">→</div><div style="flex:1"><p><b>Next:</b> ${esc(t.next)}</p>
+  ${t.next ? `<div class="next"><div class="icon" aria-hidden="true">${icon('arrow', 16)}</div><div style="flex:1"><p><b>Next:</b> ${esc(t.next)}</p>
     ${side === 'customer' && t.clikUrl && /your step/i.test(t.next) ? `<a class="btn btn-clik btn-sm" style="margin-top:.5rem" href="${esc(t.clikUrl)}" target="_blank" rel="noopener">Continue in Clik ↗</a>` : ''}</div></div>` : ''}
   ${t.terms.parties.length ? `<div class="section-title"><h4>Agreement</h4><span class="small muted">${esc(t.terms.approvals.replace(/_/g, ' '))}</span></div>
     <div class="parties">${t.terms.parties.map((p) => `<span class="party ${p.approved ? 'yes' : ''}">${p.approved ? '✓' : '○'} ${esc(p.role)}${(side === 'business' ? p.side === 'business' : p.side === 'customer') ? ` <span class="xs">(${me.toLowerCase()})</span>` : ''}${p.at ? ` <span class="xs muted">${esc(date(p.at))}</span>` : ''}</span>`).join('')}</div>` : ''}
@@ -30,7 +30,7 @@ export function timelineHtml(t, { side = 'business' } = {}) {
       ${s.completedAt || s.openedAt ? `<div class="when">${s.completedAt ? `Done ${esc(when(s.completedAt))}` : `Opened ${esc(when(s.openedAt))}`}</div>` : ''}
     </li>`).join('')}</ol>` : ''}
   ${t.booking ? `<div class="section-title"><h4>Booking</h4></div><p class="small">${esc(date(t.booking.check_in))} to ${esc(date(t.booking.check_out))}${t.booking.guests ? ` · ${esc(t.booking.guests)} guest${t.booking.guests > 1 ? 's' : ''}` : ''}</p>` : ''}
-  ${t.documents.length ? `<div class="section-title"><h4>Documents and checks</h4></div><div class="vstack" style="gap:.4rem">${t.documents.map((d) => `<div class="doc"><span class="icon" aria-hidden="true">▤</span>
+  ${t.documents.length ? `<div class="section-title"><h4>Documents and checks</h4></div><div class="vstack" style="gap:.4rem">${t.documents.map((d) => `<div class="doc"><span class="icon" aria-hidden="true">${icon('doc', 16)}</span>
       <div style="flex:1"><b>${esc(d.title)}</b>${d.outcome ? ` <span class="badge b-${d.outcome === 'clear' ? 'ok' : 'warn'}">${esc(d.outcome)}</span>` : ''}
       <div class="xs muted">${esc(date(d.addedAt))}${d.recordedBy ? ` · recorded by ${esc(d.recordedBy)}` : ''}${d.confirmedBy ? ` · confirmed by ${esc(d.confirmedBy)}` : ''}</div></div></div>`).join('')}</div>` : ''}
   ${t.payments.length ? `<div class="section-title"><h4>Payments</h4><span class="small muted">${esc(kes(t.totals.paid))} paid</span></div>
@@ -52,7 +52,7 @@ export function chatHtml(messages, { mine = 'business', empty = 'No messages yet
 /** Keep a chat scrolled to its newest message. */
 export const scrollChat = (root) => root.querySelectorAll('.chat').forEach((c) => (c.scrollTop = c.scrollHeight));
 
-const NOTE_ICON = { message: '💬', support: '🛟', stage: '✓', payment: 'KES', terms: '✎', deal: '★', document: '▤', state: '●' };
+const NOTE_ICON = { message: 'message', support: 'help', stage: 'check', payment: 'money', terms: 'terms', deal: 'star', document: 'doc', state: 'dot' };
 /** The notifications panel. onOpen(item) when one is chosen; onReadAll() to mark all read. */
 export function notesPanel(anchor, feed, { onOpen, onReadAll }) {
   document.querySelector('.notes')?.remove();
@@ -62,9 +62,9 @@ export function notesPanel(anchor, feed, { onOpen, onReadAll }) {
   p.setAttribute('aria-label', 'Notifications');
   p.innerHTML = `<header><b>Notifications</b>${feed.unread ? '<button class="btn btn-quiet btn-sm" data-readall>Mark all read</button>' : ''}</header>
     ${feed.items.length ? feed.items.map((n) => `<button class="note ${n.read_at ? '' : 'unread'}" data-note="${n.id}">
-      <span class="i" aria-hidden="true">${NOTE_ICON[n.kind] || '•'}</span>
+      <span class="i" aria-hidden="true">${icon(NOTE_ICON[n.kind] || 'dot', 16)}</span>
       <span><div class="t">${esc(n.title)}</div>${n.body ? `<div class="b">${esc(n.body)}</div>` : ''}<div class="b">${esc(when(n.created_at))}</div></span></button>`).join('')
-    : '<div class="empty"><div class="icon">🔔</div><h4>All quiet</h4><p class="small">Deal news from Clik will show up here.</p></div>'}`;
+    : `<div class="empty"><div class="icon">${icon('bell', 22)}</div><h4>All quiet</h4><p class="small">Deal news from Clik will show up here.</p></div>`}`;
   document.body.append(p);
   p.querySelector('[data-readall]')?.addEventListener('click', () => (onReadAll(), p.remove()));
   p.querySelectorAll('[data-note]').forEach((b) => b.addEventListener('click', () => {

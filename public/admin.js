@@ -1,4 +1,4 @@
-import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast } from './common.js';
+import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast, icon, restoreTabFocus } from './common.js';
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -110,6 +110,7 @@ function render() {
     <div id="tabbody"></div>`;
   document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => ((tab = b.dataset.tab), render())));
   $('refresh').onclick = () => load();
+  restoreTabFocus();
   if ($('newoffer')) $('newoffer').onclick = () => newOffer();
   if (tab === 'pipeline') renderBoard();
   else if (tab === 'visits') renderVisits();
@@ -338,8 +339,8 @@ async function newOffer() {
     <button class="btn btn-ghost btn-sm" style="position:absolute;top:.7rem;right:.7rem" id="mclose" aria-label="Close">✕</button>
     <div class="eyebrow">Clik</div><h2 id="mtitle" style="margin-top:.2rem">New offer</h2>
     <p class="small muted">Make a deal on Clik for a buyer who connected with Clik. It opens as a draft you can send, and shows in the pipeline at once.</p>
-    ${!o.customers.length ? '<div class="empty"><div class="icon">👤</div><h3>No connected buyers yet</h3><p class="small">Buyers appear here once they connect with Clik or commit to a listing.</p></div>'
-    : !o.plots.length ? '<div class="empty"><div class="icon">🏠</div><h3>Nothing free on Clik</h3><p class="small">Available listings appear here once they have synced to Clik.</p></div>'
+    ${!o.customers.length ? `<div class="empty"><div class="icon">${icon('user', 22)}</div><h3>No connected buyers yet</h3><p class="small">Buyers appear here once they connect with Clik or commit to a listing.</p></div>`
+    : !o.plots.length ? `<div class="empty"><div class="icon">${icon('home', 22)}</div><h3>Nothing free on Clik</h3><p class="small">Available listings appear here once they have synced to Clik.</p></div>`
     : `<form id="offer">
       <label for="oc">Buyer</label><select id="oc" name="customer" required>${o.customers.map((c) => `<option value="${esc(c.id)}">${esc(c.name || c.id)}${c.email ? ` · ${esc(c.email)}` : ''}</option>`).join('')}</select>
       <label for="op">Listing</label><select id="op" name="plotId" required>${[...new Set(o.plots.map((p) => p.project))].map((g) => `<optgroup label="${esc(g)}">${o.plots.filter((p) => p.project === g).map((p) => `<option value="${esc(p.id)}" data-kind="${kind(p)}">${esc(p.number)} · ${esc(p.clik_action === 'book' ? `${kes(p.nightly_rate)} a night` : p.clik_action === 'rent' ? `${kes(p.rent_monthly)} a month` : kes(p.price))}</option>`).join('')}</optgroup>`).join('')}</select>
@@ -449,7 +450,7 @@ async function renderClik() {
     </section>
     <section class="card">
       <h3>Listings on Clik</h3>
-      ${!s.sync ? '<div class="empty"><div class="icon">⇅</div><h4>Not syncing yet</h4><p class="small">Connect to Clik and every listing syncs by itself.</p></div>' : `
+      ${!s.sync ? `<div class="empty"><div class="icon">${icon('sync', 22)}</div><h4>Not syncing yet</h4><p class="small">Connect to Clik and every listing syncs by itself.</p></div>` : `
       <div class="figures"><div class="figure"><b>${s.sync.synced} / ${s.sync.total}</b><span>Synced</span></div>
         <div class="figure"><b style="color:${s.sync.errors ? 'var(--bad)' : 'inherit'}">${s.sync.errors}</b><span>Need attention</span></div></div>
       <div class="table-wrap"><table><thead><tr><th>Project</th><th class="num">Synced</th><th class="num">Commit</th><th class="num">Rent</th><th class="num">Book</th></tr></thead><tbody>

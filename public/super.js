@@ -1,4 +1,4 @@
-import { api, esc, kes, date, dateTime, toast } from './common.js';
+import { api, esc, kes, date, dateTime, toast, icon, restoreTabFocus } from './common.js';
 
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem('kweli-super') || '';
@@ -42,6 +42,7 @@ async function load() {
     <div class="tabs" role="tablist">${Object.entries(TABS).map(([k, l]) => `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === k}" data-tab="${k}">${l}</button>`).join('')}</div>
     <div id="tabbody"></div>`;
   document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => ((tab = b.dataset.tab), load())));
+  restoreTabFocus();
   $('tabbody').innerHTML = '<div class="card"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></div>';
   ({ companies, invoices, domains, usage, clik, audit })[tab](rows).catch((e) => {
     $('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`;
@@ -178,7 +179,7 @@ async function usage() {
   const to = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
   const u = await call(`/api/super/clik/usage?from=${usageMonth}-01&to=${to}`);
   if (!u.available) {
-    $('tabbody').innerHTML = `<div class="card empty"><div class="icon">📊</div><h3>No usage from Clik</h3><p class="small">${esc(u.reason)}</p></div>`;
+    $('tabbody').innerHTML = `<div class="card empty"><div class="icon">${icon('chart', 22)}</div><h3>No usage from Clik</h3><p class="small">${esc(u.reason)}</p></div>`;
     return;
   }
   const t = u.totals;

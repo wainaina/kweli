@@ -266,7 +266,9 @@ details summary { cursor: pointer; font-weight: 620; margin: .4rem 0; }
 .note { display: grid; grid-template-columns: 30px 1fr; gap: var(--s3); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); font-size: var(--fs-sm); cursor: pointer; background: #fff; border-left: 0; border-right: 0; border-top: 0; text-align: left; width: 100%; font: inherit; }
 .note:hover { background: var(--brand-50); }
 .note.unread { background: color-mix(in srgb, var(--brand) 4%, #fff); }
-.note.unread .t::after { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--brand); margin-left: .4rem; vertical-align: 1px; }
+.note { position: relative; }
+.note.unread { padding-right: calc(var(--s4) + 12px); }
+.note.unread::after { content: ''; position: absolute; top: calc(var(--s3) + 6px); right: var(--s4); width: 7px; height: 7px; border-radius: 50%; background: var(--brand); }
 .note .i { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--bg); font-size: .9rem; }
 .note .t { font-weight: 650; }
 .note .b { color: var(--muted); font-size: var(--fs-xs); margin-top: .1rem; }
@@ -283,9 +285,10 @@ details summary { cursor: pointer; font-weight: 620; margin: .4rem 0; }
 
 @media (max-width: 860px) {
   :root { font-size: 15px; }
-  .app { grid-template-columns: 1fr; grid-template-rows: auto 60vh; height: auto; }
+  .app { grid-template-columns: 1fr; grid-template-rows: 46vh auto; height: auto; }
   .side { max-height: none; border-right: 0; }
-  .mapwrap { min-height: 60vh; }
+  .mapwrap { min-height: 46vh; order: -1; }
+  .tabs { mask-image: linear-gradient(to right, #000 85%, transparent); -webkit-mask-image: linear-gradient(to right, #000 85%, transparent); padding-right: 2rem; }
   .drawer { position: fixed; top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-width: none; max-height: 78vh; border-radius: 20px 20px 0 0; z-index: 20; animation-name: sheet-in; }
   @keyframes sheet-in { from { transform: translateY(24px); } }
   .tagline { display: none; }
@@ -345,3 +348,8 @@ body.touring { overflow: hidden; }
 .legal-footer { font-size: .72rem; color: var(--muted); text-align: center; padding: .8rem 1rem 1.2rem; }
 input[type="color"] { height: 2.4rem; padding: .2rem; cursor: pointer; }
 .kweli-credit { font-size: var(--fs-xs); color: var(--muted); text-align: center; margin: var(--s5) 0; }
+
+.ic { display: block; flex: none; }
+.btn .ic { display: inline-block; }
+.note .i { color: var(--brand-600); }
+.next .icon .ic, .doc .icon .ic { margin: auto; }

@@ -1,4 +1,4 @@
-import { api, esc, kes, date, planLabel, loadBrand, toast, paymentPrompt } from './common.js';
+import { api, esc, kes, date, planLabel, loadBrand, toast, paymentPrompt, icon } from './common.js';
 import { timelineHtml, chatHtml, scrollChat, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -156,7 +156,7 @@ function renderMine() {
         ${t ? `<div class="progress" aria-hidden="true"><div style="width:${Number(t.progress) || 0}%"></div></div><p class="small" style="margin:0"><b>Next:</b> ${esc(t.next)}</p>` : '<p class="small muted">Waiting for the details from Clik.</p>'}
       </a>`;
     }).join('')}</div>`
-    : `<div class="card empty"><div class="icon">🏡</div><h3>No deals on Clik yet</h3><p class="small">When you commit to a plot, rent a home or book a stay with Clik, it shows here with every step.</p><a class="btn" href="/">Browse homes and land</a></div>`}
+    : `<div class="card empty"><div class="icon">${icon('home', 22)}</div><h3>No deals on Clik yet</h3><p class="small">When you commit to a plot, rent a home or book a stay with Clik, it shows here with every step.</p><a class="btn" href="/">Browse homes and land</a></div>`}
     ${other.length ? `<div class="section-title"><h3>Other bookings</h3></div><div class="card"><table><tbody>${other.map((d) => `<tr><td><b>${esc(d.project)}</b>${d.plot ? ` · ${esc(d.plot)}` : ''}</td><td>${esc(STAGE_WORDS[d.stage] || d.stage)}</td><td class="num"><span class="refbox" style="font-size:.85rem">${esc(d.ref)}</span></td></tr>`).join('')}</tbody></table>
       <p class="hint">Open one of these with its reference and your phone number to pay with M-Pesa.</p></div>` : ''}
     <div style="margin-top:1rem">${contact()}</div>`;
@@ -173,7 +173,7 @@ async function renderDeal(ref) {
   try {
     d = await api(`/api/me/deals/${encodeURIComponent(ref)}`);
   } catch (e) {
-    $('page').innerHTML = `<a href="#" class="small">← All my deals</a><div class="card empty" style="margin-top:.8rem"><div class="icon">?</div><h3>We couldn't open this deal</h3><p class="small">${esc(e.message)}</p></div>`;
+    $('page').innerHTML = `<a href="#" class="small">← All my deals</a><div class="card empty" style="margin-top:.8rem"><div class="icon">${icon('help', 22)}</div><h3>We couldn't open this deal</h3><p class="small">${esc(e.message)}</p></div>`;
     return;
   }
   const t = d.timeline;
