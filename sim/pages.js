@@ -24,6 +24,8 @@ export function page(title, body, { cobrand = '', wide = false } = {}) {
   .person { text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: .7rem .9rem; font: inherit; cursor: pointer; display: grid; }
   .person:hover, .person:focus-visible { border-color: var(--brand); outline: 2px solid color-mix(in srgb, var(--brand) 25%, transparent); }
   .person span { color: var(--muted); font-size: .85em; }
+  .sim-only { border: 1.5px dashed #c9922e; background: #fff8ec; border-radius: 14px; padding: .7rem .8rem .8rem; }
+  .sim-note { margin: 0 0 .6rem; color: #8a5a12; font-size: .86em; font-weight: 600; }
   label { display: grid; gap: .2rem; font-size: .9em; } input { font: inherit; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: 9px; }
   table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 13.5px; }
   th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }

@@ -561,7 +561,7 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
         const hidden = [...q.entries()].map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('');
         return html(res, 200, page(`Sign in to ${esc(client.name)}`, `
           <p><b>${esc(client.name)}</b> asks to sign you in with Clik and see your ${q.get('scope').split(' ').filter((s) => s !== 'openid').map((s) => ({ profile: 'name', email: 'email', phone: 'phone number' })[s]).filter(Boolean).join(', ') || 'Clik id'}.</p>
-          <form method="post" action="/oauth/authorize">${hidden}<div class="people">${PEOPLE.map((x) => `<button class="person" name="pid" value="${x.pid}"><b>${esc(x.name)}</b><span>${esc(x.email)}</span></button>`).join('')}</div>
+          <form method="post" action="/oauth/authorize">${hidden}${simPeople('person')}
           <button class="btn ghost" name="pid" value="">Cancel</button></form>`, { cobrand: b?.name }));
       }
       if (p === '/oauth/token' && req.method === 'POST') {
@@ -879,8 +879,15 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
   const SCOPE_WORDS = { 'listings:read': 'See your listings', 'listings:write': 'List your plots and homes', 'deals:read': 'See your deals', 'deals:write': 'Offer deals for you',
     'chat:read': 'Read deal chats', 'chat:write': 'Reply in deal chats (shown as via ' + state.platformName + ')', 'customers:connect': 'Ask customers to connect', 'customers:read': 'See what customers share',
     'identity:sign_in': 'Add Sign in with Clik to your site' };
-  const peoplePicker = (label, extra = '') => `<form method="post" class="stack">${extra}<p class="muted">${esc(label)} a test customer:</p>
-    <div class="people">${PEOPLE.map((x) => `<button class="person" name="pid" value="${x.pid}"><b>${esc(x.name)}</b><span>${esc(x.email)}</span></button>`).join('')}</div></form>`;
+  // The simulator has no real accounts or phone sign-in, so it stands in for "the customer signs in with the Clik app" with a
+  // list of made-up test people. Real Clik never lists other people: it shows only the signed-in customer's own details.
+  const SIM_PICKER_NOTE = {
+    buyer: 'Simulator only: choose a test buyer (on Clik, the buyer signs in with the Clik app)',
+    person: 'Simulator only: choose a test person (on Clik, each person signs in with the Clik app)',
+  };
+  const simPeople = (who = 'buyer') => `<div class="sim-only"><p class="sim-note">${esc(SIM_PICKER_NOTE[who])}</p>
+    <div class="people">${PEOPLE.map((x) => `<button class="person" name="pid" value="${x.pid}"><b>${esc(x.name)}</b></button>`).join('')}</div></div>`;
+  const peoplePicker = (label, extra = '') => `<form method="post" class="stack">${extra}<p class="muted">${esc(label)} the signed-in buyer.</p>${simPeople()}</form>`;
 
   function dealPage(d, as) {
     const v = d.view;
