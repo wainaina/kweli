@@ -123,7 +123,7 @@ async function values(deal, brand, extra = {}) {
 
 /** Where a buyer can be reached: text (not for Clik-only buyers), email if they gave one. */
 const reach = (c, s) => ({
-  text: s.channels.text && Boolean(c.phone) && !String(c.phone).startsWith('clik:'),
+  text: s.channels.text && Boolean(c.phone) && !/^(clik|erased):/.test(String(c.phone)),
   email: s.channels.email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(c.email || ''),
 });
 

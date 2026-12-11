@@ -238,7 +238,8 @@ let onlyMine = false;
 /** Today as YYYY-MM-DD where the user is (not UTC). */
 const localDay = () => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; };
 async function renderFollowUps() {
-  const [rows, waiting] = await Promise.all([call(`/api/admin/follow-ups?days=14${onlyMine ? '&mine=1' : ''}`), call('/api/admin/changes?status=pending').catch(() => [])]);
+  const [rows, waiting, priv] = await Promise.all([call(`/api/admin/follow-ups?days=14${onlyMine ? '&mine=1' : ''}`), call('/api/admin/changes?status=pending').catch(() => []), call('/api/admin/privacy').catch(() => [])]);
+  const openPriv = priv.filter((r) => r.status === 'open');
   const today = localDay();
   const due = (d) => String(d).slice(0, 10);
   const group = (label, list) => (list.length ? `<h3 style="margin:1rem 0 .4rem">${esc(label)} <span class="muted small">${list.length}</span></h3>
@@ -247,10 +248,22 @@ async function renderFollowUps() {
       <td>${String(r.phone).startsWith('clik:') ? '' : `<a class="btn btn-ghost btn-sm" href="tel:+${esc(r.phone)}">Call</a>`} <button class="btn btn-ghost btn-sm" data-deal="${r.id}">Open</button></td></tr>`).join('')}</tbody></table></div>` : '');
   $('tabbody').innerHTML = `<label class="small check" style="margin:0 0 .4rem"><input type="checkbox" id="fu-mine" ${onlyMine ? 'checked' : ''}/> Only leads assigned to me</label>
     ${waiting.length ? `<h3 style="margin:1rem 0 .4rem">Changes waiting for an owner <span class="muted small">${waiting.length}</span></h3><div class="card"><table><tbody>${changeRows(waiting, { isOwner: me?.role === 'owner', showDeal: true })}</tbody></table></div>` : ''}
+    ${openPriv.length ? `<h3 style="margin:1rem 0 .4rem">Requests to delete details <span class="muted small">${openPriv.length}</span></h3><div class="card"><table><tbody>${openPriv.map((r) => `<tr><td class="small">${esc(date(r.created_at))}</td><td><b>${esc(r.customer)}</b>${r.note ? `<div class="xs muted">“${esc(r.note)}”</div>` : ''}</td>
+      <td class="small">${r.live ? 'Has a sale under way: keep the details until it is finished, and tell them so.' : 'No sale under way.'}</td>
+      <td>${me?.role === 'owner' ? `${r.live ? '' : `<button class="btn btn-sm" data-erase="${r.id}">Delete their details</button> `}<button class="btn btn-ghost btn-sm" data-pclose="${r.id}">Close</button>` : '<span class="xs muted">For an owner</span>'}</td></tr>`).join('')}</tbody></table></div>` : ''}
     ${group('Overdue', rows.filter((r) => due(r.follow_up_on) < today))}${group('Today', rows.filter((r) => due(r.follow_up_on) === today))}${group('Coming up', rows.filter((r) => due(r.follow_up_on) > today))}
-    ${rows.length || waiting.length ? '' : '<div class="card muted">No follow-ups in the next two weeks. Set one on any lead from the pipeline.</div>'}`;
+    ${rows.length || waiting.length || openPriv.length ? '' : '<div class="card muted">No follow-ups in the next two weeks. Set one on any lead from the pipeline.</div>'}`;
   $('fu-mine').onchange = (e) => { onlyMine = e.target.checked; renderFollowUps(); };
   wireDecisions($('tabbody'), { token: () => token, after: () => renderFollowUps() });
+  document.querySelectorAll('[data-erase]').forEach((b) => (b.onclick = async () => {
+    if (!confirm("Delete this buyer's name, phone, email and messages? Payment records stay, without their name. This can't be undone.")) return;
+    try { await call(`/api/admin/privacy/${b.dataset.erase}/erase`, { method: 'POST' }); toast('Deleted', 'ok'); renderFollowUps(); } catch (e) { toast(e.message, 'error'); }
+  }));
+  document.querySelectorAll('[data-pclose]').forEach((b) => (b.onclick = async () => {
+    const outcome = prompt('What did you tell them? (kept with the request)');
+    if (outcome === null) return;
+    try { await call(`/api/admin/privacy/${b.dataset.pclose}/close`, { method: 'POST', body: { outcome } }); renderFollowUps(); } catch (e) { toast(e.message, 'error'); }
+  }));
   document.querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
   $('tabnote').textContent = `${rows.filter((r) => due(r.follow_up_on) <= today).length} due`;
 }
@@ -715,6 +728,7 @@ async function renderSettings() {
         </div>
         <label>Site-visit pickup points (one per line)</label><textarea name="pickups" rows="3">${esc(b.siteVisitPickupPoints.join('\n'))}</textarea>
         <label>Legal footer</label><textarea name="legalFooter" rows="2" maxlength="500">${esc(b.legalFooter)}</textarea>
+        <label>Privacy notice <span class="xs muted">shown at /privacy and linked from every form. Leave empty for Kweli's first draft (have your lawyer check it). {company} and {contact} are filled in.</span></label><textarea name="privacyNotice" rows="6" maxlength="6000" placeholder="Kweli's first draft is used while this is empty">${esc(b.privacyNotice || '')}</textarea>
         <button class="btn" style="margin-top:.6rem">Save brand</button>
       </form>
     </section>

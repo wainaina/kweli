@@ -83,7 +83,34 @@ function render(a) {
     </table></div>
     <div id="docs" class="row" style="margin-top:1rem;flex-wrap:wrap;gap:.4rem"></div>` : ''}
     ${a.visits.length ? `<h3 style="margin-top:1rem">Site visits</h3><div class="card">${a.visits.map((v) => `<div>${esc(date(v.visit_date))}, pickup at ${esc(v.pickup)} <span class="muted small">(${esc(v.status)})</span></div>`).join('')}</div>` : ''}
+    <details class="card" style="margin-top:1rem"><summary><b>Your details and privacy</b></summary>
+      <p class="small muted">${esc(brand.companyName)} keeps your details as its <a href="/privacy" target="_blank" rel="noopener">privacy notice</a> explains.</p>
+      <div class="row" style="flex-wrap:wrap;gap:.4rem">
+        <button class="btn btn-ghost btn-sm" id="pv-export">Download my details</button>
+        <button class="btn btn-ghost btn-sm" id="pv-stop">Stop SMS and email reminders</button>
+        <button class="btn btn-ghost btn-sm" id="pv-erase">Ask to delete my details</button>
+      </div>
+      <p class="xs muted" style="margin-top:.4rem">Deleting is done by the company once nothing is left to pay or transfer; payment records are kept as the law requires.</p></details>
     <p class="small" style="margin-top:1.2rem"><a href="#" id="logout">Not you? Switch booking</a></p>`;
+  $('pv-export').onclick = async () => {
+    try {
+      const res = await fetch('/api/account/privacy/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(creds) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Could not download');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(await res.blob());
+      link.download = 'my-details.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  $('pv-stop').onclick = async () => {
+    try { await api('/api/account/privacy/messages', { method: 'POST', body: { ...creds, stop: true } }); toast('Done: no more SMS or email reminders', 'ok'); } catch (e) { toast(e.message, 'error'); }
+  };
+  $('pv-erase').onclick = async () => {
+    const reason = prompt('Ask the company to delete your details. Anything to add? (optional)');
+    if (reason === null) return;
+    try { const r = await api('/api/account/privacy/erase', { method: 'POST', body: { ...creds, reason } }); toast(r.already ? 'Your request is already with the company' : 'Sent. The company will reply.', 'ok'); } catch (e) { toast(e.message, 'error'); }
+  };
   if ($('docs')) api('/api/account/documents', { method: 'POST', body: creds }).then((docs) => {
     const items = [
       docs.statement && ['statement', '', 'Statement of account'],

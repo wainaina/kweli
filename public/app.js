@@ -295,11 +295,60 @@ viewer.screenSpaceEventHandler.setInputAction((click) => {
 }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
 // ---------- sidebar ----------
+// Search, filters and "what can I afford": all in the browser, over the projects already loaded.
+const finder = { q: '', kind: '', max: '', deposit: '', monthly: '' };
+const KIND_WORD = { land: 'Land', apartments: 'Apartments', houses: 'Houses', commercial: 'Commercial' };
+/** Most a buyer can pay in cash price for this project, from what they can put down now and each month. */
+function affordable(p) {
+  const d = Number(finder.deposit) || 0;
+  const m = Number(finder.monthly) || 0;
+  if (!d && !m) return null;
+  const dep = (p.deposit_pct || 0) / 100;
+  const markup = 1 + (p.instalment_markup_pct || 0) / 100;
+  const months = Math.max(0, ...p.plans);
+  const byDeposit = dep > 0 ? d / (markup * dep) : Infinity;
+  const byMonthly = months > 0 && dep < 1 ? (m * months) / (markup * (1 - dep)) : d; // cash only: the deposit is the price
+  return { max: Math.floor(Math.min(byDeposit, byMonthly) / 1000) * 1000, months };
+}
+function shownProjects() {
+  const q = finder.q.trim().toLowerCase();
+  return state.projects.filter((p) => (!q || `${p.name} ${p.location} ${p.county}`.toLowerCase().includes(q))
+    && (!finder.kind || (p.kind || 'land') === finder.kind)
+    && (!finder.max || (p.from_price && p.from_price <= Number(finder.max)))
+    && (() => { const a = affordable(p); return !a || (p.from_price && p.from_price <= a.max); })());
+}
 function renderProjects() {
+  const kinds = [...new Set(state.projects.map((p) => p.kind || 'land'))];
   $('side').innerHTML = `
     <h2>Homes and land for sale</h2>
     <p class="muted small">Explore every project in 3D, walk through real captured apartments, see exactly what is still free, and reserve with M-Pesa.</p>
-    ${state.projects.map((p) => `
+    <form id="finder" class="finder" role="search" aria-label="Find a property">
+      <label class="sr-only" for="f-q">Search by name or place</label><input id="f-q" name="q" type="search" placeholder="Search by name or place" value="${esc(finder.q)}">
+      <div class="row" style="gap:.4rem;flex-wrap:wrap">
+        ${kinds.length > 1 ? `<label class="sr-only" for="f-kind">Type</label><select id="f-kind" name="kind" style="width:auto"><option value="">All types</option>${kinds.map((k) => `<option value="${esc(k)}" ${finder.kind === k ? 'selected' : ''}>${esc(KIND_WORD[k] || k)}</option>`).join('')}</select>` : ''}
+        <label class="sr-only" for="f-max">Highest price</label><select id="f-max" name="max" style="width:auto"><option value="">Any price</option>${[1e6, 2e6, 3e6, 5e6, 8e6, 12e6, 20e6].map((v) => `<option value="${v}" ${String(finder.max) === String(v) ? 'selected' : ''}>Up to ${esc(kes(v))}</option>`).join('')}</select>
+      </div>
+      <details ${finder.deposit || finder.monthly ? 'open' : ''}><summary class="small"><b>What can I afford?</b></summary>
+        <div class="row" style="gap:.4rem;margin-top:.4rem">
+          <label class="small" style="flex:1">I can pay now (KES)<input name="deposit" type="number" min="0" step="10000" inputmode="numeric" value="${esc(finder.deposit)}"></label>
+          <label class="small" style="flex:1">Each month (KES)<input name="monthly" type="number" min="0" step="1000" inputmode="numeric" value="${esc(finder.monthly)}"></label>
+        </div>
+        <p class="xs muted">A guide from each project's deposit and longest plan, not an offer. Title fees are extra.</p>
+      </details>
+    </form>
+    <div id="results" aria-live="polite"></div>`;
+  const f = $('finder');
+  let timer;
+  const update = () => { Object.assign(finder, Object.fromEntries(new FormData(f))); clearTimeout(timer); timer = setTimeout(renderResults, 150); };
+  f.oninput = update;
+  f.onsubmit = (e) => e.preventDefault();
+  renderResults();
+}
+function renderResults() {
+  const list = shownProjects();
+  $('results').innerHTML = `${list.length === state.projects.length ? '' : `<p class="small muted" style="margin:.4rem 0">${list.length} of ${state.projects.length} projects match.</p>`}
+    ${list.length ? '' : '<div class="card muted small">Nothing matches. Try a higher price, a smaller deposit or another place.</div>'}
+    ${list.map((p) => `
       <article class="card project" tabindex="0" data-project="${esc(p.id)}">
         <div class="spread"><h3>${esc(p.name)}</h3><span class="badge b-${esc(p.status)}">${p.status === 'for_sale' ? 'For sale' : 'Sold out'}</span></div>
         <div class="muted small">${esc(p.location)} · ${esc(p.county)} County</div>
@@ -310,8 +359,9 @@ function renderProjects() {
           <span class="small"><b>${p.available}</b> of ${p.total} available</span></div>
         ${p.completion ? `<div class="small"><b>${esc(p.completion)}</b></div>` : ''}
         <div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on installments)` : ', no interest'}</div>
+        ${(() => { const a = affordable(p); return a ? `<div class="small" style="color:var(--ok,#1f7a4d)">You could afford up to <b>${esc(kes(a.max))}</b> here${a.months ? ` over ${a.months} months` : ''}</div>` : ''; })()}
       </article>`).join('')}`;
-  document.querySelectorAll('[data-project]').forEach((el) => {
+  document.querySelectorAll('#results [data-project]').forEach((el) => {
     el.addEventListener('click', () => openProject(el.dataset.project));
     el.addEventListener('keydown', (e) => e.key === 'Enter' && openProject(el.dataset.project));
   });
@@ -372,6 +422,17 @@ function renderApartmentSide(p) {
   }));
 }
 
+/** Facts a buyer can check, shown plainly: title numbers on record, where to pay, free visits. */
+function trustFacts(p) {
+  const titled = p.plots.filter((x) => x.has_title).length;
+  const facts = [
+    titled ? `Title or parcel numbers on record for ${titled} of ${p.plots.length} ${p.plots.length === 1 ? 'unit' : 'units'}: ask to see the search before you pay the deposit.` : '',
+    state.brand.paybill ? `Pay only to Paybill <b>${esc(state.brand.paybill)}</b> with your booking reference as the account. We never ask you to pay into a personal number.` : '',
+    'Every price is shown here before you visit. Site visits are free.',
+  ].filter(Boolean);
+  return `<ul class="trust small">${facts.map((f) => `<li>${f}</li>`).join('')}</ul>`;
+}
+
 function renderProjectSide(p) {
   if (isApt(p)) return renderApartmentSide(p);
   const avail = p.plots.filter((x) => x.status === 'available');
@@ -386,10 +447,11 @@ function renderProjectSide(p) {
     <div class="card small">
       <b>Payment terms</b>
       <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds a ${word} for ${p.reservation_days} days.
-      ${p.deposit_pct}% deposit, then the balance over ${p.plans.filter(Boolean).join(', ')} months${p.instalment_markup_pct ? ` (instalment price +${p.instalment_markup_pct}%)` : ', no interest'}.
+      ${p.deposit_pct}% deposit, then the balance over ${p.plans.filter(Boolean).join(', ')} months${p.instalment_markup_pct ? ` (installment price +${p.instalment_markup_pct}%)` : ', no interest'}.
       Title processing fee ${esc(kes(p.title_fee))}; title processed within ${esc(p.title_days)} of full payment.
       ${toLet ? `<br>Some are to let instead: the rent and terms show when you pick one.` : ''}</p>
     </div>
+    ${trustFacts(p)}
     <h3 style="margin-top:1rem">${avail.length} ${word}${avail.length === 1 ? '' : 's'} available${toLet ? ` (${toLet} to let)` : ''}</h3>
     <div class="chips">${p.plots.map((x) => `<button class="chip" style="border:0;cursor:pointer;opacity:${x.status === 'available' ? 1 : 0.45}" data-plot="${esc(x.id)}">${esc(x.number)}</button>`).join('')}</div>
     ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
@@ -577,6 +639,7 @@ function openVisitForm(plot) {
       <label for="v-pickup">Pickup point</label>
       <select id="v-pickup" name="pickup">${state.brand.siteVisitPickupPoints.map((x) => `<option>${esc(x)}</option>`).join('')}</select>
       <div class="error" id="v-err" role="alert"></div>
+      <label class="check"><input type="checkbox" name="consent" value="1" required /> <span class="small">I agree that ${esc(state.brand.companyName)} may contact me about this and keep my details as its <a href="/privacy" target="_blank" rel="noopener">privacy notice</a> explains.</span></label>
       <button class="btn btn-block" type="submit">Book my visit</button>
     </form>`);
   $('visitform').onsubmit = async (e) => {
@@ -607,6 +670,7 @@ function openReserveForm() {
       <label for="r-email">Email (for your receipt and sale agreement)</label><input id="r-email" name="email" type="email" autocomplete="email" />
       <label class="check"><input type="checkbox" required /> <span class="small">I understand the ${esc(kes(q.bookingFee))} booking fee holds this ${noun().toLowerCase()} for ${project.reservation_days} days and counts toward my deposit. If I don't pay the deposit in time it is released and the fee is refunded under the company's refund policy.</span></label>
       <div class="error" id="r-err" role="alert"></div>
+      <label class="check"><input type="checkbox" name="consent" value="1" required /> <span class="small">I agree that ${esc(state.brand.companyName)} may contact me about this and keep my details as its <a href="/privacy" target="_blank" rel="noopener">privacy notice</a> explains.</span></label>
       <button class="btn btn-block" type="submit">Pay ${esc(kes(q.bookingFee))} with M-Pesa</button>
       <p class="small muted" style="margin-top:.5rem">Paying from abroad? Book a site visit or WhatsApp us and we'll send bank details.</p>
     </form>`);

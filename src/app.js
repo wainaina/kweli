@@ -26,6 +26,7 @@ import * as reports from './reports.js';
 import * as documents from './documents.js';
 import * as messages from './messages.js';
 import * as plans from './plans.js';
+import * as privacy from './privacy.js';
 import { campaignLabel } from './campaign.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -124,6 +125,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   };
   app.get('/p/:project', listingPage);
   app.get('/p/:project/:unit', listingPage);
+  app.get('/privacy', (req, res, next) => {
+    if (!req.tenant) return next();
+    res.type('html').send(privacy.noticePage(req.tenant));
+  });
+  app.get('/api/privacy', wrap((req) => ({ notice: privacy.notice(req.tenant) })));
   app.get('/sitemap.xml', async (req, res, next) => {
     if (req.platform || req.tenant?.status !== 'active') return next();
     res.type('application/xml').set('Cache-Control', 'public, max-age=3600').send(await listings.sitemap(req.tenant.id, origin(req)));
@@ -354,7 +360,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     // A listing's walk-through shows only once it is published; tour_kind says which viewer it opens.
     const plots = (await db.all(
       `SELECT pl.id, pl.number, pl.size_label, pl.area_m2, pl.price, pl.rent_monthly, pl.nightly_rate, pl.property_type, pl.polygon, pl.frontage, pl.status,
-         pl.floor, pl.unit_type, pl.aspect, CASE WHEN c.id IS NULL THEN '' ELSE pl.tour END AS tour, COALESCE(c.kind, '') AS tour_kind
+         pl.floor, pl.unit_type, pl.aspect, (pl.title_no <> '') AS has_title, CASE WHEN c.id IS NULL THEN '' ELSE pl.tour END AS tour, COALESCE(c.kind, '') AS tour_kind
        FROM plots pl LEFT JOIN captures c ON c.tenant_id = pl.tenant_id AND c.id = pl.tour AND c.status = 'published'
        WHERE pl.tenant_id = ? AND pl.project_id = ? ORDER BY pl.number`,
       [req.tenant.id, p.id],
@@ -382,11 +388,14 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }));
 
   // ---------------- public: site visits & reservations ----------------
-  app.post('/api/enquiries', limit('enquiry', 6, 60000), wrap((req) => sales.enquire(req.tenant.id, req.body || {})));
-  app.post('/api/site-visits', limit('visit', 10, 60000), wrap((req) => sales.bookSiteVisit(req.tenant.id, req.body || {}, req.tenant.brand)));
+  // The forms ask for consent; it is recorded on the buyer when given.
+  const consented = (where) => async (req, r) => { if (req.body?.consent) await privacy.recordConsent(req.tenant.id, req.body.phone, where); return r; };
+  app.post('/api/enquiries', limit('enquiry', 6, 60000), wrap(async (req) => consented('question')(req, await sales.enquire(req.tenant.id, req.body || {}))));
+  app.post('/api/site-visits', limit('visit', 10, 60000), wrap(async (req) => consented('site visit')(req, await sales.bookSiteVisit(req.tenant.id, req.body || {}, req.tenant.brand))));
 
   app.post('/api/reservations', limit('reserve', 6, 60000), wrap(async (req) => {
     const r = await sales.startReservation(req.tenant.id, req.body || {});
+    await consented('reservation')(req, r);
     const pay = await mpesa.stkPush(req.tenant.id, { dealId: r.dealId, ref: r.ref, amount: r.quote.bookingFee, phone: r.phone, description: 'Booking fee' });
     delete r.dealId;
     return { ...r, payment: pay };
@@ -406,6 +415,17 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return deal;
   }
   app.get('/api/account', limit('account', 30, 60000), wrap(async (req) => sales.dealSummary(await buyerDeal(req))));
+  // The buyer's own data: a copy, stop messages, ask to be deleted.
+  app.post('/api/account/privacy/export', limit('account', 30, 60000), async (req, res) => {
+    try {
+      const data = await privacy.exportFor(await buyerDeal(req));
+      res.set('Content-Disposition', 'attachment; filename="my-details.json"').set('Cache-Control', 'no-store').json(data);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
+  app.post('/api/account/privacy/messages', limit('account', 30, 60000), wrap(async (req) => privacy.setNoMessages(await buyerDeal(req), req.body?.stop)));
+  app.post('/api/account/privacy/erase', limit('account', 30, 60000), wrap(async (req) => privacy.askErase(await buyerDeal(req), req.body?.reason)));
   // Receipts, statement and allotment letter as printable pages. POST so the phone number stays out of URLs.
   app.post('/api/account/documents', limit('account', 30, 60000), wrap(async (req) => documents.available(await buyerDeal(req))));
   app.post('/api/account/documents/:kind', limit('account', 30, 60000), async (req, res) => {
@@ -718,6 +738,19 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.post('/api/admin/deals/:id/messages', wrap(async (req) => {
     const r = await messages.sendOne(req.tenant.id, req.params.id, req.body || {}, req.user.name || req.user.email);
     await audit.fromReq(req, 'message.send', String(req.params.id), { kind: req.body?.kind || 'custom', channel: req.body?.channel });
+    return r;
+  }));
+
+  // Privacy requests from buyers, handled by owners.
+  app.get('/api/admin/privacy', wrap((req) => privacy.requests(req.tenant.id)));
+  app.post('/api/admin/privacy/:id/erase', wrap(async (req) => {
+    const r = await privacy.erase(req.tenant.id, req.params.id, req.user);
+    await audit.fromReq(req, 'privacy.erase', String(req.params.id));
+    return r;
+  }));
+  app.post('/api/admin/privacy/:id/close', wrap(async (req) => {
+    const r = await privacy.closeRequest(req.tenant.id, req.params.id, req.user, req.body?.outcome);
+    await audit.fromReq(req, 'privacy.close', String(req.params.id), { outcome: req.body?.outcome });
     return r;
   }));
 

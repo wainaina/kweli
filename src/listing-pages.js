@@ -222,6 +222,7 @@ ${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}">Cal
       <label>Your name<input name="name" required maxlength="80" autocomplete="name"></label>
       <label>Phone number<input name="phone" required inputmode="tel" autocomplete="tel" placeholder="07…"></label>
       <label>Your question<textarea name="message" rows="3" maxlength="1000" placeholder="e.g. Is the title ready? Can I pay over 24 months?"></textarea></label>
+      <label class="l-check"><input type="checkbox" name="consent" value="1" required> I agree that ${esc(tenant.name)} may contact me about this and keep my details as its <a href="/privacy">privacy notice</a> explains.</label>
       <button class="l-btn l-ghost">Send</button>
       <p class="l-msg" id="askmsg" role="status"></p>
     </form>
@@ -233,12 +234,13 @@ ${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}">Cal
       <label>Phone number<input name="phone" required inputmode="tel" autocomplete="tel" placeholder="07…"></label>
       <label>Day<input name="date" type="date" required></label>
       <label>Pickup<select name="pickup">${b.siteVisitPickupPoints.map((x) => `<option>${esc(x)}</option>`).join('')}</select></label>
+      <label class="l-check"><input type="checkbox" name="consent" value="1" required> I agree that ${esc(tenant.name)} may contact me about this and keep my details as its <a href="/privacy">privacy notice</a> explains.</label>
       <button class="l-btn l-main-btn">Book my visit</button>
       <p class="l-msg" id="visitmsg" role="status"></p>
     </form>
   </section>
 </main>
-<footer class="l-foot">${b.legalFooter ? `<p>${esc(b.legalFooter)}</p>` : ''}<p>${esc(tenant.name)} · <a href="/">All listings</a> · Powered by Kweli</p></footer>
+<footer class="l-foot">${b.legalFooter ? `<p>${esc(b.legalFooter)}</p>` : ''}<p>${esc(tenant.name)} · <a href="/">All listings</a> · <a href="/privacy">Privacy</a> · Powered by Kweli</p></footer>
 ${wa ? `<a class="l-float" hidden href="${esc(wa)}" data-track="whatsapp" target="_blank" rel="noopener" aria-label="Chat on WhatsApp">WhatsApp</a>` : ''}
 <script type="module" src="/listing.js"></script>
 </body>

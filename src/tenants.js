@@ -103,6 +103,7 @@ export function cleanBrand(input = {}, base = DEFAULT_BRAND, { ownLogo = () => f
   }
   set('paybill', str(input.paybill, 10).replace(/\D/g, ''));
   set('legalFooter', str(input.legalFooter, 500));
+  if (input.privacyNotice !== undefined) b.privacyNotice = String(input.privacyNotice ?? '').replace(/\r\n?/g, '\n').trim().slice(0, 6000);
   if (Array.isArray(input.siteVisitPickupPoints)) {
     const pts = input.siteVisitPickupPoints.map((p) => str(p, 80)).filter(Boolean).slice(0, 12);
     if (pts.length) b.siteVisitPickupPoints = pts;
