@@ -1,5 +1,6 @@
 // Onboarding wizard: company → brand → first project → done. Nothing is saved until the last step.
 import { api, esc, kes, toast } from './common.js';
+import { projector } from './shapes.js';
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -9,6 +10,7 @@ const state = {
   brand: { tagline: 'Walk through it in 3D before you visit. Reserve it with M-Pesa.', primaryColor: '#1f7a4d', accentColor: '#f2b632', logoText: '', logoUrl: '' },
   project: { kind: 'land', source: 'layout', name: '', location: '', county: '', lat: -1.3, lon: 36.95, rotation: 0,
     rows: 2, perRow: 10, plotWidthFt: 50, plotDepthFt: 100, price: 1500000, deposit_pct: 30, booking_fee: 50000, title_fee: 30000,
+    drawn: { plots: [], roads: [], boundary: [] }, drawPrice: 1500000,
     floors: 8, units: [{ type: '2 bedroom', area: 95, price: 9500000, rent: '' }, { type: '3 bedroom', area: 130, price: 14000000, rent: '' }], csv: '' },
   skipProject: false,
 };
@@ -121,10 +123,16 @@ const sampleCsv = (kind) => ({ apartments: APT_CSV, houses: HOUSES_CSV, commerci
 const UNIT_WORD = { land: 'plot', houses: 'house', commercial: 'unit' };
 const APT_CSV = 'floor,unit,type,area_m2,price,rent_monthly\n1,A,2 bedroom,95,9500000,\n1,B,3 bedroom,130,14000000,\n2,A,2 bedroom,95,9600000,\n2,B,3 bedroom,130,14100000,85000';
 
+let drawCtl = null;
+let lastPreview = null;
 function project() {
+  drawCtl?.destroy();
+  drawCtl = null;
   const p = state.project;
   const apt = p.kind === 'apartments';
+  if (apt && p.source === 'draw') p.source = 'layout';
   const csv = p.source === 'csv';
+  const draw = p.source === 'draw';
   $('body').innerHTML = `
     <h2>Your first project</h2>
     <form id="f">
@@ -144,15 +152,26 @@ function project() {
       <div class="seg" role="radiogroup" aria-label="How">
         <label><input type="radio" name="source" value="layout" ${!csv ? 'checked' : ''} /> ${apt ? 'Stacking plan' : `Lay out ${UNIT_WORD[p.kind]}s`}</label>
         <label><input type="radio" name="source" value="csv" ${csv ? 'checked' : ''} /> Import a CSV</label>
+        ${apt ? '' : `<label><input type="radio" name="source" value="draw" ${draw ? 'checked' : ''} /> Draw on the map</label>`}
       </div>
       <div id="how"></div>
-      <svg id="plan" role="img" aria-label="Preview of the layout"></svg>
+      <svg id="plan" role="img" aria-label="Preview of the layout" ${draw ? 'hidden' : ''}></svg>
       <p class="hint" id="summary"></p>
+      ${draw ? '' : '<button type="button" class="btn btn-ghost btn-sm" id="tomap" hidden>Adjust this layout on the map</button>'}
       <div class="nav"><button type="button" class="btn btn-ghost" id="back">Back</button>
         <span><button type="button" class="btn btn-ghost" id="skip">Skip for now</button> <button class="btn" id="create">Create my site</button></span></div>
     </form>`;
   const how = $('how');
-  if (csv) {
+  const terms = p.kind === 'land' ? `<div class="row"><div style="flex:1"><label>Deposit %</label><input name="deposit_pct" type="number" value="${p.deposit_pct}" /></div>
+        <div style="flex:1"><label>Booking fee</label><input name="booking_fee" type="number" value="${p.booking_fee}" /></div>
+        <div style="flex:1"><label>Title fee</label><input name="title_fee" type="number" value="${p.title_fee}" /></div></div>` : '';
+  if (draw) {
+    how.innerHTML = `<div class="grid2"><div><label>Price for each new ${UNIT_WORD[p.kind]} (KES)</label><input name="drawPrice" type="number" value="${p.drawPrice}" /></div><div>${terms}</div></div>
+      <div id="drawtools"></div>
+      <div id="drawmap" class="drawmap" aria-label="Map for drawing plots"></div>
+      <div id="drawlist" class="drawlist"></div>
+      <p class="hint">Trace the plots from the surveyor's plan or the fences you can see. Shared sides snap together; overlapping plots turn red.</p>`;
+  } else if (csv) {
     how.innerHTML = `<label>${apt ? 'One row per unit: floor, unit, type, area_m2, price, rent_monthly (blank if for sale)'
       : p.kind === 'land' ? 'One row per plot: number, size_label, area_m2, price, polygon ("lon lat; lon lat; …" from the surveyor, or blank for placeholders)'
       : `One row per ${UNIT_WORD[p.kind]}: number, unit_type, property_type (house, shop, office, warehouse), area_m2, price, rent_monthly (to let), nightly_rate (by the night), polygon (the lot outline, or blank)`}</label>
@@ -176,9 +195,7 @@ function project() {
       <div class="row"><div style="flex:1"><label>Lot width (ft)</label><input name="plotWidthFt" type="number" value="${p.plotWidthFt}" /></div>
         <div style="flex:1"><label>Lot depth (ft)</label><input name="plotDepthFt" type="number" value="${p.plotDepthFt}" /></div></div>
       <div><label>Cash price per ${UNIT_WORD[p.kind]} (KES)</label><input name="price" type="number" value="${p.price}" /></div>
-      <div class="row"><div style="flex:1"><label>Deposit %</label><input name="deposit_pct" type="number" value="${p.deposit_pct}" /></div>
-        <div style="flex:1"><label>Booking fee</label><input name="booking_fee" type="number" value="${p.booking_fee}" /></div>
-        <div style="flex:1"><label>Title fee</label><input name="title_fee" type="number" value="${p.title_fee}" /></div></div>
+      ${terms}
     </div><p class="hint">This makes a starting layout. Replace it with the surveyor's outlines (CSV), or draw them on the map, before you sell.${p.kind === 'land' ? '' : ' To let some of them, or let one by the night, use a CSV with rent_monthly or nightly_rate.'}</p>`;
   }
   const f = $('f');
@@ -203,6 +220,8 @@ function project() {
     timer = setTimeout(preview, 300);
   };
   f.addEventListener('input', refresh);
+  if (draw) mountDraw(refresh);
+  if ($('tomap')) $('tomap').onclick = toMap;
   preview();
   $('back').onclick = () => go(2);
   $('skip').onclick = () => {
@@ -213,8 +232,51 @@ function project() {
 
 const projectBody = () => {
   const p = state.project;
-  return { ...p, units: p.units.map((u) => ({ ...u, rent: u.rent || null })) };
+  const { drawn, ...rest } = p;
+  return { ...rest, units: p.units.map((u) => ({ ...u, rent: u.rent || null })), ...(p.source === 'draw' && { plots: drawn.plots, roads: drawn.roads, boundary: drawn.boundary }) };
 };
+
+// ---------- drawing on the map ----------
+async function mountDraw(refresh) {
+  const p = state.project;
+  const prefix = (initials(state.company.name || 'K') + 'X').slice(0, 2);
+  const nextNumber = (plots) => {
+    const n = Math.max(0, ...plots.map((x) => Number(String(x.number).match(/(\d+)$/)?.[1] || 0))) + 1;
+    return `${prefix}${String(n).padStart(3, '0')}`;
+  };
+  try {
+    const { mountDrawMap } = await import('./drawmap.js');
+    drawCtl = await mountDrawMap({
+      mapEl: $('drawmap'), toolsEl: $('drawtools'), listEl: $('drawlist'), center: [Number(p.lon), Number(p.lat)], value: p.drawn, color: state.brand.primaryColor,
+      showRents: () => state.project.kind !== 'land',
+      newPlot: (plots) => ({ number: nextNumber(plots), price: Number(state.project.drawPrice) || 1000000,
+        ...(p.kind === 'houses' && { property_type: 'house', unit_type: 'House' }), ...(p.kind === 'commercial' && { property_type: 'shop', unit_type: 'Shop' }) }),
+      onChange: refresh,
+    });
+    const f = $('f');
+    for (const k of ['lat', 'lon']) f[k].addEventListener('change', () => drawCtl?.goTo([Number(p.lon), Number(p.lat)]));
+  } catch (e) {
+    $('drawmap').textContent = e.message;
+  }
+}
+
+/** Take the generated layout (or CSV) into the drawing tool, to adjust it by hand. */
+function toMap() {
+  const r = lastPreview;
+  if (!r) return;
+  const pr = projector(r.project.center_lat, r.project.center_lon);
+  import('./drawmap.js').then(({ roadFromRect }) => {
+    const p = state.project;
+    p.drawn = {
+      plots: r.plots.map((x) => ({ number: x.number, polygon: x.polygon, price: x.price, property_type: x.property_type || undefined, unit_type: x.unit_type || undefined,
+        rent_monthly: x.rent_monthly || null, nightly_rate: x.nightly_rate || null })),
+      roads: r.project.roads.filter((x) => x.length === 4).map((x) => roadFromRect(x, pr)),
+      boundary: [],
+    };
+    p.source = 'draw';
+    project();
+  });
+}
 
 async function preview() {
   const svg = $('plan');
@@ -224,9 +286,13 @@ async function preview() {
     r = await api('/api/platform/preview', { method: 'POST', body: { ...projectBody(), name: state.project.name || 'Preview', location: state.project.location || '-', county: state.project.county || '-' } });
   } catch (e) {
     svg.innerHTML = '';
+    lastPreview = null;
     $('summary').innerHTML = `<span class="bad">${esc(e.message)}</span>`;
+    if ($('tomap')) $('tomap').hidden = true;
     return;
   }
+  lastPreview = r;
+  if ($('tomap')) $('tomap').hidden = false;
   // Draw in local metres so shapes keep their proportions.
   const lat0 = r.project.center_lat;
   const k = Math.cos((lat0 * Math.PI) / 180);

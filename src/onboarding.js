@@ -6,7 +6,9 @@
 //   land, csv         one row per plot: number, size_label, area_m2, price[, polygon "lon lat; lon lat; …"]
 //   apartments, stack a stacking plan: floors × the units on a typical floor (type, size, price, rent)
 //   apartments, csv   one row per unit: floor, unit, type, area_m2, price[, rent_monthly]
-//   houses|commercial the same two sources as land, one lot per house or unit; a CSV may add
+//   any, draw         outlines drawn on the map in the wizard: plots [{ number, polygon, price, … }],
+//                     roads [{ line: [[lon, lat], …], width }], an optional boundary polygon
+//   houses|commercial the same sources as land, one lot per house or unit; a CSV may add
 //                     property_type (house | shop | office | warehouse), unit_type, rent_monthly, nightly_rate
 import { db } from './db.js';
 import { FT, toLonLat, rect } from './geo.js';
@@ -14,6 +16,7 @@ import { SalesError } from './sales.js';
 import { createTenant, addStaff, cleanBrand, cleanEmail, issueToken, validPassword, initials } from './tenants.js';
 import { apartmentLayout, insertProject, insertPlot } from './seed.js';
 import * as billing from './billing.js';
+import { projector, open as openRing, area, selfIntersects, findOverlaps, bufferLine } from '../public/shapes.js';
 
 const ROAD = 9;
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
@@ -139,6 +142,69 @@ function landCsv(s, csv) {
   return { plots, roads: [], boundary: [[w, so], [e, so], [e, no], [w, no]], center: [(w + e) / 2, (so + no) / 2] };
 }
 
+const MAX_DRAWN = 1000;
+const ptList = (v, at, min) => {
+  if (!Array.isArray(v) || v.length < min || v.length > 200) throw new SalesError(`Check the outline of ${at} (${min} to 200 points)`);
+  return v.map((p) => {
+    if (!Array.isArray(p) || p.length < 2) throw new SalesError(`Check the outline of ${at}`);
+    const lon = num(p[0], { min: 33.5, max: 42, label: `points of ${at}` });
+    const lat = num(p[1], { min: -5, max: 5.5, label: `points of ${at}` });
+    return [+lon.toFixed(7), +lat.toFixed(7)];
+  });
+};
+
+/**
+ * Plots drawn by hand on the map. Areas are measured here (never taken from the browser), and outlines
+ * that cross themselves or overlap another plot are refused with the plot numbers, so they can be fixed.
+ */
+function drawn(s, input) {
+  const list = Array.isArray(input.plots) ? input.plots : [];
+  if (!list.length) throw new SalesError('Draw at least one plot on the map');
+  if (list.length > MAX_DRAWN) throw new SalesError(`Draw up to ${MAX_DRAWN} plots; import a CSV for more`);
+  const pr = projector(s.origin.lat, s.origin.lon);
+  const seen = new Set();
+  const plots = list.map((r, i) => {
+    const number = str(r?.number, 20) || `P${String(i + 1).padStart(3, '0')}`;
+    if (seen.has(number)) throw new SalesError(`Plot number ${number} is used twice`);
+    seen.add(number);
+    const polygon = openRing(ptList(r.polygon, `plot ${number}`, 3));
+    if (polygon.length < 3) throw new SalesError(`Plot ${number} needs at least 3 corners`);
+    const xy = polygon.map(pr.toXY);
+    if (Math.hypot(...xy[0]) > 20000) throw new SalesError(`Plot ${number} is more than 20 km from the project's location`);
+    if (selfIntersects(xy)) throw new SalesError(`The outline of plot ${number} crosses itself`);
+    const m2 = area(xy);
+    if (m2 < 5) throw new SalesError(`Plot ${number} is too small (under 5 m²)`);
+    const type = str(r.property_type, 20).toLowerCase();
+    if (type && !PROPERTY_TYPES.includes(type)) throw new SalesError(`Check the property type of ${number}`);
+    const opt = (k) => (r[k] ? num(r[k], { min: 100, max: 1e8, int: true, label: `${k.replace('_', ' ')} of ${number}` }) : null);
+    return { number, size_label: str(r.size_label, 60) || `${Math.round(m2)} m²`, area_m2: +m2.toFixed(1), price: num(r.price, { min: 1000, max: 1e10, label: `price of ${number}` }),
+      polygon, frontage: str(r.frontage, 120), unit_type: str(r.unit_type, 40), property_type: type, rent_monthly: opt('rent_monthly'), nightly_rate: opt('nightly_rate'), xy };
+  });
+  const clash = findOverlaps(plots.map((p) => p.xy));
+  if (clash.length) {
+    const names = clash.slice(0, 5).map(([a, b]) => `${plots[a].number} and ${plots[b].number}`).join(', ');
+    throw new SalesError(`These plots overlap: ${names}${clash.length > 5 ? ` and ${clash.length - 5} more` : ''}. Move a corner so they only touch.`);
+  }
+  const roads = [];
+  for (const [i, r] of (Array.isArray(input.roads) ? input.roads : []).slice(0, 100).entries()) {
+    const line = ptList(r?.line, `road ${i + 1}`, 2);
+    const width = num(r.width ?? ROAD, { min: 2, max: 60, label: `width of road ${i + 1}` });
+    for (const piece of bufferLine(line.map(pr.toXY), width)) roads.push(piece.map(pr.toLL));
+  }
+  let boundary;
+  if (input.boundary?.length) {
+    boundary = openRing(ptList(input.boundary, 'the boundary', 3));
+    if (selfIntersects(boundary.map(pr.toXY))) throw new SalesError('The boundary crosses itself');
+  }
+  const all = [...plots.flatMap((p) => p.polygon), ...roads.flat(), ...(boundary || [])];
+  const lons = all.map((p) => p[0]);
+  const lats = all.map((p) => p[1]);
+  const pad = 0.00002;
+  const [w, e, so, no] = [Math.min(...lons) - pad, Math.max(...lons) + pad, Math.min(...lats) - pad, Math.max(...lats) + pad];
+  for (const p of plots) delete p.xy;
+  return { plots, roads, boundary: boundary || [[w, so], [e, so], [e, no], [w, no]], center: [(w + e) / 2, (so + no) / 2] };
+}
+
 /** A stacking plan: the same units on every floor; higher floors cost a little more. */
 function stackSpec(s, input) {
   const floors = num(input.floors, { min: 1, max: 60, int: true, label: 'number of floors' });
@@ -204,7 +270,7 @@ export function buildProject(input = {}) {
     };
   }
   const kind = KINDS.includes(input.kind) ? input.kind : 'land';
-  const l = input.source === 'csv' ? landCsv(s, input.csv) : landLayout(s, input);
+  const l = input.source === 'csv' ? landCsv(s, input.csv) : input.source === 'draw' ? drawn(s, input) : landLayout(s, input);
   if (l.plots.length > MAX_UNITS) throw new SalesError(`Up to ${MAX_UNITS} plots per project`);
   if (kind === 'houses' || kind === 'commercial') {
     const fallback = kind === 'houses' ? 'house' : 'shop';

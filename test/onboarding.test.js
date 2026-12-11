@@ -93,3 +93,51 @@ test('sign-up refuses a taken address and weak passwords, and saves nothing', as
   const badLogo = await h.request(P, 'POST', '/api/platform/signup', { body: body({ company: { name: 'Logo (test)', slug: 'logoco' }, brand: { logoUrl: 'javascript:alert(1)' } }) });
   assert.equal(badLogo.status, 400);
 });
+
+// ---------------- plots drawn by hand on the map ----------------
+test('shapes: overlap, crossing and road widths in local metres', async () => {
+  const s = await import('../public/shapes.js');
+  const sq = (x, y, w = 10) => [[x, y], [x + w, y], [x + w, y + w], [x, y + w]];
+  assert.equal(s.area(sq(0, 0)), 100);
+  assert.equal(s.overlaps(sq(0, 0), sq(10, 0)), false); // sharing a side is fine
+  assert.equal(s.overlaps(sq(0, 0), sq(10, 10)), false); // sharing a corner is fine
+  assert.equal(s.overlaps(sq(0, 0), sq(5, 5)), true);
+  assert.equal(s.overlaps(sq(0, 0, 20), sq(5, 5, 2)), true); // one inside the other
+  assert.equal(s.selfIntersects([[0, 0], [10, 10], [10, 0], [0, 10]]), true); // a bow tie
+  assert.equal(s.selfIntersects(sq(0, 0)), false);
+  assert.deepEqual(s.findOverlaps([sq(0, 0), sq(10, 0), sq(5, 5), sq(40, 40)]), [[0, 2], [1, 2]]);
+  const [road] = s.bufferLine([[0, 0], [100, 0]], 8);
+  assert.equal(s.area(road), 108 * 8); // stretched by half the width at each end
+});
+
+test('draw: outlines drawn on the map are measured and checked by the server, then saved', async () => {
+  const { projector } = await import('../public/shapes.js');
+  const site = { name: 'Drawn Acres', location: 'Kangundo Road', county: 'Machakos', lat: -1.3, lon: 37.1 };
+  const pr = projector(site.lat, site.lon);
+  const sq = (x, y, w = 15, d = 30) => [[x, y], [x + w, y], [x + w, y + d], [x, y + d]].map(pr.toLL);
+  const plots = [0, 1, 2, 3].map((i) => ({ number: `DA00${i + 1}`, polygon: sq(i * 15, 0), price: 800000 }));
+  const body = { ...site, kind: 'land', source: 'draw', plots, roads: [{ line: [[-5, 35], [65, 35]].map(pr.toLL), width: 9 }] };
+  const ok = await h.request(P, 'POST', '/api/platform/preview', { body });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.plots.length, 4);
+  assert.equal(ok.body.project.roads.length, 1);
+
+  const overlap = await h.request(P, 'POST', '/api/platform/preview', { body: { ...body, plots: [...plots, { number: 'DA009', polygon: sq(20, 10), price: 800000 }] } });
+  assert.equal(overlap.status, 400);
+  assert.match(overlap.body.error, /These plots overlap: DA002 and DA009, DA003 and DA009/);
+  const bow = await h.request(P, 'POST', '/api/platform/preview', { body: { ...body, plots: [{ number: 'B1', polygon: [[0, 0], [10, 10], [10, 0], [0, 10]].map(pr.toLL), price: 900000 }] } });
+  assert.match(bow.body.error, /crosses itself/);
+  const twice = await h.request(P, 'POST', '/api/platform/preview', { body: { ...body, plots: [plots[0], { ...plots[1], number: 'DA001' }] } });
+  assert.match(twice.body.error, /used twice/);
+  const far = await h.request(P, 'POST', '/api/platform/preview', { body: { ...body, plots: [{ number: 'F1', polygon: sq(30000, 0), price: 900000 }] } });
+  assert.match(far.body.error, /20 km/);
+  assert.equal((await h.request(P, 'POST', '/api/platform/preview', { body: { ...body, plots: [] } })).status, 400);
+
+  const r = await h.request(P, 'POST', '/api/platform/signup', { body: {
+    company: { name: 'Drawn Acres Ltd (test)', slug: 'drawn-acres' }, owner: { name: 'D (test)', email: 'owner@drawn-acres.test', password: 'drawn-pass-123' }, brand: {}, project: body } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const proj = (await h.request('drawn-acres.localhost', 'GET', '/api/projects/drawn-acres')).body;
+  assert.deepEqual(proj.plots.map((x) => x.number), ['DA001', 'DA002', 'DA003', 'DA004']);
+  assert.ok(Math.abs(proj.plots[0].area_m2 - 450) < 1, String(proj.plots[0].area_m2)); // 15 × 30 m, measured on the server
+  assert.equal(proj.plots[0].size_label, '450 m²');
+});
