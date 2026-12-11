@@ -11,6 +11,10 @@ const DEBUG = params.get('debug') === '1';
 const tourId = params.get('tour') || '';
 const unitId = params.get('unit') || '';
 const inFrame = window.parent !== window;
+// Staff preview (from the Walk-throughs section): an unpublished capture, read with the staff session.
+// edit=1 also lets the editor pick spots in the photo and follow the room shown.
+const PREVIEW = params.get('preview') === '1';
+const EDIT = PREVIEW && params.get('edit') === '1';
 const deg = THREE.MathUtils.degToRad;
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: false, powerPreference: 'high-performance' });
@@ -170,6 +174,40 @@ async function showRoom(name, first = false) {
   markStation(r.name);
   buildHotspots();
   $('fade').classList.remove('on');
+  if (EDIT) parent.postMessage({ type: 'tour-room', room: r.name }, location.origin);
+}
+
+// ---------- editing (staff preview) ----------
+// A click (not a drag) on the photo tells the editor which direction it was: yaw and pitch in degrees, as hotspots use.
+if (EDIT) {
+  let down = null;
+  canvas.addEventListener('pointerdown', (e) => (down = { x: e.clientX, y: e.clientY }));
+  canvas.addEventListener('pointerup', (e) => {
+    if (!down || tour?.kind !== 'pano' || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+    const r = canvas.getBoundingClientRect();
+    raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+    const d = raycaster.ray.direction;
+    const yaw = THREE.MathUtils.radToDeg(Math.atan2(-d.x, -d.z));
+    const pitch = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)));
+    parent.postMessage({ type: 'tour-pick', room: room?.name, yaw: Math.round(yaw), pitch: Math.round(pitch) }, location.origin);
+  });
+  addEventListener('message', async (e) => {
+    if (e.origin !== location.origin || e.source !== parent || !tour) return;
+    const m = e.data || {};
+    if (m.type === 'tour-update' && Array.isArray(m.rooms)) {
+      const was = room;
+      tour.rooms = m.rooms;
+      renderChrome(lastBrand);
+      const now = tour.rooms.find((x) => x.name === was?.name);
+      if (!now || now.file !== was.file) await showRoom((now || tour.rooms[0]).name, !sphere.material.map);
+      else { room = now; buildHotspots(); markStation(now.name); }
+    } else if (m.type === 'tour-show') {
+      await showRoom(m.room);
+    } else if (m.type === 'tour-ask-view') {
+      const y = THREE.MathUtils.radToDeg(Math.atan2(Math.sin(view.yaw), Math.cos(view.yaw)));
+      parent.postMessage({ type: 'tour-view', room: room?.name, yaw: Math.round(y) }, location.origin);
+    }
+  });
 }
 
 function buildHotspots() {
@@ -201,10 +239,12 @@ function close() {
   else location.href = unit?.project ? `/?project=${encodeURIComponent(unit.project.id)}` : '/';
 }
 $('close').onclick = close;
+if (PREVIEW) $('close').hidden = true; // the staff preview sits inside the editor
 $('fullscreen').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
 if (!document.fullscreenEnabled) $('fullscreen').hidden = true;
 
 let unit = null;
+let lastBrand = {};
 function renderChrome(brand) {
   const t = tour;
   $('title').textContent = unit ? `${unit.project.kind === 'apartments' ? 'Apartment' : 'Plot'} ${unit.number}` : t.title;
@@ -212,8 +252,9 @@ function renderChrome(brand) {
   $('real').hidden = false;
   $('real').textContent = `● ${t.kind === 'splat' ? 'Real 3D capture' : 'Real 360° photos'}`;
   $('real').title = t.capture;
-  $('credit').textContent = t.credit;
+  $('credit').textContent = t.credit || '';
   if (t.creditUrl) $('credit').href = t.creditUrl;
+  else $('credit').removeAttribute('href');
   $('note').innerHTML = t.note ? esc(t.note) : '';
   const list = t.kind === 'splat' ? t.stations : t.rooms;
   $('stations').innerHTML = list.map((s) => `<button class="t-btn" data-station="${esc(s.name)}">${esc(s.name)}</button>`).join('');
@@ -288,10 +329,14 @@ renderer.setAnimationLoop(() => {
 (async () => {
   if (DEBUG) $('debug').hidden = false;
   const brand = await loadBrand();
+  lastBrand = brand;
   if (unitId) unit = await api(`/api/units/${encodeURIComponent(unitId)}`);
   const id = tourId || unit?.tour;
-  if (!/^[a-z0-9-]+$/.test(id || '')) throw new Error('No walk-through for this listing yet');
-  tour = await api(`/tours/${id}.json`);
+  if (!/^[a-z0-9_-]+$/.test(id || '')) throw new Error('No walk-through for this listing yet');
+  tour = PREVIEW
+    ? (await api(`/api/admin/captures/${id}`, { token: sessionStorage.getItem('kweli-staff') || '' })).manifest
+    : await api(`/api/tours/${id}`);
+  if (tour.kind === 'pano' && !tour.rooms?.length) throw new Error('Upload a 360° photo to see it here');
   document.title = `${tour.title} · walk-through`;
   renderChrome(brand);
   if (tour.kind === 'pano') $('progress').textContent = 'Loading the 360° photos…';

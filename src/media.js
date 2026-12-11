@@ -77,13 +77,13 @@ async function s3Request(method, key, body = Buffer.alloc(0), contentType) {
   return `${c.publicUrl}/${key}`;
 }
 
-/** Store one file for a company. Returns { key, url, bytes, contentType }. */
-export async function put(tenantId, buf, contentType, createdBy = '') {
+/** Store one file for a company. Returns { key, url, bytes, contentType }. maxBytes: larger only for checked uploads (360° photos). */
+export async function put(tenantId, buf, contentType, createdBy = '', { maxBytes = MAX_BYTES } = {}) {
   contentType = String(contentType || '').split(';')[0].trim().toLowerCase();
   const ext = TYPES[contentType];
   if (!ext) throw new SalesError('Upload a PNG, JPEG, WebP or SVG image');
   if (!Buffer.isBuffer(buf) || !buf.length) throw new SalesError('The file is empty');
-  if (buf.length > MAX_BYTES) throw new SalesError('Files can be up to 5 MB');
+  if (buf.length > maxBytes) throw new SalesError(`Files can be up to ${Math.round(maxBytes / 1048576)} MB`);
   if (!sniff(buf, contentType)) throw new SalesError("That file isn't the image type it says it is");
   // An SVG can carry script. Locally it is served sandboxed; a bucket can't promise that, so no SVG there.
   if (ext === 'svg' && store() === 's3') throw new SalesError('Upload the logo as a PNG, JPEG or WebP');

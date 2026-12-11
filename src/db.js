@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS plots (
   floor INTEGER,                                 -- apartments: 0 = ground
   unit_type TEXT NOT NULL DEFAULT '',
   aspect TEXT NOT NULL DEFAULT '',
-  tour TEXT NOT NULL DEFAULT '',                 -- id of the captured walk-through (public/tours/<id>.json)
+  tour TEXT NOT NULL DEFAULT '',                 -- id of the walk-through: a capture (see captures)
   rent_monthly INTEGER,                          -- apartments to let: KES a month (NULL = for sale)
   clik_listing TEXT NOT NULL DEFAULT '',
   clik_url TEXT NOT NULL DEFAULT '',
@@ -423,6 +423,29 @@ ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync_error TEXT NOT NULL DEFAULT
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync_warn TEXT NOT NULL DEFAULT '';   -- what Clik skipped (a media item, the return link)
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_synced_at TIMESTAMPTZ;
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_took_plot BOOLEAN NOT NULL DEFAULT false;   -- this Clik deal marked its plot sold/let
+
+-- Captures: a walk-through (360° photos, later 3D scans and drone sites) uploaded by staff, reviewed, then published.
+-- plots.tour holds a capture id. The demo tours shipped in public/tours/ become captures too (source 'builtin').
+CREATE TABLE IF NOT EXISTS captures (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  project_id TEXT,                               -- the project it belongs to ('' or NULL: any)
+  kind TEXT NOT NULL,                            -- pano | splat | drone_site
+  status TEXT NOT NULL DEFAULT 'uploading',      -- uploading | ready_for_review | published | archived
+  source TEXT NOT NULL DEFAULT 'upload',         -- upload | builtin
+  title TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT 'show',            -- show: a show unit of the same type | unit: this exact unit
+  captured_by TEXT NOT NULL DEFAULT '',          -- who took the photos (a person or a capture partner)
+  captured_on DATE,
+  manifest TEXT NOT NULL DEFAULT '{}',           -- JSON: what tour.html plays (rooms and hotspots, or a scan and stations)
+  checks TEXT NOT NULL DEFAULT '{}',             -- JSON: what the publisher confirmed (no faces, occupants agreed)
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  published_at TIMESTAMPTZ,
+  published_by TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (tenant_id, id)
+);
 
 CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (tenant_id, deal_id);

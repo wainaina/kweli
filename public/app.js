@@ -326,7 +326,7 @@ function renderApartmentSide(p) {
     <h3>Walk through the show apartments</h3>
     <div class="tourcards">${types.map((u) => `
       <button class="tourcard" data-tourtype="${esc(u.unit_type)}">
-        <span class="tc-play">▶</span><span><b>${esc(u.unit_type)}</b><br><span class="small muted">${esc(u.size_label.split('·')[1] || '')} · real ${u.tour === 'two-bed' ? '3D scan' : '360° photos'}</span></span>
+        <span class="tc-play">▶</span><span><b>${esc(u.unit_type)}</b><br><span class="small muted">${esc(u.size_label.split('·')[1] || '')} · real ${u.tour_kind === 'splat' ? '3D scan' : '360° photos'}</span></span>
       </button>`).join('')}</div>
     <div class="spread" style="margin-top:1rem"><h3 style="margin:0">${avail.length} apartments available</h3>
       <label class="small check" style="margin:0"><input type="checkbox" id="cutaway" ${state.floorCut != null ? 'checked' : ''}/> Cut away floors above</label></div>

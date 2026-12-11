@@ -1,6 +1,13 @@
 # Capture pipeline: from drone and phone footage to a 3D listing
 
-Status: plan, 2026-12-11. Nothing here is built yet.
+Status: plan, 2026-12-11. **Phases 1 and 2 are built** (`src/captures.js`, `public/admin-captures.js`,
+the Walk-throughs section of the staff portal, `test/captures.test.js`). Phases 3 to 5 are not.
+
+What phase 2 does differently from the design below: 360° photos are shrunk in the browser to at most
+5760 × 2880 (a few MB), then sent **through Kweli in 2 MB parts** with `Content-Range`, resumable after
+a dropped connection, and stored with the company's other media. Direct-to-bucket signed uploads are
+still the plan for phase 3, when phone videos and drone flights bring files of several GB. There is no
+`capture_jobs` table yet either: nothing needs a GPU worker until phase 3.
 
 ## Why
 

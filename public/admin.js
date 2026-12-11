@@ -1,9 +1,10 @@
 import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast, icon } from './common.js';
+import { renderCaptures } from './admin-captures.js';
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem('kweli-staff') || '';
-let tab = ['#settings', '#plan', '#activity', '#clik'].includes(location.hash) ? location.hash.slice(1) : 'pipeline';
+let tab = ['#settings', '#plan', '#activity', '#clik', '#captures'].includes(location.hash) ? location.hash.slice(1) : 'pipeline';
 let brand = {};
 let data = null;
 let me = null;
@@ -101,6 +102,7 @@ const SECTIONS = [
   { id: 'pipeline', label: 'Pipeline', icon: 'board' },
   { id: 'visits', label: 'Site visits', icon: 'calendar' },
   { id: 'arrears', label: 'Arrears', icon: 'alert' },
+  { id: 'captures', label: 'Walk-throughs', icon: 'camera' },
   { id: 'clik', label: 'Clik', icon: 'link', owner: true },
   { id: 'settings', label: 'Settings', icon: 'gear', owner: true },
   { id: 'plan', label: 'Plan and invoices', icon: 'card', owner: true },
@@ -187,6 +189,7 @@ function render() {
   else if (tab === 'plan') renderPlan();
   else if (tab === 'activity') renderActivity();
   else if (tab === 'clik') renderClik();
+  else if (tab === 'captures') renderCaptures({ token: () => token, canEdit, body: $('tabbody'), note: (t) => ($('tabnote').textContent = t) }).catch((e) => ($('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`));
   else renderArrears();
 }
 

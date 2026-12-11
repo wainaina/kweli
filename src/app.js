@@ -17,6 +17,7 @@ import * as audit from './audit.js';
 import * as billing from './billing.js';
 import * as domains from './domains.js';
 import * as media from './media.js';
+import * as captures from './captures.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -255,8 +256,13 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   app.get('/api/projects/:id', wrap(async (req) => {
     const p = await sales.getProject(db, req.tenant.id, req.params.id);
+    await captures.ensureBuiltins(req.tenant.id);
+    // A listing's walk-through shows only once it is published; tour_kind says which viewer it opens.
     const plots = (await db.all(
-      'SELECT id, number, size_label, area_m2, price, rent_monthly, nightly_rate, property_type, polygon, frontage, status, floor, unit_type, aspect, tour FROM plots WHERE tenant_id = ? AND project_id = ? ORDER BY number',
+      `SELECT pl.id, pl.number, pl.size_label, pl.area_m2, pl.price, pl.rent_monthly, pl.nightly_rate, pl.property_type, pl.polygon, pl.frontage, pl.status,
+         pl.floor, pl.unit_type, pl.aspect, CASE WHEN c.id IS NULL THEN '' ELSE pl.tour END AS tour, COALESCE(c.kind, '') AS tour_kind
+       FROM plots pl LEFT JOIN captures c ON c.tenant_id = pl.tenant_id AND c.id = pl.tour AND c.status = 'published'
+       WHERE pl.tenant_id = ? AND pl.project_id = ? ORDER BY pl.number`,
       [req.tenant.id, p.id],
     )).map((x) => ({ ...x, polygon: JSON.parse(x.polygon), status: x.status === 'held' ? 'reserved' : x.status }));
     return { ...p, plots };
@@ -272,6 +278,9 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       project: { id: p.id, name: p.name, location: p.location, kind: p.kind, deposit_pct: p.deposit_pct, booking_fee: p.booking_fee, completion: p.completion },
     };
   }));
+
+  // A published walk-through (what tour.html plays).
+  app.get('/api/tours/:id', wrap((req) => captures.publicManifest(req.tenant.id, req.params.id)));
 
   app.get('/api/quote', wrap(async (req) => {
     const plot = await sales.getPlot(db, req.tenant.id, req.query.plotId);
@@ -600,6 +609,45 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return r;
   }));
 
+  // Walk-throughs (captures): sales and owners make, review and publish them; viewers can look.
+  app.get('/api/admin/captures', wrap((req) => captures.list(req.tenant.id)));
+  app.post('/api/admin/captures', wrap(async (req) => {
+    const r = await captures.create(req.tenant.id, req.body, req.user.email);
+    await audit.fromReq(req, 'capture.create', r.capture.id, { kind: r.capture.kind, title: r.capture.title });
+    return r;
+  }));
+  app.get('/api/admin/captures/:id', wrap((req) => captures.get(req.tenant.id, req.params.id)));
+  app.patch('/api/admin/captures/:id', wrap((req) => captures.update(req.tenant.id, req.params.id, req.body)));
+  app.post('/api/admin/captures/:id/publish', wrap(async (req) => {
+    const r = await captures.publish(req.tenant.id, req.params.id, req.body, req.user.email);
+    await audit.fromReq(req, 'capture.publish', r.capture.id, { rooms: r.capture.rooms });
+    return r;
+  }));
+  app.post('/api/admin/captures/:id/unpublish', wrap(async (req) => {
+    const r = await captures.unpublish(req.tenant.id, req.params.id);
+    await audit.fromReq(req, 'capture.unpublish', r.capture.id);
+    return r;
+  }));
+  app.post('/api/admin/captures/:id/archive', wrap(async (req) => {
+    const r = await captures.archive(req.tenant.id, req.params.id);
+    await audit.fromReq(req, 'capture.archive', req.params.id);
+    return r;
+  }));
+  app.put('/api/admin/captures/:id/units', wrap(async (req) => {
+    const r = await captures.assign(req.tenant.id, req.params.id, req.body?.plotIds);
+    await audit.fromReq(req, 'capture.assign', r.capture.id, { units: r.capture.usedBy.map((u) => u.number) });
+    return r;
+  }));
+  // A 360° photo in parts (Content-Range), so an upload can carry on after a dropped connection.
+  app.get('/api/admin/captures/:id/uploads/:upload', wrap((req) => captures.received(req.tenant.id, req.params.id, req.params.upload)));
+  app.put('/api/admin/captures/:id/uploads/:upload', limit('capture-part', 600, 60000),
+    express.raw({ type: () => true, limit: captures.PART_MAX_BYTES + 1024 }), wrap(async (req) => {
+      const r = await captures.putPart(req.tenant.id, req.params.id, req.params.upload, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
+        captures.parseRange(req.get('content-range')), req.get('content-type'), req.user.email);
+      if (r.done) await audit.fromReq(req, 'capture.upload', req.params.id, { key: r.key, width: r.width });
+      return r;
+    }));
+
   // The company's activity log (owner).
   app.get('/api/admin/audit', wrap((req) => audit.list({ tenantId: req.tenant.id, before: req.query.before, action: req.query.action })));
 
@@ -618,7 +666,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (!file) return res.status(404).type('text').send('Not found');
     res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
     res.type(media.CONTENT_TYPE[req.params.file.split('.').pop()]);
-    res.sendFile(file, { maxAge: '30d', immutable: true }, (e) => e && !res.headersSent && res.status(404).type('text').send('Not found'));
+    // dotfiles: the name is checked in media.localFile; this only lets the media folder sit under a dot folder (.claude worktrees).
+    res.sendFile(file, { maxAge: '30d', immutable: true, dotfiles: 'allow' }, (e) => e && !res.headersSent && res.status(404).type('text').send('Not found'));
   });
   // A suspended or unknown tenant's pages say so plainly instead of loading a broken site.
   app.use((req, res, next) => {
