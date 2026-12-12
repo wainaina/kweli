@@ -4,6 +4,7 @@
 // 3D scans: upload a phone video the same way; a processing computer turns it into a scan (the page
 // follows its progress), then staff name the spots buyers jump between, check and publish.
 import { api, esc, toast } from './common.js';
+import { filterBar, matchesText } from './filters.js';
 
 const LABEL = { pano: '360° photos', splat: '3D scan', drone_site: 'Drone site' };
 const STATUS = { uploading: ['Add photos', 'b-muted'], queued: ['Waiting', 'b-info'], processing: ['Processing', 'b-info'], failed: ['Failed', 'b-warn'], ready_for_review: ['In review', 'b-warn'], published: ['Published', 'b-ok'], archived: ['Archived', 'b-muted'] };
@@ -36,7 +37,20 @@ export async function renderCaptures(c, openId = '') {
   ctx.body.innerHTML = `
     ${ctx.canEdit() ? `<div class="row" style="margin-bottom:1rem;flex-wrap:wrap"><button class="btn btn-sm" id="cap-new">New 360° photo tour</button>
       <button class="btn btn-sm" id="cap-new-scan">New 3D scan from a video</button></div>` : ''}
-    ${list.length ? `<div class="cap-grid">${list.map((x) => `
+    ${list.length ? '<div id="fbar"></div><div id="fres"></div>' : ''}
+    ${!list.length ? '<div class="card"><h3 style="margin-top:0">Show buyers inside your homes</h3><p class="muted">Take 360° photos of each room with a 360° camera, upload them here, and link the rooms. Buyers then walk through from the listing.</p></div>' : ''}`;
+  if (list.length) {
+    const bar = filterBar($('fbar'), 'captures', [
+      { key: 'q', type: 'search', label: 'Search', placeholder: 'Search name or unit number' },
+      { key: 'kind', type: 'select', label: 'Kind', all: 'Every kind', options: Object.entries(LABEL).filter(([k]) => list.some((x) => x.kind === k)) },
+      { key: 'status', type: 'select', label: 'Status', all: 'Any status', options: Object.entries(STATUS).filter(([k]) => list.some((x) => x.status === k)).map(([k, [l]]) => [k, l]) },
+      { key: 'used', type: 'select', label: 'On listings', all: 'On listings or not', options: [['yes', 'On a listing'], ['no', 'Not on any listing']] },
+    ], draw);
+    function draw(f) {
+      const rows = list.filter((x) => matchesText(f.q, x.title, ...x.usedBy.map((u) => u.number)) && (!f.kind || x.kind === f.kind) && (!f.status || x.status === f.status)
+        && (!f.used || (f.used === 'yes' ? x.usedBy.length > 0 : !x.usedBy.length)));
+      bar.count(rows.length, list.length, 'walk-throughs');
+      $('fres').innerHTML = rows.length ? `<div class="cap-grid">${rows.map((x) => `
       <button class="cap-card" data-cap="${esc(x.id)}">
         <span class="cap-thumb"${x.preview ? ` style="background-image:url('${esc(x.preview)}')"` : ''}>${x.preview ? '' : `<span class="xs muted">${x.kind === 'pano' ? 'No photos yet' : esc(LABEL[x.kind] || '')}</span>`}</span>
         <span class="cap-body">
@@ -44,9 +58,11 @@ export async function renderCaptures(c, openId = '') {
           <span class="small muted">${esc(LABEL[x.kind] || x.kind)} · ${x.kind === 'splat' ? (x.stations ? `${x.stations} spots` : 'from a phone video') : `${x.rooms} room${x.rooms === 1 ? '' : 's'}`}${x.source === 'builtin' ? ' · Kweli demo' : ''}</span>
           <span class="small">${x.usedBy.length ? `On ${x.usedBy.length} listing${x.usedBy.length === 1 ? '' : 's'}: ${esc(x.usedBy.slice(0, 6).map((u) => u.number).join(', '))}${x.usedBy.length > 6 ? '…' : ''}` : '<span class="muted">Not on any listing</span>'}</span>
         </span>
-      </button>`).join('')}</div>`
-    : '<div class="card"><h3 style="margin-top:0">Show buyers inside your homes</h3><p class="muted">Take 360° photos of each room with a 360° camera, upload them here, and link the rooms. Buyers then walk through from the listing.</p></div>'}`;
-  ctx.body.querySelectorAll('[data-cap]').forEach((b) => (b.onclick = () => openEditor(b.dataset.cap)));
+      </button>`).join('')}</div>` : '<div class="card muted">No walk-throughs match these filters.</div>';
+      $('fres').querySelectorAll('[data-cap]').forEach((b) => (b.onclick = () => openEditor(b.dataset.cap)));
+    }
+    draw(bar.filters);
+  }
   if ($('cap-new')) $('cap-new').onclick = () => newCapture('pano');
   if ($('cap-new-scan')) $('cap-new-scan').onclick = () => newCapture('splat');
 }

@@ -115,12 +115,12 @@ export async function saveShare(tenantId, projectId, body = {}) {
 
 /** Staff panel: every project's page, how it previews, and where its leads came from lately. */
 export async function overview(tenantId, base) {
-  const projects = await db.all('SELECT id FROM projects WHERE tenant_id = ? ORDER BY seq', [tenantId]);
+  const projects = await db.all('SELECT id, kind FROM projects WHERE tenant_id = ? ORDER BY seq', [tenantId]);
   const out = [];
-  for (const { id } of projects) {
+  for (const { id, kind } of projects) {
     const l = await listing(tenantId, id);
     out.push({
-      id, name: l.project.name, url: `${base}/p/${encodeURIComponent(id)}`, title: l.title, description: l.description,
+      id, kind, name: l.project.name, location: l.project.location, url: `${base}/p/${encodeURIComponent(id)}`, title: l.title, description: l.description,
       image: abs(base, l.image), picture: l.picture, share: l.share, card: l.card, cardKey: l.cardKey, cardFresh: l.cardFresh,
       units: l.plots.map((u) => ({ number: u.number, status: u.status, url: `${base}/p/${encodeURIComponent(id)}/${encodeURIComponent(u.number)}` })),
     });

@@ -6,6 +6,7 @@ import { renderReports } from './admin-reports.js';
 import { renderMessages, messageBox } from './admin-messages.js';
 import { changeBox, changeRows, wireDecisions } from './admin-changes.js';
 import { renderLettings } from './admin-lettings.js';
+import { filterBar, filtersFor, optionsOf, matchesText, inDates, typeOf, PROPERTY_TYPES } from './filters.js';
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -182,7 +183,12 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && document.body.classList.contains('nav-open')) { setDrawer(false); $('navtoggle').focus(); }
 });
 
+// Each time a page is drawn it gets a new number; a slow answer for a page no longer shown is dropped.
+let renderSeq = 0;
+const stillOn = (seq) => seq === renderSeq;
+
 function render() {
+  renderSeq++;
   $('page').innerHTML = `
     ${data.mpesaMode === 'simulate' ? '<p class="banner" style="border-radius:8px">M-Pesa is in simulation mode: payments are not real.</p>' : ''}
     <div class="spread section-head">
@@ -226,22 +232,45 @@ function card(d) {
   </button>`;
 }
 
+/** Fields shared by the pages that list deals: search, project, property type and who has the lead. */
+const dealFields = (rows, extra = []) => [
+  { key: 'q', type: 'search', label: 'Search', placeholder: 'Search name, phone, reference or unit' },
+  { key: 'project', type: 'select', label: 'Project', all: 'All projects', options: optionsOf(rows, (d) => d.project) },
+  { key: 'type', type: 'select', label: 'Property type', all: 'All property types', options: PROPERTY_TYPES.filter(([k]) => rows.some((d) => typeOf(d.kind) === k)) },
+  { key: 'who', type: 'select', label: 'Assigned to', all: 'Anyone', options: [...optionsOf(rows, (d) => d.assignee), ...(rows.some((d) => !d.assignee) ? [['-', 'Not assigned']] : [])] },
+  ...extra,
+];
+const dealMatches = (d, f) => matchesText(f.q, d.customer, d.name, d.phone, d.ref, d.project, d.plot, d.pickup)
+  && (!f.project || d.project === f.project) && (!f.type || typeOf(d.kind) === f.type)
+  && (!f.who || (f.who === '-' ? !d.assignee : d.assignee === f.who));
+
 function renderBoard() {
-  $('tabbody').innerHTML = `<div class="board">${data.stages
-    .map((s) => {
-      const ds = data.deals.filter((d) => d.stage === s.id);
-      return `<section class="col" aria-label="${esc(s.label)}"><h4><span>${esc(s.label)}</span><span class="pill">${ds.length}</span></h4>${ds.map(card).join('') || '<p class="xs muted" style="text-align:center;margin:1.2rem 0">None</p>'}</section>`;
-    })
-    .join('')}</div>`;
-  document.querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
+  $('tabbody').innerHTML = '<div id="fbar"></div><div id="fres"></div>';
+  const bar = filterBar($('fbar'), 'pipeline', dealFields(data.deals, [
+    { key: 'source', type: 'select', label: 'Came from', all: 'Any source', options: optionsOf(data.deals, (d) => d.cameFrom) },
+    { key: 'flag', type: 'select', label: 'Needs', all: 'Everything', options: [['behind', 'Behind on payments'], ['call', 'Call due'], ['clik', 'On Clik']] },
+  ]), draw);
+  function draw(f) {
+    const today = localDay();
+    const rows = data.deals.filter((d) => dealMatches(d, f) && (!f.source || d.cameFrom === f.source)
+      && (!f.flag || (f.flag === 'behind' ? d.arrears > 0 : f.flag === 'call' ? d.follow_up_on && d.follow_up_on <= today : !!d.clik)));
+    bar.count(rows.length, data.deals.length, 'deals');
+    $('fres').innerHTML = `<div class="board">${data.stages
+      .map((s) => {
+        const ds = rows.filter((d) => d.stage === s.id);
+        return `<section class="col" aria-label="${esc(s.label)}"><h4><span>${esc(s.label)}</span><span class="pill">${ds.length}</span></h4>${ds.map(card).join('') || '<p class="xs muted" style="text-align:center;margin:1.2rem 0">None</p>'}</section>`;
+      })
+      .join('')}</div>`;
+    $('fres').querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
+  }
+  draw(bar.filters);
 }
 
 // Follow-ups: calls to make, overdue first. "Only mine" shows the leads assigned to me.
-let onlyMine = false;
 /** Today as YYYY-MM-DD where the user is (not UTC). */
 const localDay = () => { const n = new Date(); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; };
 async function renderFollowUps() {
-  const [rows, waiting, priv] = await Promise.all([call(`/api/admin/follow-ups?days=14${onlyMine ? '&mine=1' : ''}`), call('/api/admin/changes?status=pending').catch(() => []), call('/api/admin/privacy').catch(() => [])]);
+  const [all, waiting, priv] = await Promise.all([call('/api/admin/follow-ups?days=60'), call('/api/admin/changes?status=pending').catch(() => []), call('/api/admin/privacy').catch(() => [])]);
   const openPriv = priv.filter((r) => r.status === 'open');
   const today = localDay();
   const due = (d) => String(d).slice(0, 10);
@@ -249,14 +278,25 @@ async function renderFollowUps() {
     <div class="card"><table><tbody>${list.map((r) => `<tr><td style="width:7rem">${esc(date(due(r.follow_up_on)))}</td><td><b>${esc(r.customer)}</b><br><span class="small muted">${esc(r.project)}${r.plot ? ` · ${esc(r.plot)}` : ''}</span></td>
       <td class="small">${esc(r.follow_up_note || '')}</td><td class="small">${esc(r.assignee || 'Not assigned')}</td>
       <td>${String(r.phone).startsWith('clik:') ? '' : `<a class="btn btn-ghost btn-sm" href="tel:+${esc(r.phone)}">Call</a>`} <button class="btn btn-ghost btn-sm" data-deal="${r.id}">Open</button></td></tr>`).join('')}</tbody></table></div>` : '');
-  $('tabbody').innerHTML = `<label class="small check" style="margin:0 0 .4rem"><input type="checkbox" id="fu-mine" ${onlyMine ? 'checked' : ''}/> Only leads assigned to me</label>
-    ${waiting.length ? `<h3 style="margin:1rem 0 .4rem">Changes waiting for an owner <span class="muted small">${waiting.length}</span></h3><div class="card"><table><tbody>${changeRows(waiting, { isOwner: me?.role === 'owner', showDeal: true })}</tbody></table></div>` : ''}
+  $('tabbody').innerHTML = `${waiting.length ? `<h3 style="margin:1rem 0 .4rem">Changes waiting for an owner <span class="muted small">${waiting.length}</span></h3><div class="card"><table><tbody>${changeRows(waiting, { isOwner: me?.role === 'owner', showDeal: true })}</tbody></table></div>` : ''}
     ${openPriv.length ? `<h3 style="margin:1rem 0 .4rem">Requests to delete details <span class="muted small">${openPriv.length}</span></h3><div class="card"><table><tbody>${openPriv.map((r) => `<tr><td class="small">${esc(date(r.created_at))}</td><td><b>${esc(r.customer)}</b>${r.note ? `<div class="xs muted">“${esc(r.note)}”</div>` : ''}</td>
       <td class="small">${r.live ? 'Has a sale under way: keep the details until it is finished, and tell them so.' : 'No sale under way.'}</td>
       <td>${me?.role === 'owner' ? `${r.live ? '' : `<button class="btn btn-sm" data-erase="${r.id}">Delete their details</button> `}<button class="btn btn-ghost btn-sm" data-pclose="${r.id}">Close</button>` : '<span class="xs muted">For an owner</span>'}</td></tr>`).join('')}</tbody></table></div>` : ''}
-    ${group('Overdue', rows.filter((r) => due(r.follow_up_on) < today))}${group('Today', rows.filter((r) => due(r.follow_up_on) === today))}${group('Coming up', rows.filter((r) => due(r.follow_up_on) > today))}
-    ${rows.length || waiting.length || openPriv.length ? '' : '<div class="card muted">No follow-ups in the next two weeks. Set one on any lead from the pipeline.</div>'}`;
-  $('fu-mine').onchange = (e) => { onlyMine = e.target.checked; renderFollowUps(); };
+    <div id="fbar" style="margin-top:1rem"></div><div id="fres"></div>`;
+  const bar = filterBar($('fbar'), 'followups', dealFields(all, [
+    { key: 'when', type: 'select', label: 'When', all: false, options: [['14', 'Overdue and next 2 weeks'], ['due', 'Overdue and today'], ['7', 'Overdue and next 7 days'], ['60', 'Overdue and next 60 days']] },
+    { key: 'mine', type: 'check', label: 'Only leads assigned to me' },
+  ]), draw, { when: '14' });
+  function draw(f) {
+    const until = f.when === 'due' ? today : (() => { const n = new Date(); n.setDate(n.getDate() + Number(f.when || 14)); return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`; })();
+    const rows = all.filter((r) => due(r.follow_up_on) <= until && dealMatches(r, f) && (!f.mine || r.assigned_to === me?.id));
+    bar.count(rows.length, all.filter((r) => due(r.follow_up_on) <= until).length, 'calls');
+    $('fres').innerHTML = `${group('Overdue', rows.filter((r) => due(r.follow_up_on) < today))}${group('Today', rows.filter((r) => due(r.follow_up_on) === today))}${group('Coming up', rows.filter((r) => due(r.follow_up_on) > today))}
+      ${rows.length ? '' : `<div class="card muted">${all.length ? 'No calls match these filters.' : 'No follow-ups coming up. Set one on any lead from the pipeline.'}</div>`}`;
+    $('fres').querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
+    $('tabnote').textContent = `${rows.filter((r) => due(r.follow_up_on) <= today).length} due`;
+  }
+  draw(bar.filters);
   wireDecisions($('tabbody'), { token: () => token, after: () => renderFollowUps() });
   document.querySelectorAll('[data-erase]').forEach((b) => (b.onclick = async () => {
     if (!confirm("Delete this buyer's name, phone, email and messages? Payment records stay, without their name. This can't be undone.")) return;
@@ -267,28 +307,84 @@ async function renderFollowUps() {
     if (outcome === null) return;
     try { await call(`/api/admin/privacy/${b.dataset.pclose}/close`, { method: 'POST', body: { outcome } }); renderFollowUps(); } catch (e) { toast(e.message, 'error'); }
   }));
-  document.querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
-  $('tabnote').textContent = `${rows.filter((r) => due(r.follow_up_on) <= today).length} due`;
+  $('tabbody').querySelectorAll('[data-deal]:not(#fres [data-deal])').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
 }
 
 let team = null;
+const VISIT_STATUS = { booked: 'Booked', attended: 'Attended', no_show: "Didn't come", cancelled: 'Cancelled' };
 async function renderVisits() {
-  const visits = await call('/api/admin/site-visits');
-  $('tabbody').innerHTML = `<div class="card"><table>
-    <thead><tr><th>Date</th><th>Pickup</th><th>Name</th><th>Phone</th><th>Estate</th><th>Status</th><th></th></tr></thead>
-    <tbody>${visits.length ? visits.map((v) => `<tr><td>${esc(date(v.visit_date))}</td><td>${esc(v.pickup)}</td><td>${esc(v.name)}</td>
-      <td><a href="tel:+${esc(v.phone)}">+${esc(v.phone)}</a></td><td>${esc(v.project)}</td><td>${esc(v.status)}</td>
-      <td><button class="btn btn-ghost btn-sm" data-deal="${v.deal_id}">Open</button></td></tr>`).join('') : '<tr><td colspan="7" class="muted">No visits booked</td></tr>'}</tbody></table></div>`;
-  document.querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
+  const seq = renderSeq;
+  $('tabbody').innerHTML = '<div id="fbar"></div><div id="fres"></div>';
+  let visits = [];
+  let fetchedFrom = null;
+  let loading = 0;
+  const fields = () => [
+    { key: 'q', type: 'search', label: 'Search', placeholder: 'Search name, phone, reference or pickup' },
+    { key: 'project', type: 'select', label: 'Estate', all: 'All estates', options: optionsOf(visits, (v) => v.project) },
+    { key: 'type', type: 'select', label: 'Property type', all: 'All property types', options: PROPERTY_TYPES.filter(([k]) => visits.some((v) => typeOf(v.kind) === k)) },
+    { key: 'pickup', type: 'select', label: 'Pickup', all: 'Any pickup', options: optionsOf(visits, (v) => v.pickup) },
+    { key: 'status', type: 'select', label: 'Status', all: 'Any status', options: optionsOf(visits, (v) => v.status).map(([k]) => [k, VISIT_STATUS[k] || k]) },
+    { key: 'from', type: 'date', label: 'From' },
+    { key: 'to', type: 'date', label: 'To' },
+  ];
+  // Visits from a week ago unless an earlier "From" day is picked; then those are loaded too.
+  // A date still being typed (year 0002, 0020…) is not a day to load from. Returns false when a newer load overtook this one.
+  const load = async (from) => {
+    const want = /^(19|20)\d\d-\d\d-\d\d$/.test(from || '') ? from : '';
+    if (fetchedFrom === want) return true;
+    const mine = ++loading;
+    const rows = await call(`/api/admin/site-visits${want ? `?from=${encodeURIComponent(want)}` : ''}`);
+    if (mine !== loading || !stillOn(seq)) return false;
+    visits = rows.sort((a, b) => String(a.visit_date).localeCompare(String(b.visit_date)) || String(a.pickup).localeCompare(String(b.pickup)));
+    fetchedFrom = want;
+    return true;
+  };
+  const mount = () => filterBar($('fbar'), 'visits', fields(), async (f) => {
+    const before = fetchedFrom;
+    if (!(await load(f.from))) return;
+    if (fetchedFrom !== before) {
+      // New visits may bring new estates or pickups: redraw the bar, keeping the box being typed in.
+      const at = document.activeElement?.dataset?.f;
+      bar = mount();
+      if (at) $('fbar').querySelector(`[data-f="${at}"]`)?.focus();
+    }
+    draw(f);
+  });
+  await load(filtersFor('visits').from);
+  if (!stillOn(seq)) return;
+  let bar = mount();
+  function draw(f) {
+    const rows = visits.filter((v) => matchesText(f.q, v.name, v.phone, v.ref, v.pickup, v.project) && (!f.project || v.project === f.project)
+      && (!f.type || typeOf(v.kind) === f.type) && (!f.pickup || v.pickup === f.pickup) && (!f.status || v.status === f.status) && inDates(v.visit_date, f.from, f.to));
+    bar.count(rows.length, visits.length, visits.length >= 2000 ? 'visits (the newest 2,000)' : 'visits');
+    $('fres').innerHTML = `<div class="card"><table>
+      <thead><tr><th>Date</th><th>Pickup</th><th>Name</th><th>Phone</th><th>Estate</th><th>Status</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map((v) => `<tr><td>${esc(date(v.visit_date))}</td><td>${esc(v.pickup)}</td><td>${esc(v.name)}</td>
+        <td><a href="tel:+${esc(v.phone)}">+${esc(v.phone)}</a></td><td>${esc(v.project)}</td><td>${esc(VISIT_STATUS[v.status] || v.status)}</td>
+        <td><button class="btn btn-ghost btn-sm" data-deal="${v.deal_id}">Open</button></td></tr>`).join('') : `<tr><td colspan="7" class="muted">${visits.length ? 'No visits match these filters.' : 'No visits booked'}</td></tr>`}</tbody></table></div>`;
+    $('fres').querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
+  }
+  draw(bar.filters);
 }
 
 function renderArrears() {
-  const rows = data.deals.filter((d) => d.arrears > 0).sort((a, b) => b.arrears - a.arrears);
-  $('tabbody').innerHTML = `<div class="card"><table>
-    <thead><tr><th>Buyer</th><th>Phone</th><th>Unit</th><th class="num">Overdue</th><th class="num">Paid</th><th></th></tr></thead>
-    <tbody>${rows.length ? rows.map((d) => `<tr><td>${esc(d.customer)}</td><td><a href="tel:+${esc(d.phone)}">+${esc(d.phone)}</a></td><td>${esc(d.project)} ${esc(d.plot)}</td>
-      <td class="num st-overdue">${esc(kes(d.arrears))}</td><td class="num">${esc(kes(d.paid))}</td><td><button class="btn btn-ghost btn-sm" data-deal="${d.id}">Open</button></td></tr>`).join('') : '<tr><td colspan="6" class="muted">No one is behind on payments.</td></tr>'}</tbody></table></div>`;
-  document.querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
+  const all = data.deals.filter((d) => d.arrears > 0).sort((a, b) => b.arrears - a.arrears);
+  $('tabbody').innerHTML = '<div id="fbar"></div><div id="fres"></div>';
+  const bar = filterBar($('fbar'), 'arrears', dealFields(all, [
+    { key: 'min', type: 'select', label: 'Overdue', all: 'Any amount', options: [['50000', 'Over KES 50,000'], ['200000', 'Over KES 200,000'], ['1000000', 'Over KES 1,000,000']] },
+  ]), draw);
+  function draw(f) {
+    const rows = all.filter((d) => dealMatches(d, f) && (!f.min || d.arrears > Number(f.min)));
+    bar.count(rows.length, all.length, 'buyers behind');
+    $('tabnote').textContent = rows.length ? `${kes(rows.reduce((n, d) => n + d.arrears, 0))} overdue` : '';
+    $('fres').innerHTML = `<div class="card"><table>
+      <thead><tr><th>Buyer</th><th>Phone</th><th>Unit</th><th>Assigned to</th><th class="num">Overdue</th><th class="num">Paid</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map((d) => `<tr><td>${esc(d.customer)}<div class="xs muted">${esc(d.ref)}</div></td><td><a href="tel:+${esc(d.phone)}">+${esc(d.phone)}</a></td><td>${esc(d.project)} ${esc(d.plot)}</td>
+        <td class="small">${esc(d.assignee || 'Not assigned')}</td><td class="num st-overdue">${esc(kes(d.arrears))}</td><td class="num">${esc(kes(d.paid))}</td><td><button class="btn btn-ghost btn-sm" data-deal="${d.id}">Open</button></td></tr>`).join('')
+        : `<tr><td colspan="7" class="muted">${all.length ? 'No one matches these filters.' : 'No one is behind on payments.'}</td></tr>`}</tbody></table></div>`;
+    $('fres').querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => openDeal(b.dataset.deal)));
+  }
+  draw(bar.filters);
 }
 
 const NEXT_ACTIONS = {
@@ -901,13 +997,27 @@ async function renderPlan() {
     </section>
     <section class="card" style="grid-column:1/-1">
       <h3>Invoices</h3>
-      ${b.invoices.length ? `<table><thead><tr><th>Number</th><th>Period</th><th>Plan</th><th class="num">Amount</th><th>Due</th><th>Status</th></tr></thead><tbody>
-      ${b.invoices.map((i) => `<tr><td>${esc(i.number)}</td><td>${esc(date(i.period_start))} to ${esc(date(i.period_end))}</td><td>${esc(i.plan)}</td>
-        <td class="num">${esc(kes(i.amount))}</td><td>${esc(date(i.due_at))}</td>
-        <td><span class="badge ${i.status === 'paid' ? 'b-available' : i.status === 'open' ? 'b-reserved' : 'b-not_for_sale'}">${esc(i.status)}</span>${i.paid_ref ? ` <span class="small muted">${esc(i.paid_ref)}</span>` : ''}</td></tr>`).join('')}
-      </tbody></table>` : '<p class="small muted">No invoices yet.</p>'}
+      ${b.invoices.length ? `<div id="invbar"></div><div id="invres"></div>` : '<p class="small muted">No invoices yet.</p>'}
       <p class="small"><b>How to pay:</b> ${esc(b.payTo)}</p>
     </section></div>`;
+  const invoiceRows = (list) => `<div style="overflow-x:auto"><table><thead><tr><th>Number</th><th>Period</th><th>Plan</th><th class="num">Amount</th><th>Due</th><th>Status</th></tr></thead><tbody>
+      ${list.map((i) => `<tr><td>${esc(i.number)}</td><td>${esc(date(i.period_start))} to ${esc(date(i.period_end))}</td><td>${esc(i.plan)}</td>
+        <td class="num">${esc(kes(i.amount))}</td><td>${esc(date(i.due_at))}</td>
+        <td><span class="badge ${i.status === 'paid' ? 'b-available' : i.status === 'open' ? 'b-reserved' : 'b-not_for_sale'}">${esc(i.status)}</span>${i.paid_ref ? ` <span class="small muted">${esc(i.paid_ref)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No invoices match these filters.</td></tr>'}
+      </tbody></table></div>`;
+  if (b.invoices.length) {
+    const bar = filterBar($('invbar'), 'invoices', [
+      { key: 'q', type: 'search', label: 'Search', placeholder: 'Search invoice number or payment reference' },
+      { key: 'status', type: 'select', label: 'Status', all: 'Any status', options: optionsOf(b.invoices, (i) => i.status) },
+      { key: 'year', type: 'select', label: 'Year', all: 'Any year', options: optionsOf(b.invoices, (i) => String(i.period_start).slice(0, 4)).reverse() },
+    ], draw);
+    function draw(f) {
+      const list = b.invoices.filter((i) => matchesText(f.q, i.number, i.paid_ref, i.plan) && (!f.status || i.status === f.status) && (!f.year || String(i.period_start).startsWith(f.year)));
+      bar.count(list.length, b.invoices.length, 'invoices');
+      $('invres').innerHTML = invoiceRows(list);
+    }
+    draw(bar.filters);
+  }
   document.querySelectorAll('[data-plan]').forEach((btn) => (btn.onclick = async () => {
     try {
       await call('/api/admin/billing/plan', { method: 'PUT', body: { plan: btn.dataset.plan } });
@@ -930,16 +1040,38 @@ const ACTION_WORDS = {
   'billing.invoice': 'Invoice issued', 'billing.paid': 'Invoice paid', 'billing.plan': 'Changed plan', 'billing.state': 'Billing status changed', 'billing.void': 'Invoice cancelled',
   'tenant.create': 'Company created', 'tenant.suspend': 'Site paused', 'tenant.resume': 'Site resumed',
 };
+const ACTION_GROUPS = [['staff.', 'Sign-ins and team'], ['deal.', 'Deals and payments'], ['brand.', 'Brand and settings'], ['media.', 'Files'], ['domain.', 'Domains'], ['clik.', 'Clik'], ['billing.', 'Plan and invoices'], ['tenant.', 'Company']];
+let activityFilters = null;
+let activitySeq = 0;
 async function renderActivity(before = null) {
-  const rows = await call(`/api/admin/audit${before ? `?before=${before}` : ''}`);
+  if (!before) {
+    $('tabbody').innerHTML = '<div id="fbar"></div><div id="fres"></div>';
+    const bar = filterBar($('fbar'), 'activity', [
+      { key: 'q', type: 'search', label: 'Search', placeholder: 'Search who, what or on what' },
+      { key: 'action', type: 'select', label: 'Kind', all: 'Everything', options: ACTION_GROUPS },
+      { key: 'from', type: 'date', label: 'From' },
+      { key: 'to', type: 'date', label: 'To' },
+    ], () => loadActivity(null));
+    activityFilters = bar;
+  }
+  return loadActivity(before);
+}
+async function loadActivity(before) {
+  const f = activityFilters.filters;
+  const page = renderSeq;
+  const seq = ++activitySeq;
+  const qs = new URLSearchParams(Object.entries({ before: before || '', q: f.q || '', action: f.action || '', from: f.from || '', to: f.to || '' }).filter(([, v]) => v));
+  const rows = await call(`/api/admin/audit${qs.size ? `?${qs}` : ''}`);
+  if (seq !== activitySeq || !stillOn(page)) return;
   const html = rows.map((e) => `<tr><td class="small">${esc(dateTime(e.created_at))}</td><td>${esc(e.actor || e.actor_kind)}</td>
     <td>${ACTION_WORDS[e.action] ? esc(ACTION_WORDS[e.action]) : `<code>${esc(e.action)}</code>`}</td><td>${esc(e.target)}</td><td class="small muted">${esc(Object.entries(e.detail).map(([k, v]) => `${k}: ${v}`).join(', '))}</td></tr>`).join('');
   if (!before) {
-    $('tabbody').innerHTML = `<section class="card"><h3>Activity</h3><p class="small muted">Who did what in your staff area, and what Kweli did for you (billing, Clik).</p>
+    activityFilters.count(rows.length, rows.length, rows.length >= 100 ? 'entries, the newest first ("Older" shows more)' : 'entries');
+    $('fres').innerHTML = `<section class="card"><h3>Activity</h3><p class="small muted">Who did what in your staff area, and what Kweli did for you (billing, Clik).</p>
       <table><thead><tr><th>When</th><th>Who</th><th>What</th><th>On</th><th>Details</th></tr></thead><tbody id="auditrows"></tbody></table>
       <button class="btn btn-ghost btn-sm" id="auditmore" hidden>Older</button></section>`;
   }
   $('auditrows').insertAdjacentHTML('beforeend', html);
   $('auditmore').hidden = rows.length < 100;
-  $('auditmore').onclick = () => renderActivity(rows.at(-1).id);
+  $('auditmore').onclick = () => loadActivity(rows.at(-1).id);
 }

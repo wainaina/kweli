@@ -370,7 +370,7 @@ input[type="color"] { height: 2.4rem; padding: .2rem; cursor: pointer; }
 .shell { display: block; }
 body.has-nav .shell { display: grid; grid-template-columns: var(--nav-w, 236px) minmax(0, 1fr); align-items: start; transition: grid-template-columns var(--t) var(--ease); }
 body.has-nav.nav-folded { --nav-w: 68px; }
-body.has-nav .shell > .page { margin: var(--s5) 0 var(--s7); padding: 0 var(--s5); max-width: 1400px; width: 100%; }
+body.has-nav .shell > .page { margin: var(--s5) 0 var(--s7); padding: 0 clamp(var(--s4), 2vw, var(--s6)); max-width: none; width: 100%; min-width: 0; }
 .sidenav { position: sticky; top: 62px; height: calc(100vh - 62px); display: flex; flex-direction: column; justify-content: space-between; gap: var(--s3);
   padding: var(--s4) var(--s3); background: var(--card); border-right: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; z-index: 25; }
 .sidenav .nav-items, .sidenav .nav-foot { display: grid; gap: 2px; }
@@ -509,3 +509,19 @@ tr.rp-link{cursor:pointer} tr.rp-link:hover td{background:var(--bg,#f4f6f3)}
 .rp-table td{white-space:nowrap} .rp-table td.small{white-space:normal}
 .rp-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem}
 @media (max-width:1100px){.rp-two{grid-template-columns:1fr}}
+
+/* Staff pages use the whole screen; wide tables scroll sideways inside their card instead of the page. */
+body.has-nav .card:has(> table) { overflow-x: auto; }
+body.has-nav .card > table { min-width: 34rem; }
+/* Filter bar (every staff page that lists things) */
+.filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: 0 0 .8rem; padding: .55rem; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-sm, .6rem); }
+.filters label { margin: 0; }
+.filters input, .filters select { width: 100%; margin: 0; padding: .42rem .55rem; font-size: var(--fs-sm); }
+.filters .f-search { flex: 3 1 15rem; min-width: 0; }
+.filters .f-select { flex: 1 1 10rem; min-width: 0; max-width: 16rem; }
+.filters .f-date { display: flex; align-items: center; gap: .35rem; flex: 0 1 auto; color: var(--muted); }
+.filters .f-date input { width: auto; }
+.filters .f-check { display: inline-flex; align-items: center; gap: .35rem; white-space: nowrap; }
+.filters .f-check input { width: auto; }
+.filters .f-end { display: flex; align-items: center; gap: .5rem; margin-left: auto; white-space: nowrap; }
+@media (max-width: 640px) { .filters .f-select { max-width: none; flex-basis: 45%; } .filters .f-end { margin-left: 0; width: 100%; justify-content: space-between; } }

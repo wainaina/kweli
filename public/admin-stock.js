@@ -2,11 +2,13 @@
 // on/off sale, many prices changed at once (with a preview), the price list as a CSV to edit in
 // Excel and load back, and a new project or phase. Owners change things; everyone else can look.
 import { api, esc, kes, toast } from './common.js';
+import { filterBar, matchesText, typeOf, PROPERTY_TYPES } from './filters.js';
 
 let ctx = null;          // { token, canEdit, isOwner, body, note }
 let data = null;
 let open = '';           // the project shown
-let filter = { type: '', status: '' };
+let filter = { type: '', status: '', q: '' };
+let typing = null;        // the unit search waits a moment after each key
 const $ = (id) => document.getElementById(id);
 const call = (path, opts = {}) => api(path, { ...opts, token: ctx.token() });
 const STATUS = { for_sale: 'For sale', coming_soon: 'Coming soon', sold_out: 'Sold out' };
@@ -22,7 +24,19 @@ export async function renderStock(c, projectId = open) {
   ctx.body.innerHTML = `
     <div class="spread" style="margin-bottom:.8rem"><p class="muted" style="margin:0">Prices, terms and what is on sale. Changes show on the site straight away${data.some(() => true) ? ' and reach Clik shortly' : ''}.</p>
       ${own ? '<button class="btn btn-sm" id="stk-add">Add a project or phase</button>' : ''}</div>
-    <div class="grid2">${data.map((p) => {
+    <div id="fbar"></div><div id="fres"></div>
+    <div id="stk-new"></div>`;
+  const bar = filterBar($('fbar'), 'stock', [
+    { key: 'q', type: 'search', label: 'Search', placeholder: 'Search project or place' },
+    { key: 'type', type: 'select', label: 'Property type', all: 'All property types', options: PROPERTY_TYPES.filter(([k]) => data.some((p) => typeOf(p.kind) === k)) },
+    { key: 'status', type: 'select', label: 'Selling', all: 'Any', options: Object.entries(STATUS).filter(([k]) => data.some((p) => p.status === k)) },
+    { key: 'avail', type: 'check', label: 'Only with units available' },
+  ], draw);
+  function draw(f) {
+    const rows = data.filter((p) => matchesText(f.q, p.name, p.location, p.county) && (!f.type || typeOf(p.kind) === f.type) && (!f.status || p.status === f.status)
+      && (!f.avail || p.units.some((u) => u.status === 'available')));
+    bar.count(rows.length, data.length, 'projects');
+    $('fres').innerHTML = `<div class="grid2">${rows.map((p) => {
       const avail = p.units.filter((u) => u.status === 'available');
       const prices = avail.map((u) => u.price).filter((x) => x != null);
       return `<button class="card stk-proj" data-open="${esc(p.id)}" style="text-align:left">
@@ -30,16 +44,18 @@ export async function renderStock(c, projectId = open) {
         <div class="small muted">${esc(p.location)} · ${esc(p.kind)}</div>
         <div class="small" style="margin-top:.4rem">${avail.length} of ${p.units.length} available${prices.length ? ` · from ${esc(kes(Math.min(...prices)))}` : ''}</div>
       </button>`;
-    }).join('')}</div>
-    <div id="stk-new"></div>`;
-  ctx.body.querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => renderStock(ctx, b.dataset.open)));
+    }).join('') || '<div class="card muted">No projects match these filters.</div>'}</div>`;
+    $('fres').querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => renderStock(ctx, b.dataset.open)));
+  }
+  draw(bar.filters);
   if (own) $('stk-add').onclick = newProjectForm;
 }
 
 function projectView(p) {
   const own = ctx.isOwner();
   const types = [...new Set(p.units.map((u) => u.unit_type).filter(Boolean))];
-  const shown = p.units.filter((u) => (!filter.type || u.unit_type === filter.type) && (!filter.status || (filter.status === 'available' ? u.status === 'available' : u.status === filter.status)));
+  if (filter.type && !types.includes(filter.type)) filter.type = '';  // a type from another project
+  const shown = p.units.filter((u) => matchesText(filter.q, u.number, u.unit_type, u.size_label, u.title_no) && (!filter.type || u.unit_type === filter.type) && (!filter.status || (filter.status === 'available' ? u.status === 'available' : u.status === filter.status)));
   const lets = p.units.some((u) => u.rent_monthly != null);
   const dis = own ? '' : 'disabled';
   ctx.body.innerHTML = `
@@ -71,7 +87,8 @@ function projectView(p) {
       </form></details>
     <div class="card" style="margin-top:1rem">
       <div class="spread" style="flex-wrap:wrap;gap:.5rem"><h3 style="margin:0">Units</h3>
-        <div class="row" style="gap:.4rem">
+        <div class="row" style="gap:.4rem;flex-wrap:wrap">
+          <input type="search" id="stk-q" value="${esc(filter.q)}" placeholder="Unit number, type or title no." aria-label="Search units" style="width:14rem">
           <select id="stk-ftype" style="width:auto"><option value="">All types</option>${types.map((t) => `<option ${filter.type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
           <select id="stk-fstatus" style="width:auto"><option value="">Any status</option>${Object.entries({ available: 'Available', not_for_sale: 'Off sale', reserved: 'Reserved', sold: 'Sold', let: 'Let' }).map(([k, v]) => `<option value="${k}" ${filter.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
         </div></div>
@@ -97,10 +114,15 @@ function projectView(p) {
         <input type="file" id="stk-file" accept=".csv,text/csv"><div id="stk-import"></div></details>` : ''}
     </div>`;
 
-  $('stk-back').onclick = () => renderStock(ctx, '');
+  $('stk-back').onclick = () => { clearTimeout(typing); renderStock(ctx, ''); };
   $('stk-csv').onclick = (e) => { e.preventDefault(); download(p); };
   $('stk-ftype').onchange = (e) => { filter.type = e.target.value; projectView(p); };
   $('stk-fstatus').onchange = (e) => { filter.status = e.target.value; projectView(p); };
+  clearTimeout(typing);
+  $('stk-q').oninput = (e) => {
+    clearTimeout(typing);
+    typing = setTimeout(() => { if (!e.target.isConnected) return; filter.q = e.target.value; projectView(p); const q = $('stk-q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
+  };
   if (!own) return;
 
   $('stk-terms').onsubmit = async (e) => {

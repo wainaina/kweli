@@ -1,6 +1,7 @@
 // Share and ads: every listing's own page, how it looks when shared, ad pictures in the sizes ad tools
 // want, and ad links tagged so each lead shows which ad or post it came from.
 import { api, esc, toast } from './common.js';
+import { filterBar, matchesText, typeOf, PROPERTY_TYPES } from './filters.js';
 
 let ctx = null;          // { token, canEdit, body, note }
 let brand = null;
@@ -34,12 +35,33 @@ export async function renderShare(c) {
   ctx.body.innerHTML = `
     <p class="muted" style="max-width:62rem">Every project and unit has its own page that opens fast on a phone and looks right when shared on WhatsApp,
       Facebook, Instagram, X or LinkedIn. Use these pages in ads: tag each ad's link below and every lead shows which ad it came from.</p>
+    ${data.projects.length > 1 ? '<div id="fbar" style="margin-top:1rem"></div>' : ''}
     ${data.projects.map(projectCard).join('') || '<div class="card muted">No projects yet.</div>'}
+    <div class="card muted" id="sh-none" style="margin-top:1rem" hidden>No projects match these filters.</div>
     <div class="card" style="margin-top:1rem"><h3>Where leads came from</h3><p class="small muted">The last 90 days: site visits booked and reservations started, by the ad or link that brought them.</p>
       <table><thead><tr><th>Ad or link</th><th>Leads</th><th>Went on to reserve</th></tr></thead><tbody>
       ${data.sources.map((s) => `<tr><td>${esc(s.label)}</td><td>${s.leads}</td><td>${s.bookings}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No leads in the last 90 days.</td></tr>'}
       </tbody></table></div>`;
   for (const p of data.projects) wire(p);
+  if (data.projects.length > 1) {
+    // Cards stay in the page and are only hidden, so what was typed in one is kept.
+    const bar = filterBar(document.getElementById('fbar'), 'share', [
+      { key: 'q', type: 'search', label: 'Search', placeholder: 'Search project, place or unit number' },
+      { key: 'type', type: 'select', label: 'Property type', all: 'All property types', options: PROPERTY_TYPES.filter(([k]) => data.projects.some((p) => typeOf(p.kind) === k)) },
+      { key: 'avail', type: 'check', label: 'Only with units available' },
+    ], draw);
+    function draw(f) {
+      let n = 0;
+      for (const p of data.projects) {
+        const on = matchesText(f.q, p.name, p.location, ...p.units.map((u) => u.number)) && (!f.type || typeOf(p.kind) === f.type) && (!f.avail || p.units.some((u) => u.status === 'available'));
+        document.getElementById(`sh-${p.id}`).hidden = !on;
+        n += on;
+      }
+      document.getElementById('sh-none').hidden = n > 0;
+      bar.count(n, data.projects.length, 'projects');
+    }
+    draw(bar.filters);
+  }
   // Out-of-date or missing link previews are remade here, so shared links always show current prices.
   if (ctx.canEdit()) for (const p of data.projects.filter((x) => !x.cardFresh)) await remakeCard(p).catch((e) => console.warn('share card', e.message));
 }

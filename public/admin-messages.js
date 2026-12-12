@@ -1,6 +1,7 @@
 // Staff portal: Messages. The outbox; SMS and email templates for each stage of a sale or tenancy, the
 // email as plain text or the owner's own HTML, with a live preview in the company's email layout; the
 // look of every email; and the email and SMS providers that send them (keys kept secret on the server).
+import { filterBar, optionsOf, matchesText, inDates, localDay } from './filters.js';
 import { api, esc, dateTime, toast } from './common.js';
 
 let ctx = null;
@@ -22,7 +23,7 @@ function frame(el, html) {
 
 export async function renderMessages(c, view = 'outbox') {
   ctx = c;
-  const { settings: s, sample, outbox } = await call('/api/admin/messages?limit=200');
+  const { settings: s, sample, outbox } = await call('/api/admin/messages?limit=500');
   const own = ctx.isOwner();
   const can = ctx.canEdit ? ctx.canEdit() : own;
   const failed = outbox.filter((m) => m.status === 'failed').length;
@@ -35,16 +36,36 @@ export async function renderMessages(c, view = 'outbox') {
     : `<div class="alert alert-info small">Simulation: nothing is sent and nothing is charged. Each message is kept here exactly as it would go out. ${s.liveOnServer ? 'Set up and switch on a provider under Providers to send for real.' : 'Real sending also needs to be switched on for this server.'}</div>`;
 
   if (view === 'outbox') {
-    ctx.body.innerHTML = `${banner}${tabs}<div class="card" style="overflow:auto"><table><thead><tr><th>When</th><th>To</th><th>How</th><th>Message</th><th>Status</th></tr></thead><tbody>
-      ${outbox.map((m) => `<tr><td class="small" style="white-space:nowrap">${esc(dateTime(m.created_at))}</td>
+    ctx.body.innerHTML = `${banner}${tabs}<div id="fbar"></div><div id="fres"></div><div id="mail-view"></div>`;
+    const kindLabel = (m) => s.kinds[m.kind]?.label || (m.kind === 'test' ? 'Test' : 'Own message');
+    const bar = filterBar(document.getElementById('fbar'), 'outbox', [
+      { key: 'q', type: 'search', label: 'Search', placeholder: 'Search name, phone, email or words in the message' },
+      { key: 'channel', type: 'select', label: 'How', all: 'Texts and emails', options: optionsOf(outbox, (m) => m.channel).map(([k]) => [k, CHANNEL[k] || k]) },
+      { key: 'status', type: 'select', label: 'Status', all: 'Any status', options: optionsOf(outbox, (m) => m.status).map(([k]) => [k, STATUS[k]?.[0] || k]) },
+      { key: 'kind', type: 'select', label: 'Message', all: 'Every message', options: optionsOf(outbox, kindLabel) },
+      { key: 'by', type: 'select', label: 'Sent by', all: 'Anyone', options: [['automatic', 'Automatic'], ...optionsOf(outbox, (m) => (m.created_by && m.created_by !== 'automatic' ? m.created_by : ''))] },
+      { key: 'from', type: 'date', label: 'From' },
+      { key: 'to', type: 'date', label: 'To' },
+    ], draw);
+    function draw(f) {
+      const rows = outbox.filter((m) => matchesText(f.q, m.customer, m.to_addr, m.subject, m.body) && (!f.channel || m.channel === f.channel) && (!f.status || m.status === f.status)
+        && (!f.kind || kindLabel(m) === f.kind) && (!f.by || (f.by === 'automatic' ? m.created_by === 'automatic' : m.created_by === f.by)) && inDates(localDay(m.created_at), f.from, f.to));
+      bar.count(rows.length, outbox.length, outbox.length >= 500 ? 'messages (the newest 500)' : 'messages');
+      document.getElementById('fres').innerHTML = `<div class="card" style="overflow:auto"><table><thead><tr><th>When</th><th>To</th><th>How</th><th>Message</th><th>Status</th></tr></thead><tbody>
+      ${rows.map((m) => `<tr><td class="small" style="white-space:nowrap">${esc(dateTime(m.created_at))}</td>
         <td>${m.deal_id ? `<button class="linkish" data-deal="${m.deal_id}">${esc(m.customer)}</button>` : esc(m.kind === 'test' ? 'Test' : m.customer)}<div class="xs muted">${esc(m.channel === 'email' ? m.to_addr : `+${m.to_addr}`)}</div></td>
         <td class="small">${esc(CHANNEL[m.channel] || m.channel)}<div class="xs muted">${esc(s.kinds[m.kind]?.label || (m.kind === 'test' ? 'Test' : 'Own message'))}${m.created_by === 'automatic' ? ' · automatic' : m.created_by ? ` · ${esc(m.created_by)}` : ''}</div></td>
         <td class="small msg-body">${m.subject ? `<b>${esc(m.subject)}</b><br>` : ''}${esc(m.body.split('\n--\n')[0])}${m.channel === 'email' ? `<div><button class="linkish xs" data-view-mail="${m.id}">View the email</button></div>` : ''}</td>
         <td><span class="badge ${STATUS[m.status]?.[1] || ''}">${esc(STATUS[m.status]?.[0] || m.status)}</span>${m.error ? `<div class="xs muted" style="max-width:14rem">${esc(m.error)}</div>` : ''}
           ${m.delivery ? `<div class="xs ${m.delivery === 'failed' ? 'st-overdue' : 'muted'}" style="max-width:14rem">${esc({ delivered: 'Delivered to the phone', failed: 'Not delivered', pending: 'On its way' }[m.delivery])}${m.delivery_note ? `: ${esc(m.delivery_note)}` : ''}</div>` : ''}
-          ${m.status === 'failed' && can ? `<button class="btn btn-ghost btn-sm" data-retry="${m.id}">Try again</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nothing yet. Messages appear here as deals move through each stage, payments come in and rent falls due; staff can also send one from any deal.</td></tr>'}
-      </tbody></table></div><div id="mail-view"></div>`;
-    ctx.body.querySelectorAll('[data-view-mail]').forEach((b) => (b.onclick = async () => {
+          ${m.status === 'failed' && can ? `<button class="btn btn-ghost btn-sm" data-retry="${m.id}">Try again</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${outbox.length ? 'No messages match these filters.' : 'Nothing yet. Messages appear here as deals move through each stage, payments come in and rent falls due; staff can also send one from any deal.'}</td></tr>`}
+      </tbody></table></div>`;
+      wireRows();
+    }
+    function wireRows() {
+    const res = document.getElementById('fres');
+    res.querySelectorAll('[data-deal]').forEach((b) => (b.onclick = () => ctx.openDeal(b.dataset.deal)));
+    res.querySelectorAll('[data-view-mail]').forEach((b) => (b.onclick = async () => {
       const { html } = await call(`/api/admin/outbox/${b.dataset.viewMail}/html`);
       const box = document.getElementById('mail-view');
       box.innerHTML = '<div class="card" style="margin-top:.8rem"><div class="spread"><h3 style="margin:0">The email</h3><button class="btn btn-ghost btn-sm" id="mail-close">Close</button></div><div id="mail-frame"></div></div>';
@@ -52,9 +73,11 @@ export async function renderMessages(c, view = 'outbox') {
       document.getElementById('mail-close').onclick = () => (box.innerHTML = '');
       box.scrollIntoView({ behavior: 'smooth' });
     }));
-    ctx.body.querySelectorAll('[data-retry]').forEach((b) => (b.onclick = async () => {
+    res.querySelectorAll('[data-retry]').forEach((b) => (b.onclick = async () => {
       try { await call(`/api/admin/outbox/${b.dataset.retry}/retry`, { method: 'POST' }); toast('It will be tried again shortly', 'ok'); renderMessages(ctx, 'outbox'); } catch (e) { toast(e.message, 'error'); }
     }));
+    }
+    draw(bar.filters);
   } else if (view === 'templates') {
     renderTemplates(s, sample, own, can, banner + tabs);
   } else if (view === 'look') {

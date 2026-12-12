@@ -496,7 +496,7 @@ export async function setFollowUp(t, dealId, { assignedTo, followUpOn, followUpN
 /** Calls to make: leads and buyers with a follow-up date up to `days` ahead, overdue first. */
 export async function followUps(t, { userId, days = 7 } = {}) {
   return db.all(
-    `SELECT d.id, d.ref, d.stage, to_char(d.follow_up_on, 'YYYY-MM-DD') AS follow_up_on, d.follow_up_note, d.assigned_to, c.name AS customer, c.phone, p.name AS project, pl.number AS plot, s.name AS assignee
+    `SELECT d.id, d.ref, d.stage, to_char(d.follow_up_on, 'YYYY-MM-DD') AS follow_up_on, d.follow_up_note, d.assigned_to, c.name AS customer, c.phone, p.name AS project, p.kind, pl.number AS plot, s.name AS assignee
      FROM deals d JOIN customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id
      JOIN projects p ON p.tenant_id = d.tenant_id AND p.id = d.project_id
      LEFT JOIN plots pl ON pl.tenant_id = d.tenant_id AND pl.id = d.plot_id

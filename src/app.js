@@ -545,7 +545,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       next(e);
     }
   });
-  app.get('/api/admin/me', wrap((req) => ({ name: req.user.name, email: req.user.email, role: req.user.role, tenant: req.tenant.id,
+  app.get('/api/admin/me', wrap((req) => ({ id: req.user.id, name: req.user.name, email: req.user.email, role: req.user.role, tenant: req.tenant.id,
     suspended: req.tenant.status === 'suspended' ? req.tenant.suspended_reason || 'admin' : '' })));
   app.post('/api/admin/logout', wrap(async (req) => (await tenants.logout(req.tenant.id, bearer(req)), { ok: true })));
 
@@ -657,7 +657,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.get('/api/admin/pipeline', wrap(async (req) => {
     const t = req.tenant.id;
     const rows = await db.all(
-      `SELECT d.*, to_char(d.follow_up_on, 'YYYY-MM-DD') AS follow_up_day, c.name AS customer, c.phone, p.name AS project, pl.number AS plot, su.name AS assignee,
+      `SELECT d.*, to_char(d.follow_up_on, 'YYYY-MM-DD') AS follow_up_day, c.name AS customer, c.phone, p.name AS project, p.kind AS project_kind, pl.number AS plot, su.name AS assignee,
               (SELECT COALESCE(SUM(amount),0) FROM payments WHERE tenant_id = d.tenant_id AND deal_id = d.id AND status = 'success') AS paid,
               (SELECT visit_date FROM site_visits WHERE tenant_id = d.tenant_id AND deal_id = d.id ORDER BY visit_date DESC LIMIT 1) AS visit_date
        FROM deals d JOIN customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id
@@ -671,7 +671,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     for (const d of rows) {
       deals.push({
         id: d.id, ref: d.ref, stage: d.stage, plan_months: d.plan_months, price: d.price, title_fee: d.title_fee, updated_at: d.updated_at, created_at: d.created_at,
-        reserved_until: d.reserved_until, lost_reason: d.lost_reason, customer: d.customer, phone: d.phone, project: d.project, plot: d.plot, paid: d.paid, visit_date: d.visit_date,
+        reserved_until: d.reserved_until, lost_reason: d.lost_reason, customer: d.customer, phone: d.phone, project: d.project, kind: d.project_kind, plot: d.plot, paid: d.paid, visit_date: d.visit_date,
         cameFrom: campaignLabel(JSON.parse(d.campaign || 'null')), assignee: d.assignee || '', assigned_to: d.assigned_to,
         follow_up_on: d.follow_up_day || null,
         arrears: d.plot ? (await sales.dealSummary(d)).arrears : 0,
@@ -899,12 +899,13 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   app.get('/api/admin/site-visits', wrap((req) =>
     db.all(
-      `SELECT v.id, v.visit_date, v.pickup, v.status, d.id AS deal_id, d.ref, c.name, c.phone, p.name AS project
+      `SELECT v.id, v.visit_date, v.pickup, v.status, d.id AS deal_id, d.ref, c.name, c.phone, p.name AS project, p.kind
        FROM site_visits v JOIN deals d ON d.tenant_id = v.tenant_id AND d.id = v.deal_id
        JOIN customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id
        JOIN projects p ON p.tenant_id = d.tenant_id AND p.id = d.project_id
-       WHERE v.tenant_id = ? AND v.visit_date >= to_char(current_date - 7, 'YYYY-MM-DD') ORDER BY v.visit_date, v.pickup`,
-      [req.tenant.id],
+       WHERE v.tenant_id = ? AND v.visit_date >= ${/^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from || '')) ? '?' : "to_char(current_date - 7, 'YYYY-MM-DD')"}
+       ORDER BY v.visit_date DESC, v.pickup LIMIT 2000`,
+      /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from || '')) ? [req.tenant.id, String(req.query.from)] : [req.tenant.id],
     ),
   ));
 
@@ -993,7 +994,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }));
 
   // The company's activity log (owner).
-  app.get('/api/admin/audit', wrap((req) => audit.list({ tenantId: req.tenant.id, before: req.query.before, action: req.query.action })));
+  app.get('/api/admin/audit', wrap((req) => audit.list({ tenantId: req.tenant.id, before: req.query.before, action: req.query.action, q: req.query.q, from: req.query.from, to: req.query.to })));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 

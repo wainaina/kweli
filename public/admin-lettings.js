@@ -1,5 +1,6 @@
 // Staff portal: Lettings. Tenancies with what they owe, a rent ledger each, record a payment, end a
 // tenancy, let a unit, and repairs. Staff record rent paid; Kweli moves no money.
+import { filterBar, optionsOf, matchesText } from './filters.js';
 import { api, esc, kes, date, dateTime, toast } from './common.js';
 
 let ctx = null;
@@ -19,19 +20,48 @@ export async function renderLettings(c, view = 'tenancies') {
     <button class="btn btn-sm ${view === 'repairs' ? '' : 'btn-ghost'}" data-view="repairs">Repairs${openRep.length ? ` (${openRep.length})` : ''}</button>
     ${ctx.canEdit() && lettable.length ? `<button class="btn btn-sm ${view === 'new' ? '' : 'btn-ghost'}" data-view="new">Let a unit</button>` : ''}</div>`;
   if (view === 'tenancies') {
-    ctx.body.innerHTML = `${tabs}<div class="card" style="overflow:auto"><table><thead><tr><th>Tenant</th><th>Unit</th><th class="num">Rent</th><th class="num">Overdue</th><th class="num">Balance</th><th>Since</th><th></th></tr></thead><tbody>
-      ${tenancies.map((t) => `<tr class="${t.status === 'active' ? '' : 'muted'}"><td><b>${esc(t.tenant)}</b><div class="xs muted">${esc(t.ref)}${t.status === 'active' ? '' : ' · ended'}</div></td>
+    ctx.body.innerHTML = `${tabs}<div id="fbar"></div><div id="fres"></div>`;
+    const bar = filterBar(document.getElementById('fbar'), 'tenancies', [
+      { key: 'q', type: 'search', label: 'Search', placeholder: 'Search tenant, reference or unit' },
+      { key: 'project', type: 'select', label: 'Project', all: 'All projects', options: optionsOf(tenancies, (t) => t.project) },
+      { key: 'status', type: 'select', label: 'Status', all: 'Let now and ended', options: [['active', 'Let now'], ['ended', 'Ended']] },
+      { key: 'behind', type: 'check', label: 'Only behind on rent' },
+      { key: 'repairs', type: 'check', label: 'Only with repairs open' },
+    ], draw);
+    function draw(f) {
+      const rows = tenancies.filter((t) => matchesText(f.q, t.tenant, t.ref, t.unit, t.project) && (!f.project || t.project === f.project)
+        && (!f.status || (f.status === 'active' ? t.status === 'active' : t.status !== 'active')) && (!f.behind || t.arrears > 0) && (!f.repairs || t.openRepairs > 0));
+      bar.count(rows.length, tenancies.length, 'tenancies');
+      document.getElementById('fres').innerHTML = `<div class="card" style="overflow:auto"><table><thead><tr><th>Tenant</th><th>Unit</th><th class="num">Rent</th><th class="num">Overdue</th><th class="num">Balance</th><th>Since</th><th></th></tr></thead><tbody>
+      ${rows.map((t) => `<tr class="${t.status === 'active' ? '' : 'muted'}"><td><b>${esc(t.tenant)}</b><div class="xs muted">${esc(t.ref)}${t.status === 'active' ? '' : ' · ended'}</div></td>
         <td>${esc(t.project)} ${esc(t.unit)}${t.openRepairs ? `<div class="xs st-overdue">${t.openRepairs} repair${t.openRepairs > 1 ? 's' : ''} open</div>` : ''}</td>
         <td class="num">${esc(kes(t.rent))}</td><td class="num ${t.arrears ? 'st-overdue' : ''}">${esc(kes(t.arrears))}</td><td class="num">${esc(kes(t.balance))}</td>
         <td class="small">${esc(date(t.start))}</td><td><button class="btn btn-ghost btn-sm" data-ten="${t.id}">Open</button></td></tr>`).join('')
-        || `<tr><td colspan="7" class="muted">No tenancies yet. ${lettable.length ? 'Use "Let a unit" to start one.' : 'Give a unit a monthly rent in Projects and prices first.'}</td></tr>`}</tbody></table></div>`;
+        || `<tr><td colspan="7" class="muted">${tenancies.length ? 'No tenancies match these filters.' : `No tenancies yet. ${lettable.length ? 'Use "Let a unit" to start one.' : 'Give a unit a monthly rent in Projects and prices first.'}`}</td></tr>`}</tbody></table></div>`;
+      wire();
+    }
+    draw(bar.filters);
   } else if (view === 'repairs') {
-    ctx.body.innerHTML = `${tabs}<div class="card" style="overflow:auto"><table><thead><tr><th>Reported</th><th>Where</th><th>What</th><th>Status</th></tr></thead><tbody>
-      ${repairs.map((r) => `<tr><td class="small">${esc(dateTime(r.created_at))}<div class="xs muted">by ${esc(r.reported_by)}</div></td>
+    ctx.body.innerHTML = `${tabs}<div id="fbar"></div><div id="fres"></div>`;
+    const bar = filterBar(document.getElementById('fbar'), 'repairs', [
+      { key: 'q', type: 'search', label: 'Search', placeholder: 'Search the repair, unit or tenant' },
+      { key: 'project', type: 'select', label: 'Project', all: 'All projects', options: optionsOf(repairs, (r) => r.project) },
+      { key: 'status', type: 'select', label: 'Status', all: 'Not done yet', options: [['all', 'All, done too'], ...Object.entries(REPAIR)] },
+      { key: 'priority', type: 'select', label: 'Priority', all: 'Any priority', options: [['urgent', 'Urgent'], ['normal', 'Normal'], ['low', 'Low']].filter(([k]) => repairs.some((r) => r.priority === k)) },
+    ], draw);
+    function draw(f) {
+      const rows = repairs.filter((r) => matchesText(f.q, r.title, r.details, r.note, r.unit, r.project, r.tenant, r.reported_by) && (!f.project || r.project === f.project)
+        && (f.status === 'all' || (f.status ? r.status === f.status : r.status !== 'done')) && (!f.priority || r.priority === f.priority));
+      bar.count(rows.length, repairs.length, 'repairs');
+      document.getElementById('fres').innerHTML = `<div class="card" style="overflow:auto"><table><thead><tr><th>Reported</th><th>Where</th><th>What</th><th>Status</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td class="small">${esc(dateTime(r.created_at))}<div class="xs muted">by ${esc(r.reported_by)}</div></td>
         <td>${esc(r.project)} ${esc(r.unit)}<div class="xs muted">${esc(r.tenant || '')}</div></td>
         <td><b>${esc(r.title)}</b>${r.priority === 'urgent' ? ' <span class="badge b-warn">Urgent</span>' : ''}<div class="small">${esc(r.details)}</div>${r.note ? `<div class="xs muted">Note: ${esc(r.note)}</div>` : ''}</td>
         <td>${ctx.canEdit() ? `<select data-repair="${r.id}" style="width:auto" aria-label="Status of ${esc(r.title)}">${Object.entries(REPAIR).map(([k, l]) => `<option value="${k}" ${r.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : esc(REPAIR[r.status])}</td></tr>`).join('')
-        || '<tr><td colspan="4" class="muted">No repairs reported.</td></tr>'}</tbody></table></div>`;
+        || `<tr><td colspan="4" class="muted">${repairs.length ? 'No repairs match these filters.' : 'No repairs reported.'}</td></tr>`}</tbody></table></div>`;
+      wire();
+    }
+    draw(bar.filters);
   } else {
     ctx.body.innerHTML = `${tabs}<form id="let-new" class="card" style="max-width:640px">
       <h3>Let a unit</h3>
@@ -56,6 +86,9 @@ export async function renderLettings(c, view = 'tenancies') {
     };
   }
   ctx.body.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => renderLettings(ctx, b.dataset.view)));
+}
+
+function wire() {
   ctx.body.querySelectorAll('[data-ten]').forEach((b) => (b.onclick = () => openTenancy(b.dataset.ten)));
   ctx.body.querySelectorAll('[data-repair]').forEach((s) => (s.onchange = async () => {
     try { await call(`/api/admin/repairs/${s.dataset.repair}`, { method: 'PATCH', body: { status: s.value } }); toast('Updated', 'ok'); renderLettings(ctx, 'repairs'); } catch (e) { toast(e.message, 'error'); }
