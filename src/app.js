@@ -29,6 +29,7 @@ import * as plans from './plans.js';
 import * as privacy from './privacy.js';
 import * as lettings from './lettings.js';
 import { campaignLabel } from './campaign.js';
+import * as geocode from './geocode.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -234,6 +235,9 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     // The handoff code is one-use and short-lived; it lets the new owner land signed in on their own site.
     return { tenant: r.tenant, site, admin: `${site}/admin.html#handoff=${r.handoff}`, listings: r.listings };
   }));
+  // The wizard's site map: find a place by name (or pasted coordinates), and name the place under the pin.
+  app.get('/api/platform/geocode', limit('geocode', 30, 60000), wrap((req) => geocode.search(req.query.q)));
+  app.get('/api/platform/reverse', limit('geocode', 30, 60000), wrap((req) => geocode.reverse(req.query.lon, req.query.lat)));
   // For the TLS proxy in front of Kweli (Caddy on_demand_tls `ask`): certificates only for verified domains.
   app.get('/api/platform/domain-check', limit('domain-check', 600, 60000), async (req, res) =>
     res.status((await domains.tlsAllowed(req.query.domain)) ? 200 : 404).end());
