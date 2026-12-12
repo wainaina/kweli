@@ -26,3 +26,17 @@ jobs:
       # The suite runs on the embedded database and the Clik simulator: no secrets, no network calls,
       # and real message sending stays off (KWELI_MESSAGES_LIVE is never set here).
       - run: npm test
+
+  # Deploy only what passed: after the tests pass on main, move the `deploy` branch to that commit.
+  # DigitalOcean App Platform watches `deploy` (not `main`) and deploys each push to it.
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: git push origin "${GITHUB_SHA}:refs/heads/deploy"
