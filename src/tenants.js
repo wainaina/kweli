@@ -14,6 +14,12 @@ export const BASE_DOMAIN = String(process.env.KWELI_BASE_DOMAIN || 'localhost').
 export const PLATFORM_HOST = String(process.env.KWELI_PLATFORM_HOST || `kweli.${BASE_DOMAIN}`).toLowerCase();
 export const DEFAULT_TENANT = String(process.env.KWELI_DEFAULT_TENANT || 'savanna');
 const LOCAL = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+// A company's own <slug>.<KWELI_BASE_DOMAIN> only works once it has paid and its DNS record exists. Until then
+// its site lives on the platform host under /s/<slug>/; the super-admin switches it over (subdomain_live).
+// On a laptop (*.localhost, *.test) every subdomain already resolves, so it is always live.
+const LOCAL_BASE = BASE_DOMAIN === 'localhost' || BASE_DOMAIN.endsWith('.localhost') || BASE_DOMAIN.endsWith('.test');
+export const SITE_PATH = /^\/s\/([a-z0-9-]{1,63})(\/.*)?$/;
+export const subdomainLive = (t) => LOCAL_BASE || Boolean(t?.subdomain_live);
 export const RESERVED = new Set(['www', 'admin', 'app', 'api', 'kweli', 'platform', 'super', 'static', 'mail', 'cdn', 'clik', 'support', 'help', 'status']);
 export const ROLES = ['owner', 'sales', 'viewer'];
 
@@ -23,13 +29,17 @@ export const isPlatformHost = (host) => String(host || '').toLowerCase() === PLA
 export async function resolveHost(host) {
   host = String(host || '').toLowerCase().replace(/\.$/, '');
   if (!host || isPlatformHost(host)) return null;
-  const mapped = await db.get('SELECT t.* FROM tenant_hosts h JOIN tenants t ON t.id = h.tenant_id WHERE h.host = ? AND h.verified', [host]);
-  if (mapped) return withBrand(mapped);
+  const mapped = await db.get('SELECT t.*, h.kind AS host_kind FROM tenant_hosts h JOIN tenants t ON t.id = h.tenant_id WHERE h.host = ? AND h.verified', [host]);
+  if (mapped) {
+    const { host_kind: kind, ...t } = mapped;
+    return kind === 'subdomain' && !subdomainLive(t) ? null : withBrand(t);
+  }
   const suffix = '.' + BASE_DOMAIN;
   if (host.endsWith(suffix)) {
     const slug = host.slice(0, -suffix.length);
-    if (!slug.includes('.')) return getTenant(slug);
-    return null;
+    if (slug.includes('.')) return null;
+    const t = await getTenant(slug);
+    return t && subdomainLive(t) ? t : null;
   }
   // Plain localhost shows the default tenant only in local setups (or when one is named explicitly).
   if (LOCAL.has(host) && (BASE_DOMAIN === 'localhost' || process.env.KWELI_DEFAULT_TENANT)) return getTenant(DEFAULT_TENANT);
@@ -46,7 +56,16 @@ export async function siteOrigin(tenantId) {
   if (custom) return { url: `https://${custom.host}`, public: true };
   const local = BASE_DOMAIN === 'localhost' || BASE_DOMAIN.endsWith('.localhost') || BASE_DOMAIN.endsWith('.test');
   if (local) return { url: `http://${tenantId}.${BASE_DOMAIN}:${Number(process.env.PORT || 4300)}`, public: false };
-  return { url: `https://${tenantId}.${BASE_DOMAIN}`, public: true };
+  const t = await db.get('SELECT subdomain_live FROM tenants WHERE id = ?', [tenantId]);
+  if (t?.subdomain_live) return { url: `https://${tenantId}.${BASE_DOMAIN}`, public: true };
+  return { url: `https://${PLATFORM_HOST}/s/${tenantId}`, public: true };
+}
+
+/** The super-admin switches a paid company to its own subdomain once its DNS record (and certificate) exist. */
+export async function setSubdomainLive(id, live) {
+  const r = await db.get('UPDATE tenants SET subdomain_live = ? WHERE id = ? RETURNING id, subdomain_live', [Boolean(live), id]);
+  if (!r) throw new SalesError('Tenant not found', 404);
+  return r;
 }
 
 export async function getTenant(id) {
@@ -233,7 +252,7 @@ export async function createTenant(q, { id, name, brand }) {
 /** Usage counts for the super-admin console. */
 export function usage() {
   return db.all(`
-    SELECT t.id, t.name, t.status, t.suspended_reason, t.clik_link, t.created_at, t.plan, t.billing_state, t.trial_ends_at,
+    SELECT t.id, t.name, t.status, t.suspended_reason, t.subdomain_live, t.clik_link, t.created_at, t.plan, t.billing_state, t.trial_ends_at,
       (SELECT COUNT(*) FROM invoices i WHERE i.tenant_id = t.id AND i.status = 'open') AS open_invoices,
       (SELECT string_agg(host, ' ' ORDER BY host) FROM tenant_hosts h WHERE h.tenant_id = t.id) AS hosts,
       (SELECT COUNT(*) FROM projects p WHERE p.tenant_id = t.id) AS projects,

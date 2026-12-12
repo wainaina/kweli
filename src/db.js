@@ -445,6 +445,8 @@ ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ;
 ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '';
 
 -- Billing: a plan (limits in config/plans.json), a trial, and invoices recorded here (paid outside Kweli).
+-- Own subdomain switched on (paid, DNS record added); until then the site is at <platform host>/s/<slug>/.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS subdomain_live BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT 'growth';
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS billing_state TEXT NOT NULL DEFAULT 'trial';   -- trial | active | comp (no charge)
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS trial_ends_at TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '14 days');

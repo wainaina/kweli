@@ -10,7 +10,9 @@ import { filterBar, filtersFor, optionsOf, matchesText, inDates, typeOf, PROPERT
 import { timelineHtml, chatHtml, scrollChat, notesPanel, setBell, stateBadge } from './clik-ui.js';
 
 const $ = (id) => document.getElementById(id);
-let token = sessionStorage.getItem('kweli-staff') || '';
+// One sign-in per company, also when several share the platform host under /s/<slug>/.
+const STAFF_KEY = `kweli-staff${location.pathname.match(/^\/s\/[a-z0-9-]+/)?.[0] || ''}`;
+let token = sessionStorage.getItem(STAFF_KEY) || '';
 let tab = ['#settings', '#plan', '#activity', '#clik', '#captures'].includes(location.hash) ? location.hash.slice(1) : 'pipeline';
 let brand = {};
 let data = null;
@@ -19,7 +21,7 @@ let me = null;
 const call = (path, opts = {}) =>
   api(path, { ...opts, token }).catch((e) => {
     if (e.status === 401) {
-      sessionStorage.removeItem('kweli-staff');
+      sessionStorage.removeItem(STAFF_KEY);
       token = '';
       login('Your session ended. Please sign in.');
     }
@@ -34,7 +36,7 @@ function login(error = '') {
     <div class="card" style="max-width:400px;margin:3rem auto;padding:1.6rem">
       <div class="eyebrow">Staff area</div>
       <h2 style="margin-top:.2rem">Sign in</h2>
-      ${brand.signInWithClik ? `<a class="btn btn-clik btn-block" href="/clik/auth/start?for=staff">Sign in with Clik</a>
+      ${brand.signInWithClik ? `<a class="btn btn-clik btn-block" href="./clik/auth/start?for=staff">Sign in with Clik</a>
         <div class="row" style="margin:1rem 0 .2rem;color:var(--muted)"><hr style="flex:1;border:0;border-top:1px solid var(--line)"><span class="xs">or with your password</span><hr style="flex:1;border:0;border-top:1px solid var(--line)"></div>` : ''}
       <form id="login">
         <label for="em">Email</label><input id="em" type="email" required autocomplete="username" />
@@ -48,7 +50,7 @@ function login(error = '') {
       e.submitter && (e.submitter.disabled = true);
       const r = await api('/api/admin/login', { method: 'POST', body: { email: $('em').value, password: $('pw').value } });
       token = r.token;
-      sessionStorage.setItem('kweli-staff', token);
+      sessionStorage.setItem(STAFF_KEY, token);
       await load();
     } catch (err) {
       login(err.message);
@@ -128,7 +130,7 @@ function buildNav() {
   const list = me.suspended === 'billing' ? SECTIONS.filter((x) => x.id === 'plan') : SECTIONS.filter((x) => !x.owner || me.role === 'owner');
   $('sidenav').innerHTML = `<div class="nav-items">${list.map((x) => `<button class="nav-item" data-tab="${x.id}" title="${esc(x.label)}">${icon(x.icon, 19)}<span>${esc(x.label)}</span></button>`).join('')}</div>
     <div class="nav-foot">
-      <a class="nav-item" href="/" target="_blank" title="Public site">${icon('external', 19)}<span>Public site</span></a>
+      <a class="nav-item" href="./" target="_blank" title="Public site">${icon('external', 19)}<span>Public site</span></a>
       <button class="nav-item nav-fold" id="navfold" title="Fold the menu">${icon('collapse', 19)}<span>Fold the menu</span></button>
     </div>`;
   $('sidenav').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => go(b.dataset.tab)));
@@ -519,7 +521,7 @@ $('modal').addEventListener('click', (e) => e.target === $('modal') && closeModa
 document.addEventListener('keydown', (e) => e.key === 'Escape' && !$('modal').hidden && closeModal());
 $('logout').onclick = async () => {
   await api('/api/admin/logout', { method: 'POST', token }).catch(() => {});
-  sessionStorage.removeItem('kweli-staff');
+  sessionStorage.removeItem(STAFF_KEY);
   token = '';
   $('who').textContent = '';
   login();
@@ -944,7 +946,7 @@ async function renderSettings() {
     try {
       const r = await api('/api/admin/handoff', { method: 'POST', body: { code: handoff } });
       token = r.token;
-      sessionStorage.setItem('kweli-staff', token);
+      sessionStorage.setItem(STAFF_KEY, token);
       if (r.user?.role === 'owner' && connect) tab = 'clik';
     } catch (e) {
       return login(e.message);

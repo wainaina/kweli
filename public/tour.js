@@ -293,7 +293,7 @@ function renderChrome(brand) {
       ? 'What you see is what you get: this is a scan of this exact apartment, not an artist’s impression. Finishes, fittings and views are as captured.'
       : `Scan of the ${t.title.toLowerCase()}, not an artist’s impression. ${unit.number} has the same layout and finishes; the floor and the view differ.`)}</div>`;
   const send = (action) => (inFrame ? parent.postMessage({ type: 'tour-action', action, unit: unit.id }, location.origin)
-    : (location.href = `/?project=${encodeURIComponent(unit.project.id)}&unit=${encodeURIComponent(unit.id)}&action=${action}`));
+    : (location.href = `./?project=${encodeURIComponent(unit.project.id)}&unit=${encodeURIComponent(unit.id)}&action=${action}`));
   if (open) {
     $('t-reserve').onclick = () => send('reserve');
     $('t-visit').onclick = () => send('visit');

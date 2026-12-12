@@ -55,7 +55,7 @@ function clikButton(plot) {
   return `<div class="clik-commit">
         <a class="btn btn-block btn-clik" id="clikbtn" href="${esc(link.url)}" target="_blank" rel="noopener">${esc(label)}</a>
         <p class="small muted">${esc(blurb)}</p>
-        ${state.brand.signInWithClik ? '<p class="xs muted">Then follow every step in <a href="/account.html">My account</a> with Sign in with Clik.</p>' : ''}</div>`;
+        ${state.brand.signInWithClik ? '<p class="xs muted">Then follow every step in <a href="./account.html">My account</a> with Sign in with Clik.</p>' : ''}</div>`;
 }
 
 // ---------- map ----------
@@ -641,7 +641,7 @@ function openVisitForm(plot) {
       <label for="v-pickup">Pickup point</label>
       <select id="v-pickup" name="pickup">${state.brand.siteVisitPickupPoints.map((x) => `<option>${esc(x)}</option>`).join('')}</select>
       <div class="error" id="v-err" role="alert"></div>
-      <label class="check"><input type="checkbox" name="consent" value="1" required /> <span class="small">I agree that ${esc(state.brand.companyName)} may contact me about this and keep my details as its <a href="/privacy" target="_blank" rel="noopener">privacy notice</a> explains.</span></label>
+      <label class="check"><input type="checkbox" name="consent" value="1" required /> <span class="small">I agree that ${esc(state.brand.companyName)} may contact me about this and keep my details as its <a href="./privacy" target="_blank" rel="noopener">privacy notice</a> explains.</span></label>
       <button class="btn btn-block" type="submit">Book my visit</button>
     </form>`);
   $('visitform').onsubmit = async (e) => {
@@ -672,7 +672,7 @@ function openReserveForm() {
       <label for="r-email">Email (for your receipt and sale agreement)</label><input id="r-email" name="email" type="email" autocomplete="email" />
       <label class="check"><input type="checkbox" required /> <span class="small">I understand the ${esc(kes(q.bookingFee))} booking fee holds this ${noun().toLowerCase()} for ${project.reservation_days} days and counts toward my deposit. If I don't pay the deposit in time it is released and the fee is refunded under the company's refund policy.</span></label>
       <div class="error" id="r-err" role="alert"></div>
-      <label class="check"><input type="checkbox" name="consent" value="1" required /> <span class="small">I agree that ${esc(state.brand.companyName)} may contact me about this and keep my details as its <a href="/privacy" target="_blank" rel="noopener">privacy notice</a> explains.</span></label>
+      <label class="check"><input type="checkbox" name="consent" value="1" required /> <span class="small">I agree that ${esc(state.brand.companyName)} may contact me about this and keep my details as its <a href="./privacy" target="_blank" rel="noopener">privacy notice</a> explains.</span></label>
       <button class="btn btn-block" type="submit">Pay ${esc(kes(q.bookingFee))} with M-Pesa</button>
       <p class="small muted" style="margin-top:.5rem">Paying from abroad? Book a site visit or WhatsApp us and we'll send bank details.</p>
     </form>`);
@@ -704,7 +704,7 @@ function openReserveForm() {
         <p style="text-align:center">M-Pesa receipt <b>${esc(result.receipt)}</b>. Keep your booking reference:</p>
         <p style="text-align:center"><span class="refbox">${esc(r.ref)}</span></p>
         <p class="small">Next: pay the deposit balance by <b>${esc(date(r.quote.depositDue))}</b>. Pay from your account page, or on M-Pesa Paybill <b>${esc(state.brand.paybill)}</b> with account number <b>${esc(r.ref)}</b>. We'll send your offer letter and sale agreement.</p>
-        <a class="btn btn-block" href="/account.html">Go to my account</a>`);
+        <a class="btn btn-block" href="./account.html">Go to my account</a>`);
     } else {
       modal(`<h2>Payment not completed</h2><p>${esc(result.result_desc || 'The M-Pesa request timed out.')}</p>
         <p class="small muted">${noun()} ${esc(plot.number)} stays held for you for a few minutes. Try again in a moment, or WhatsApp us.</p>`);
@@ -716,7 +716,7 @@ function openReserveForm() {
 function openTour(u) {
   if (!u?.tour) return toast('No walk-through for this one yet', 'error');
   const layer = $('tourlayer');
-  layer.innerHTML = `<iframe title="3D walk-through of ${esc(u.number)}" src="/tour.html?unit=${encodeURIComponent(u.id)}" allow="fullscreen"></iframe>`;
+  layer.innerHTML = `<iframe title="3D walk-through of ${esc(u.number)}" src="./tour.html?unit=${encodeURIComponent(u.id)}" allow="fullscreen"></iframe>`;
   layer.hidden = false;
   document.body.classList.add('touring');
   state.tourUnit = u;

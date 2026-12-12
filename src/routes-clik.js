@@ -189,7 +189,7 @@ export function mountClik(app, { wrap, limit, origin }) {
     const o = new URL(origin(req));
     const hosts = (await db.all('SELECT host FROM tenant_hosts WHERE tenant_id = ? AND verified ORDER BY host', [req.tenant.id])).map((h) => h.host);
     const port = o.port ? `:${o.port}` : '';
-    return [...new Set([`${o.origin}/clik/auth/callback`, ...hosts.map((h) => `${o.protocol}//${h}${port}/clik/auth/callback`)])].slice(0, 10);
+    return [...new Set([`${origin(req)}/clik/auth/callback`, ...hosts.map((h) => `${o.protocol}//${h}${port}/clik/auth/callback`)])].slice(0, 10);
   }
   const callbackFor = (req) => {
     const want = `${origin(req)}/clik/auth/callback`;
