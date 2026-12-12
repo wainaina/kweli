@@ -65,8 +65,9 @@ async function companies(rows) {
       <thead><tr><th>Company</th><th>Address</th><th>Status</th><th>Plan</th><th>Clik</th><th class="num">Projects</th><th class="num">Listings</th>
         <th class="num">Deals (30 d)</th><th class="num">Collected</th><th class="num">Staff</th><th>Last activity</th><th></th></tr></thead>
       <tbody>${rows.map((r) => {
-        const host = (r.hosts || '').split(' ')[0];
-        const href = host ? `${location.protocol}//${host}${location.port ? ':' + location.port : ''}/` : '';
+        // Until it has paid and its DNS record exists, a company's site is at /s/<slug>/ on this host.
+        const host = r.subdomain_live ? (r.hosts || '').split(' ')[0] : `${location.host}/s/${r.id}`;
+        const href = r.subdomain_live ? (host ? `${location.protocol}//${host}${location.port ? ':' + location.port : ''}/` : '') : `/s/${encodeURIComponent(r.id)}/`;
         const billing = r.billing_state === 'trial' ? `trial to ${date(r.trial_ends_at)}` : r.billing_state;
         return `<tr>
         <td><b>${esc(r.name)}</b><div class="small muted">${esc(r.id)} · since ${esc(date(r.created_at))}</div></td>
@@ -78,10 +79,13 @@ async function companies(rows) {
         <td class="num">${r.deals} <span class="small muted">(${r.deals_30d})</span></td><td class="num">${esc(kes(r.collected))}</td>
         <td class="num">${r.staff}</td><td class="small">${esc(r.last_activity ? date(r.last_activity) : '—')}</td>
         <td style="white-space:nowrap"><button class="btn btn-ghost btn-sm" data-bill="${esc(r.id)}">Billing</button>
+          <button class="btn btn-ghost btn-sm" data-sub="${esc(r.id)}" data-live="${r.subdomain_live ? '' : '1'}">${r.subdomain_live ? 'Back to /s/ address' : 'Own subdomain live'}</button>
           <button class="btn btn-sm ${r.status === 'active' ? 'btn-ghost' : ''}" data-id="${esc(r.id)}" data-to="${r.status === 'active' ? 'suspended' : 'active'}">
           ${r.status === 'active' ? 'Suspend' : 'Unsuspend'}</button></td></tr>`;
       }).join('')}</tbody></table></div>
     <div id="billbox"></div>
+    <p class="small muted">A company's own subdomain needs a DNS record, added once it has paid. Until then its site and staff area are
+      at this host's /s/&lt;slug&gt;/ address; press "Own subdomain live" after adding the record (and the app's domain).</p>
     <p class="small muted">Suspending closes the company's public site and staff area and signs its staff out. Nothing is deleted.
       A company suspended for an unpaid invoice can still sign in to see it, and is unsuspended when the invoice is marked paid.</p>`;
   document.querySelectorAll('[data-to]').forEach((b) => (b.onclick = () => {
@@ -90,6 +94,11 @@ async function companies(rows) {
     act(() => call(`/api/super/tenants/${encodeURIComponent(b.dataset.id)}/status`, { method: 'POST', body: { status: to } }), to === 'suspended' ? 'Suspended' : 'Active again');
   }));
   document.querySelectorAll('[data-bill]').forEach((b) => (b.onclick = () => billingBox(b.dataset.bill)));
+  document.querySelectorAll('[data-sub]').forEach((b) => (b.onclick = () => {
+    const id = b.dataset.sub, live = Boolean(b.dataset.live);
+    if (live && !confirm(`Move ${id} to its own subdomain? Only once it has paid and its DNS record and the app's domain are in place, or its site stops loading.`)) return;
+    act(() => call(`/api/super/tenants/${encodeURIComponent(id)}/subdomain`, { method: 'POST', body: { live } }), live ? 'Now on its own subdomain' : 'Back on the /s/ address');
+  }));
 }
 
 async function billingBox(id) {

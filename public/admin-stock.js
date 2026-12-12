@@ -61,7 +61,7 @@ function projectView(p) {
   ctx.body.innerHTML = `
     <button class="btn btn-ghost btn-sm" id="stk-back">← All projects</button>
     <div class="spread" style="margin:.6rem 0"><h2 style="margin:0">${esc(p.name)}</h2>
-      <div class="row" style="gap:.4rem"><a class="btn btn-ghost btn-sm" href="/p/${encodeURIComponent(p.id)}" target="_blank" rel="noopener">Its page</a>
+      <div class="row" style="gap:.4rem"><a class="btn btn-ghost btn-sm" href="./p/${encodeURIComponent(p.id)}" target="_blank" rel="noopener">Its page</a>
       <a class="btn btn-ghost btn-sm" id="stk-csv" href="#">Download the price list (CSV)</a></div></div>
     ${own ? '' : '<div class="alert alert-info small">Only an owner can change prices and terms.</div>'}
     <details class="card" ${own ? '' : 'open'}><summary><b>Terms and description</b></summary>

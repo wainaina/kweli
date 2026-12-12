@@ -37,6 +37,68 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.disable('x-powered-by');
   // Paths are matched exactly as written, so role checks on req.path can't be dodged with /STAFF.
   app.set('case sensitive routing', true);
+
+  // Behind a TLS proxy (DigitalOcean App Platform): KWELI_TRUST_PROXY=1 takes the scheme from X-Forwarded-Proto
+  // and the visitor's address from KWELI_CLIENT_IP_HEADER (DigitalOcean sets do-connecting-ip), so links say
+  // https and rate limits and the audit log see visitors, not the proxy. Off by default: those headers are only
+  // trustworthy behind a proxy that sets them.
+  if (process.env.KWELI_TRUST_PROXY === '1') {
+    const ipHeader = String(process.env.KWELI_CLIENT_IP_HEADER || '').toLowerCase();
+    app.use((req, res, next) => {
+      const proto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim();
+      if (proto === 'https' || proto === 'http') Object.defineProperty(req, 'protocol', { value: proto, configurable: true });
+      const ip = ipHeader && String(req.get(ipHeader) || '').split(',')[0].trim();
+      if (ip) Object.defineProperty(req, 'ip', { value: ip, configurable: true });
+      next();
+    });
+  }
+
+  // ---- companies that haven't paid yet: <platform host>/s/<slug>/… (see subdomainLive in tenants.js) ----
+  // The prefix is stripped, so every route below sees the usual paths. Pages ask for /api/…, /media/… and
+  // /styles.css without it; those requests carry the page's address as Referer (or, failing that, the cookie
+  // set here), which names the company. Paths that belong to the platform itself are never taken over.
+  const PLATFORM_ONLY = /^\/(start\.(html|js)|super\.(html|js)|api\/(platform|super|worker|clik\/webhooks)(\/|$)|api\/mpesa\/(callback|c2b)\/)/;
+  const siteCookie = (req) => /(?:^|;\s*)kweli_site=([a-z0-9-]{1,63})(?:;|$)/.exec(req.headers.cookie || '')?.[1] || '';
+  const refererSite = (req) => {
+    try {
+      const u = new URL(req.get('referer') || '');
+      return u.host === req.get('host') ? tenants.SITE_PATH.exec(u.pathname)?.[1] || '' : '';
+    } catch {
+      return '';
+    }
+  };
+  app.use(async (req, res, next) => {
+    try {
+      if (!tenants.isPlatformHost(req.hostname)) return next();
+      const query = req.url.slice(req.path.length);
+      const m = tenants.SITE_PATH.exec(req.path);
+      if (m) {
+        const t = await tenants.getTenant(m[1]);
+        if (!t) return res.status(404).type('text').send('There is no site at this address.');
+        if (tenants.subdomainLive(t)) return res.redirect(301, `${(await tenants.siteOrigin(t.id)).url}${m[2] || '/'}${query}`);
+        if (!m[2]) return res.redirect(301, `/s/${t.id}/${query}`);
+        req.url = m[2] + query;
+        req.siteTenant = t;
+        res.cookie('kweli_site', t.id, { path: '/', sameSite: 'lax', httpOnly: true, secure: req.protocol === 'https' });
+        return next();
+      }
+      if (PLATFORM_ONLY.test(req.path)) return next();
+      const fromPage = refererSite(req);
+      // Plain / is the platform's own front door, unless a company's page links to its own home.
+      if (req.path === '/' && !fromPage) return next();
+      const t = await tenants.getTenant(fromPage || siteCookie(req));
+      if (!t || tenants.subdomainLive(t)) return next();
+      // A link to /admin.html (say) from a company's page: show it at that company's address.
+      if (req.method === 'GET' && (req.get('sec-fetch-mode') === 'navigate' || req.path === '/' || /\.html$/.test(req.path))) {
+        return res.redirect(302, `/s/${t.id}${req.path}${query}`);
+      }
+      req.siteTenant = t;
+      next();
+    } catch (e) {
+      next(e);
+    }
+  });
+
   // Bigger bodies only where a logo or a CSV is uploaded.
   // Clik webhooks are verified against the exact bytes Clik signed, so keep them raw.
   app.use('/api/clik/webhooks', express.raw({ type: '*/*', limit: '256kb' }));
@@ -83,8 +145,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // ---------------- which tenant? ----------------
   app.use(async (req, res, next) => {
     try {
-      req.platform = tenants.isPlatformHost(req.hostname);
-      req.tenant = req.platform ? null : await tenants.resolveHost(req.hostname);
+      req.platform = !req.siteTenant && tenants.isPlatformHost(req.hostname);
+      req.tenant = req.siteTenant || (req.platform ? null : await tenants.resolveHost(req.hostname));
       next();
     } catch (e) {
       next(e);
@@ -93,7 +155,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Behind the TLS proxy req.protocol is http; public addresses are always https (links in ads, previews,
   // sitemaps must not redirect). Only local development hosts stay http.
   const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$|\.(localhost|test)(:\d+)?$/i;
-  const origin = (req) => `${req.protocol === 'https' || !LOCAL.test(req.get('host') || '') ? 'https' : 'http'}://${req.get('host')}`;
+  // A company still on the platform host (see /s/<slug>/ above) keeps that prefix in every link it is given.
+  const origin = (req) => `${req.protocol === 'https' || !LOCAL.test(req.get('host') || '') ? 'https' : 'http'}://${req.get('host')}${req.siteTenant ? `/s/${req.siteTenant.id}` : ''}`;
 
   // Platform pages live only on the platform host; tenant sites live only on tenant hosts.
   app.get('/', (req, res, next) => (req.platform ? res.redirect(302, '/start.html') : next()));
@@ -162,8 +225,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     const r = await signUp(req.body || {});
     await audit.record({ tenantId: r.tenant, actor: { kind: 'public', name: String(req.body?.owner?.email || '').toLowerCase() }, action: 'tenant.create', target: r.tenant,
       detail: { listings: r.listings }, ip: req.ip });
+    // Its own subdomain only once it has paid (and on a laptop, where every subdomain works); until then
+    // the new site lives on the platform host under /s/<slug>.
     const port = req.get('host').includes(':') ? ':' + req.get('host').split(':').pop() : '';
-    const site = `${req.protocol}://${r.tenant}.${tenants.BASE_DOMAIN}${port}`;
+    const site = tenants.subdomainLive(await tenants.getTenant(r.tenant))
+      ? `${origin(req).split(':')[0]}://${r.tenant}.${tenants.BASE_DOMAIN}${port}`
+      : `${origin(req)}/s/${r.tenant}`;
     // The handoff code is one-use and short-lived; it lets the new owner land signed in on their own site.
     return { tenant: r.tenant, site, admin: `${site}/admin.html#handoff=${r.handoff}`, listings: r.listings };
   }));
@@ -186,6 +253,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   };
   app.use('/api/super', limit('super', 60, 60000), superAuth);
   app.get('/api/super/tenants', wrap(() => tenants.usage()));
+  app.post('/api/super/tenants/:id/subdomain', wrap(async (req) => {
+    const r = await tenants.setSubdomainLive(req.params.id, req.body?.live === true);
+    await audit.fromReq(req, r.subdomain_live ? 'tenant.subdomain_on' : 'tenant.subdomain_off', req.params.id, {}, req.params.id);
+    return r;
+  }));
   app.post('/api/super/tenants/:id/status', wrap(async (req) => {
     const status = String(req.body?.status || '');
     const r = await tenants.setStatus(req.params.id, status);
@@ -610,7 +682,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       if (!fresh.oidc_client_id && req) {
         const o = new URL(origin(req));
         const hosts = (await db.all('SELECT host FROM tenant_hosts WHERE tenant_id = ? AND verified', [tenant.id])).map((h) => `${o.protocol}//${h.host}${o.port ? `:${o.port}` : ''}/clik/auth/callback`);
-        await clikPlatform.registerSignIn(fresh, [...new Set([`${o.origin}/clik/auth/callback`, ...hosts])].slice(0, 10))
+        await clikPlatform.registerSignIn(fresh, [...new Set([`${origin(req)}/clik/auth/callback`, ...hosts])].slice(0, 10))
           .then(() => audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.signin_setup', target: 'platform' }))
           .catch((e) => console.log(`Clik (${tenant.id}): Sign in with Clik not set up: ${e.message}`));
       }

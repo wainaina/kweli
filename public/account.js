@@ -11,7 +11,7 @@ function login(error = '') {
       <div class="eyebrow">My account</div>
       <h2 style="margin-top:.2rem">See your home, plot or stay</h2>
       ${brand.signInWithClik ? `<p class="small muted">Sign in with Clik to see every deal you have with ${esc(brand.companyName)}: its progress, documents, payments and messages.</p>
-        <a class="btn btn-clik btn-block btn-lg" href="/clik/auth/start?for=buyer&return=/account.html">Sign in with Clik</a>
+        <a class="btn btn-clik btn-block btn-lg" href="./clik/auth/start?for=buyer&return=/account.html">Sign in with Clik</a>
         <div class="row" style="margin:1.1rem 0 .2rem;color:var(--muted)"><hr style="flex:1;border:0;border-top:1px solid var(--line)"><span class="xs">or open one booking</span><hr style="flex:1;border:0;border-top:1px solid var(--line)"></div>` : ''}
       <p class="muted small">Enter the booking reference from your receipt and the phone number you booked with.</p>
       <form id="login">
@@ -82,7 +82,7 @@ function render(a) {
       <div class="muted small">${esc(a.project.name)} · ${esc(a.project.location)}</div>
       <h1>${a.plot ? `${esc(a.noun)} ${esc(a.plot.number)}` : 'Site visit booking'}</h1>
     </div><div style="text-align:right"><div class="small muted">Booking reference</div><span class="refbox">${esc(a.ref)}</span></div></div>
-    <p><span class="badge b-reserved">${esc(a.stageLabel)}</span> <span class="small muted">${esc(a.customer.name)}</span>${a.plot?.tour ? ` <a class="btn btn-sm" style="margin-left:.5rem" href="/tour.html?unit=${encodeURIComponent(a.plot.id)}">▶ Walk through it again</a>` : ''}</p>
+    <p><span class="badge b-reserved">${esc(a.stageLabel)}</span> <span class="small muted">${esc(a.customer.name)}</span>${a.plot?.tour ? ` <a class="btn btn-sm" style="margin-left:.5rem" href="./tour.html?unit=${encodeURIComponent(a.plot.id)}">▶ Walk through it again</a>` : ''}</p>
     ${a.stage === 'lost' ? `<div class="card"><b>This booking has closed.</b> <span class="muted">${esc(a.lostReason)}</span> Contact us on WhatsApp about a refund or a new choice.</div>` : ''}
     ${a.plot ? `
     <div class="card" style="margin:1rem 0">
@@ -117,7 +117,7 @@ function render(a) {
     <div id="docs" class="row" style="margin-top:1rem;flex-wrap:wrap;gap:.4rem"></div>` : ''}
     ${a.visits.length ? `<h3 style="margin-top:1rem">Site visits</h3><div class="card">${a.visits.map((v) => `<div>${esc(date(v.visit_date))}, pickup at ${esc(v.pickup)} <span class="muted small">(${esc(v.status)})</span></div>`).join('')}</div>` : ''}
     <details class="card" style="margin-top:1rem"><summary><b>Your details and privacy</b></summary>
-      <p class="small muted">${esc(brand.companyName)} keeps your details as its <a href="/privacy" target="_blank" rel="noopener">privacy notice</a> explains.</p>
+      <p class="small muted">${esc(brand.companyName)} keeps your details as its <a href="./privacy" target="_blank" rel="noopener">privacy notice</a> explains.</p>
       <div class="row" style="flex-wrap:wrap;gap:.4rem">
         <button class="btn btn-ghost btn-sm" id="pv-export">Download my details</button>
         <button class="btn btn-ghost btn-sm" id="pv-stop">Stop SMS and email reminders</button>
@@ -227,7 +227,7 @@ function renderMine() {
         ${t ? `<div class="progress" aria-hidden="true"><div style="width:${Number(t.progress) || 0}%"></div></div><p class="small" style="margin:0"><b>Next:</b> ${esc(t.next)}</p>` : '<p class="small muted">Waiting for the details from Clik.</p>'}
       </a>`;
     }).join('')}</div>`
-    : `<div class="card empty"><div class="icon">${icon('home', 22)}</div><h3>No deals on Clik yet</h3><p class="small">When you commit to a plot, rent a home or book a stay with Clik, it shows here with every step.</p><a class="btn" href="/">Browse homes and land</a></div>`}
+    : `<div class="card empty"><div class="icon">${icon('home', 22)}</div><h3>No deals on Clik yet</h3><p class="small">When you commit to a plot, rent a home or book a stay with Clik, it shows here with every step.</p><a class="btn" href="./">Browse homes and land</a></div>`}
     ${other.length ? `<div class="section-title"><h3>Other bookings</h3></div><div class="card"><table><tbody>${other.map((d) => `<tr><td><b>${esc(d.project)}</b>${d.plot ? ` · ${esc(d.plot)}` : ''}</td><td>${esc(STAGE_WORDS[d.stage] || d.stage)}</td><td class="num"><span class="refbox" style="font-size:.85rem">${esc(d.ref)}</span></td></tr>`).join('')}</tbody></table>
       <p class="hint">Open one of these with its reference and your phone number to pay with M-Pesa.</p></div>` : ''}
     <div style="margin-top:1rem">${contact()}</div>`;
@@ -252,7 +252,7 @@ async function renderDeal(ref) {
     <a href="#" class="small">← All my deals</a>
     <div class="page-head" style="margin-top:.6rem"><div><div class="eyebrow">${esc(d.project)}${d.location ? ` · ${esc(d.location)}` : ''}</div>
       <h1>${esc(d.plot ? `${d.unitType || d.propertyType || 'Unit'} ${d.plot}`.replace(/^(\w)/, (c) => c.toUpperCase()) : d.project)}</h1></div>
-      <div class="row">${d.tour ? `<a class="btn btn-ghost btn-sm" href="/tour.html?unit=${encodeURIComponent(d.tour)}">▶ Walk through it</a>` : ''}<span class="xs muted">Ref ${esc(d.ref)}</span></div></div>
+      <div class="row">${d.tour ? `<a class="btn btn-ghost btn-sm" href="./tour.html?unit=${encodeURIComponent(d.tour)}">▶ Walk through it</a>` : ''}<span class="xs muted">Ref ${esc(d.ref)}</span></div></div>
     <div class="deal-layout">
       <section class="card">${t ? timelineHtml(t, { side: 'customer' }) : '<p class="muted">Waiting for the details from Clik.</p>'}</section>
       <div class="vstack">

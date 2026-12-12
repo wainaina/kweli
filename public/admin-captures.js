@@ -123,7 +123,7 @@ function drawEditor(reloadFrame = false) {
         <div class="vstack" style="gap:.8rem;min-width:0"><div class="card cap-preview" id="cap-prev"></div><div id="cap-side" class="vstack" style="gap:.8rem"></div></div></div>`;
     frameRoom = '';
     $('cap-prev').innerHTML = `<div class="spread" style="margin-bottom:.5rem"><b>Preview</b><span class="small muted" id="cap-pickhint"></span></div>
-      ${hasView() || !kindOk ? `<iframe id="cap-frame" title="Walk-through preview" src="/tour.html?tour=${encodeURIComponent(c.id)}&preview=1&edit=1"></iframe>` : `<div class="cap-empty muted">${isScan() ? 'The scan shows here when it is ready' : 'Upload a 360° photo to see it here'}</div>`}`;
+      ${hasView() || !kindOk ? `<iframe id="cap-frame" title="Walk-through preview" src="./tour.html?tour=${encodeURIComponent(c.id)}&preview=1&edit=1"></iframe>` : `<div class="cap-empty muted">${isScan() ? 'The scan shows here when it is ready' : 'Upload a 360° photo to see it here'}</div>`}`;
   }
   $('cap-head').innerHTML = `<button class="btn btn-ghost btn-sm" id="cap-back">← All walk-throughs</button>${statusBadge(c.status)}
     <span class="small muted">${esc(LABEL[c.kind] || c.kind)}${c.publishedAt ? ` · published ${esc(new Date(c.publishedAt).toLocaleDateString())}` : ''}</span>`;
