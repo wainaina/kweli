@@ -34,9 +34,18 @@ export const fromReq = (req, action, target = '', detail = {}, tenantId = req.te
   record({ tenantId, actor: actorOf(req), action, target, detail, ip: req.ip });
 
 /** Newest first. tenantId null = every company (super-admin). `before` pages by id. */
-export async function list({ tenantId, limit = 100, before = null, action = '' } = {}) {
+export async function list({ tenantId, limit = 100, before = null, action = '', q = '', from = '', to = '' } = {}) {
   const where = [];
   const args = [];
+  const day = (x) => (/^\d{4}-\d{2}-\d{2}$/.test(String(x || '')) ? String(x) : '');
+  // Days are Nairobi days, like the rest of the staff area.
+  if (day(from)) where.push("(created_at AT TIME ZONE 'Africa/Nairobi')::date >= ?::date"), args.push(day(from));
+  if (day(to)) where.push("(created_at AT TIME ZONE 'Africa/Nairobi')::date <= ?::date"), args.push(day(to));
+  for (const w of String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5)) {
+    const like = `%${w.slice(0, 60).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    where.push("(LOWER(COALESCE(actor, '')) LIKE ? OR LOWER(COALESCE(target, '')) LIKE ? OR LOWER(action) LIKE ? OR LOWER(detail) LIKE ?)");
+    args.push(like, like, like, like);
+  }
   if (tenantId !== undefined && tenantId !== null) where.push('tenant_id = ?'), args.push(tenantId);
   if (before) where.push('id < ?'), args.push(Number(before));
   if (action) where.push('action LIKE ?'), args.push(`${String(action).replace(/[%_]/g, '')}%`);

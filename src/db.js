@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS plots (
   floor INTEGER,                                 -- apartments: 0 = ground
   unit_type TEXT NOT NULL DEFAULT '',
   aspect TEXT NOT NULL DEFAULT '',
-  tour TEXT NOT NULL DEFAULT '',                 -- id of the captured walk-through (public/tours/<id>.json)
+  tour TEXT NOT NULL DEFAULT '',                 -- id of the walk-through: a capture (see captures)
   rent_monthly INTEGER,                          -- apartments to let: KES a month (NULL = for sale)
   clik_listing TEXT NOT NULL DEFAULT '',
   clik_url TEXT NOT NULL DEFAULT '',
@@ -279,6 +279,136 @@ ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_action TEXT NOT NULL DEFAULT '';
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_status TEXT NOT NULL DEFAULT '';     -- the listing's status on Clik, last we heard
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_deal TEXT NOT NULL DEFAULT '';       -- deal_… when the deal runs on Clik
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_state TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS campaign TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS assigned_to BIGINT;                        -- staff_users.id looking after the lead
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS follow_up_on DATE;                         -- next call or task
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS follow_up_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS sold_by BIGINT;                            -- staff_users.id credited with the sale (commission), set at reservation
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS deposit_days INTEGER;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS messaging TEXT NOT NULL DEFAULT '{}';    -- JSON: channels, automatic messages, SMS and email templates
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS no_messages BOOLEAN NOT NULL DEFAULT false; -- asked not to get SMS or email
+CREATE TABLE IF NOT EXISTS outbox (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  deal_id BIGINT NOT NULL,
+  channel TEXT NOT NULL,                         -- sms | whatsapp | email
+  to_addr TEXT NOT NULL,
+  kind TEXT NOT NULL,                            -- payment_received | due_soon | overdue | visit_tomorrow | enquiry | custom
+  subject TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  status TEXT NOT NULL,                          -- simulated (no provider) | queued | sent | failed
+  dedupe TEXT,                                   -- automatic messages: one per event and channel
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (tenant_id, deal_id) REFERENCES deals(tenant_id, id),
+  UNIQUE (tenant_id, dedupe)
+);
+CREATE INDEX IF NOT EXISTS outbox_tenant ON outbox (tenant_id, id DESC);
+-- Outbox for tenancies and tests too, and real delivery through each company's provider.
+ALTER TABLE outbox ALTER COLUMN deal_id DROP NOT NULL;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS tenancy_id BIGINT;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS html TEXT NOT NULL DEFAULT '';           -- the email as sent (branded layout)
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS provider_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS error TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS next_try_at TIMESTAMPTZ;
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS outbox_queued ON outbox (status, next_try_at) WHERE status = 'queued';
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS delivery TEXT NOT NULL DEFAULT '';         -- from the provider's report: delivered | failed | pending
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS delivery_note TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS outbox_provider_id ON outbox (tenant_id, provider_id) WHERE provider_id <> '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS charges INTEGER NOT NULL DEFAULT 0;        -- approved late-payment charges, KES
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS plan_start TIMESTAMPTZ;                    -- a new payment plan starts here (else reserved_at)
+CREATE TABLE IF NOT EXISTS deal_changes (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  deal_id BIGINT NOT NULL,
+  kind TEXT NOT NULL,                            -- discount | charge | plan | refund | move_unit | move_buyer
+  amount INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '{}',
+  words TEXT NOT NULL,                           -- what it does, in words
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,                          -- pending | approved | rejected
+  asked_by TEXT NOT NULL,
+  decided_by TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at TIMESTAMPTZ,
+  FOREIGN KEY (tenant_id, deal_id) REFERENCES deals(tenant_id, id)
+);
+CREATE INDEX IF NOT EXISTS deal_changes_deal ON deal_changes (tenant_id, deal_id);
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS consent_at TIMESTAMPTZ;                -- agreed to be contacted and to the privacy notice
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS consent_where TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS tenancies (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  ref TEXT NOT NULL UNIQUE,                      -- TN…: the tenant's reference (and Paybill account, later)
+  plot_id TEXT NOT NULL,
+  customer_id BIGINT NOT NULL,
+  rent INTEGER NOT NULL,
+  deposit INTEGER NOT NULL DEFAULT 0,
+  due_day INTEGER NOT NULL DEFAULT 1,
+  start_on DATE NOT NULL,
+  end_on DATE,
+  status TEXT NOT NULL,                          -- active | ended
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY (tenant_id, plot_id) REFERENCES plots(tenant_id, id),
+  FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)
+);
+ALTER TABLE tenancies ADD COLUMN IF NOT EXISTS plot_status_before TEXT NOT NULL DEFAULT 'available';  -- restored when it ends
+CREATE TABLE IF NOT EXISTS rent_charges (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  tenancy_id BIGINT NOT NULL REFERENCES tenancies(id),
+  period TEXT NOT NULL,                          -- YYYY-MM
+  amount INTEGER NOT NULL,
+  due_on DATE NOT NULL,
+  UNIQUE (tenancy_id, period)
+);
+CREATE TABLE IF NOT EXISTS rent_payments (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  tenancy_id BIGINT NOT NULL REFERENCES tenancies(id),
+  amount INTEGER NOT NULL,
+  method TEXT NOT NULL,
+  receipt TEXT NOT NULL,
+  paid_on DATE NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, receipt)
+);
+CREATE TABLE IF NOT EXISTS repairs (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  tenancy_id BIGINT REFERENCES tenancies(id),
+  plot_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'normal',       -- low | normal | urgent
+  status TEXT NOT NULL,                          -- open | in_progress | done
+  reported_by TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS privacy_requests (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  customer_id BIGINT NOT NULL,
+  kind TEXT NOT NULL,                            -- erase
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,                          -- open | done
+  closed_by TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  closed_at TIMESTAMPTZ,
+  FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)
+);                      -- days to pay the deposit, fixed at reservation
+ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS commission_pct NUMERIC(5,2) NOT NULL DEFAULT 0;  -- % of the price on sales they look after         -- JSON utm tags of the ad or link that brought the lead (campaign.js)
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS share TEXT NOT NULL DEFAULT '{}';       -- JSON listing page: headline, summary, photo, card, cardKey
 CREATE UNIQUE INDEX IF NOT EXISTS deals_clik_deal ON deals (tenant_id, clik_deal) WHERE clik_deal <> '';
 
 -- Every webhook Clik sent us, once. The event id makes a retried or replayed delivery a no-op.
@@ -297,6 +427,13 @@ CREATE TABLE IF NOT EXISTS clik_events (
   done_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS clik_events_pending ON clik_events (status, received_at) WHERE status = 'pending';
+
+-- Kweli's own settings as a platform (one row each): its Clik webhook endpoint and sealed signing secret.
+CREATE TABLE IF NOT EXISTS platform_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 -- Custom domains: a company's own address, mapped once it proves it controls it (a TXT record).
 ALTER TABLE tenant_hosts ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'subdomain';   -- subdomain | custom
@@ -359,7 +496,127 @@ CREATE INDEX IF NOT EXISTS audit_tenant ON audit_log (tenant_id, id DESC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS tenants_clik_business ON tenants (clik_business) WHERE clik_business <> '';
 CREATE SEQUENCE IF NOT EXISTS invoice_number_seq;
+-- Phase 3: deeper Clik.
+-- The last deal Clik reported (its JSON: stages, payments, documents, approvals) for the timeline.
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_snapshot TEXT NOT NULL DEFAULT '';
+ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_synced_at TIMESTAMPTZ;
+-- The company's link as Clik last reported it (active | suspended | revoked), and its Sign in with Clik client.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS clik_biz_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS clik_biz_checked_at TIMESTAMPTZ;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS clik_revoked_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS oidc_client_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS oidc_redirects TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS clik_sub TEXT NOT NULL DEFAULT '';
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS clik_customer TEXT NOT NULL DEFAULT '';   -- cus_… (per business on Clik)
+
+-- Notifications in Kweli: for staff (the company) or for one customer.
+CREATE TABLE IF NOT EXISTS notifications (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  audience TEXT NOT NULL,                          -- staff | customer
+  customer_id BIGINT,
+  deal_id BIGINT,
+  kind TEXT NOT NULL,                              -- deal | stage | payment | document | message | support | link
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  dedupe TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  read_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS notifications_dedupe ON notifications (tenant_id, audience, dedupe) WHERE dedupe IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notifications_feed ON notifications (tenant_id, audience, customer_id, id DESC);
+
+-- Buyers signed in with Clik (a cookie session per company site).
+CREATE TABLE IF NOT EXISTS buyer_sessions (
+  token_hash TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  customer_id BIGINT NOT NULL,
+  clik_customer TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+-- OpenID Connect requests in flight (state → PKCE verifier and nonce), a few minutes each.
+CREATE TABLE IF NOT EXISTS oidc_requests (
+  state TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  verifier TEXT NOT NULL,
+  nonce TEXT NOT NULL,
+  purpose TEXT NOT NULL,                           -- buyer | staff
+  redirect_uri TEXT NOT NULL,
+  return_to TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Listing sync to Clik: what was last sent (hash of the feed item), and how it went.
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync TEXT NOT NULL DEFAULT '';        -- '' never | synced | error
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_sync_warn TEXT NOT NULL DEFAULT '';   -- what Clik skipped (a media item, the return link)
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS clik_synced_at TIMESTAMPTZ;
 ALTER TABLE deals ADD COLUMN IF NOT EXISTS clik_took_plot BOOLEAN NOT NULL DEFAULT false;   -- this Clik deal marked its plot sold/let
+
+-- Captures: a walk-through (360° photos, later 3D scans and drone sites) uploaded by staff, reviewed, then published.
+-- plots.tour holds a capture id. The demo tours shipped in public/tours/ become captures too (source 'builtin').
+CREATE TABLE IF NOT EXISTS captures (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  project_id TEXT,                               -- the project it belongs to ('' or NULL: any)
+  kind TEXT NOT NULL,                            -- pano | splat | drone_site
+  status TEXT NOT NULL DEFAULT 'uploading',      -- uploading | queued | processing | failed | ready_for_review | published | archived
+  source TEXT NOT NULL DEFAULT 'upload',         -- upload | builtin
+  title TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT 'show',            -- show: a show unit of the same type | unit: this exact unit
+  captured_by TEXT NOT NULL DEFAULT '',          -- who took the photos (a person or a capture partner)
+  captured_on DATE,
+  manifest TEXT NOT NULL DEFAULT '{}',           -- JSON: what tour.html plays (rooms and hotspots, or a scan and stations)
+  checks TEXT NOT NULL DEFAULT '{}',             -- JSON: what the publisher confirmed (no faces, occupants agreed)
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  published_at TIMESTAMPTZ,
+  published_by TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (tenant_id, id)
+);
+
+-- 3D scans: processing jobs for captures (phone video -> splat), run by workers outside the web server.
+-- A worker claims a job with a lease; if it goes quiet the job goes back to the queue (3 tries).
+CREATE TABLE IF NOT EXISTS capture_jobs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  capture_id TEXT NOT NULL,
+  kind TEXT NOT NULL,                            -- splat (drone_site later)
+  status TEXT NOT NULL DEFAULT 'queued',         -- queued | running | done | failed | cancelled
+  attempts INT NOT NULL DEFAULT 0,
+  worker_id TEXT NOT NULL DEFAULT '',
+  claimed_until TIMESTAMPTZ,
+  stage TEXT NOT NULL DEFAULT '',                -- frames | cameras | train | compress | upload
+  progress REAL NOT NULL DEFAULT 0,              -- 0..1 within the stage
+  error TEXT NOT NULL DEFAULT '',                -- plain words for staff
+  detail TEXT NOT NULL DEFAULT '',               -- the tool's last lines, for Kweli
+  stats TEXT NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS capture_jobs_open ON capture_jobs (status, created_at);
+CREATE INDEX IF NOT EXISTS capture_jobs_capture ON capture_jobs (tenant_id, capture_id);
+
+-- The computers that process jobs: your own (a Mac) or rented cloud GPUs Kweli starts and stops.
+CREATE TABLE IF NOT EXISTS capture_workers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'own',              -- own | cloud
+  token_hash TEXT NOT NULL,                      -- sha256 of its key; the key is shown once
+  state TEXT NOT NULL DEFAULT 'active',          -- own: active | revoked; cloud: starting | running | stopped
+  provider_id TEXT NOT NULL DEFAULT '',          -- cloud: the provider's machine id
+  hourly_usd REAL,                               -- cloud: the rate the provider quoted
+  info TEXT NOT NULL DEFAULT '{}',               -- what the worker says about itself (tools, OS)
+  current_job TEXT NOT NULL DEFAULT '',
+  online_at TIMESTAMPTZ,                         -- first time it asked for work
+  last_seen_at TIMESTAMPTZ,
+  last_job_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  stopped_at TIMESTAMPTZ
+);
 
 CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (tenant_id, deal_id);
@@ -380,3 +637,7 @@ export async function init(target) {
   if (!db) db = await open(target);
   return db;
 }
+
+/** The embedded database (PGlite in data/pg) is one process only: the server marks it while it runs. */
+export const embeddedPath = () => (process.env.DATABASE_URL || process.env.KWELI_DB ? '' : path.join(DATA_DIR, 'pg'));
+export const serverPidFile = () => path.join(DATA_DIR, 'server.pid');

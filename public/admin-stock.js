@@ -1,0 +1,253 @@
+// Staff portal: Projects and prices. Each project's terms and words, its units with prices and
+// on/off sale, many prices changed at once (with a preview), the price list as a CSV to edit in
+// Excel and load back, and a new project or phase. Owners change things; everyone else can look.
+import { api, esc, kes, toast } from './common.js';
+import { filterBar, matchesText, typeOf, PROPERTY_TYPES } from './filters.js';
+
+let ctx = null;          // { token, canEdit, isOwner, body, note }
+let data = null;
+let open = '';           // the project shown
+let filter = { type: '', status: '', q: '' };
+let typing = null;        // the unit search waits a moment after each key
+const $ = (id) => document.getElementById(id);
+const call = (path, opts = {}) => api(path, { ...opts, token: ctx.token() });
+const STATUS = { for_sale: 'For sale', coming_soon: 'Coming soon', sold_out: 'Sold out' };
+const UNIT = { available: 'Available', reserved: 'Reserved', held: 'Reserved', sold: 'Sold', let: 'Let', not_for_sale: 'Off sale' };
+
+export async function renderStock(c, projectId = open) {
+  ctx = c;
+  data = await call('/api/admin/stock');
+  open = data.some((p) => p.id === projectId) ? projectId : '';
+  ctx.note(`${data.length} project${data.length === 1 ? '' : 's'} · ${data.reduce((n, p) => n + p.units.length, 0)} units`);
+  if (open) return projectView(data.find((p) => p.id === open));
+  const own = ctx.isOwner();
+  ctx.body.innerHTML = `
+    <div class="spread" style="margin-bottom:.8rem"><p class="muted" style="margin:0">Prices, terms and what is on sale. Changes show on the site straight away${data.some(() => true) ? ' and reach Clik shortly' : ''}.</p>
+      ${own ? '<button class="btn btn-sm" id="stk-add">Add a project or phase</button>' : ''}</div>
+    <div id="fbar"></div><div id="fres"></div>
+    <div id="stk-new"></div>`;
+  const bar = filterBar($('fbar'), 'stock', [
+    { key: 'q', type: 'search', label: 'Search', placeholder: 'Search project or place' },
+    { key: 'type', type: 'select', label: 'Property type', all: 'All property types', options: PROPERTY_TYPES.filter(([k]) => data.some((p) => typeOf(p.kind) === k)) },
+    { key: 'status', type: 'select', label: 'Selling', all: 'Any', options: Object.entries(STATUS).filter(([k]) => data.some((p) => p.status === k)) },
+    { key: 'avail', type: 'check', label: 'Only with units available' },
+  ], draw);
+  function draw(f) {
+    const rows = data.filter((p) => matchesText(f.q, p.name, p.location, p.county) && (!f.type || typeOf(p.kind) === f.type) && (!f.status || p.status === f.status)
+      && (!f.avail || p.units.some((u) => u.status === 'available')));
+    bar.count(rows.length, data.length, 'projects');
+    $('fres').innerHTML = `<div class="grid2">${rows.map((p) => {
+      const avail = p.units.filter((u) => u.status === 'available');
+      const prices = avail.map((u) => u.price).filter((x) => x != null);
+      return `<button class="card stk-proj" data-open="${esc(p.id)}" style="text-align:left">
+        <div class="spread"><b>${esc(p.name)}</b><span class="badge b-${esc(p.status)}">${esc(STATUS[p.status] || p.status)}</span></div>
+        <div class="small muted">${esc(p.location)} · ${esc(p.kind)}</div>
+        <div class="small" style="margin-top:.4rem">${avail.length} of ${p.units.length} available${prices.length ? ` · from ${esc(kes(Math.min(...prices)))}` : ''}</div>
+      </button>`;
+    }).join('') || '<div class="card muted">No projects match these filters.</div>'}</div>`;
+    $('fres').querySelectorAll('[data-open]').forEach((b) => (b.onclick = () => renderStock(ctx, b.dataset.open)));
+  }
+  draw(bar.filters);
+  if (own) $('stk-add').onclick = newProjectForm;
+}
+
+function projectView(p) {
+  const own = ctx.isOwner();
+  const types = [...new Set(p.units.map((u) => u.unit_type).filter(Boolean))];
+  if (filter.type && !types.includes(filter.type)) filter.type = '';  // a type from another project
+  const shown = p.units.filter((u) => matchesText(filter.q, u.number, u.unit_type, u.size_label, u.title_no) && (!filter.type || u.unit_type === filter.type) && (!filter.status || (filter.status === 'available' ? u.status === 'available' : u.status === filter.status)));
+  const lets = p.units.some((u) => u.rent_monthly != null);
+  const dis = own ? '' : 'disabled';
+  ctx.body.innerHTML = `
+    <button class="btn btn-ghost btn-sm" id="stk-back">← All projects</button>
+    <div class="spread" style="margin:.6rem 0"><h2 style="margin:0">${esc(p.name)}</h2>
+      <div class="row" style="gap:.4rem"><a class="btn btn-ghost btn-sm" href="/p/${encodeURIComponent(p.id)}" target="_blank" rel="noopener">Its page</a>
+      <a class="btn btn-ghost btn-sm" id="stk-csv" href="#">Download the price list (CSV)</a></div></div>
+    ${own ? '' : '<div class="alert alert-info small">Only an owner can change prices and terms.</div>'}
+    <details class="card" ${own ? '' : 'open'}><summary><b>Terms and description</b></summary>
+      <form id="stk-terms" class="vstack" style="gap:.6rem;margin-top:.7rem">
+        <div class="grid2">
+          <label>Name <input name="name" value="${esc(p.name)}" ${dis}></label>
+          <label>Selling <select name="status" ${dis}>${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${p.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <label>Location <input name="location" value="${esc(p.location)}" ${dis}></label>
+          <label>County <input name="county" value="${esc(p.county)}" ${dis}></label>
+          <label>Deposit % <input name="deposit_pct" type="number" min="0" max="100" value="${p.deposit_pct}" ${dis}></label>
+          <label>Booking fee (KES) <input name="booking_fee" type="number" min="0" value="${p.booking_fee}" ${dis}></label>
+          <label>Title fee (KES) <input name="title_fee" type="number" min="0" value="${p.title_fee}" ${dis}></label>
+          <label>Instalment mark-up % <input name="instalment_markup_pct" type="number" min="0" max="100" value="${p.instalment_markup_pct}" ${dis}></label>
+          <label>Payment plans, in months <span class="xs muted">0 = cash</span><input name="plans" value="${esc(p.plans.join(', '))}" ${dis}></label>
+          <label>A reservation holds for (days) <input name="reservation_days" type="number" min="1" max="120" value="${p.reservation_days}" ${dis}></label>
+          <label>Title takes <input name="title_days" value="${esc(p.title_days)}" ${dis}></label>
+          <label>Ready <input name="completion" value="${esc(p.completion)}" placeholder="e.g. Ready to move in, or Q3 2027" ${dis}></label>
+        </div>
+        <label>Description <textarea name="description" rows="3" ${dis}>${esc(p.description)}</textarea></label>
+        <label>Nearby and included <span class="xs muted">one per line</span><textarea name="amenities" rows="3" ${dis}>${esc(p.amenities.join('\n'))}</textarea></label>
+        <label>Directions <textarea name="directions" rows="2" ${dis}>${esc(p.directions)}</textarea></label>
+        ${own ? '<div><button class="btn btn-sm">Save the terms</button></div>' : ''}
+      </form></details>
+    <div class="card" style="margin-top:1rem">
+      <div class="spread" style="flex-wrap:wrap;gap:.5rem"><h3 style="margin:0">Units</h3>
+        <div class="row" style="gap:.4rem;flex-wrap:wrap">
+          <input type="search" id="stk-q" value="${esc(filter.q)}" placeholder="Unit number, type or title no." aria-label="Search units" style="width:14rem">
+          <select id="stk-ftype" style="width:auto"><option value="">All types</option>${types.map((t) => `<option ${filter.type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+          <select id="stk-fstatus" style="width:auto"><option value="">Any status</option>${Object.entries({ available: 'Available', not_for_sale: 'Off sale', reserved: 'Reserved', sold: 'Sold', let: 'Let' }).map(([k, v]) => `<option value="${k}" ${filter.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        </div></div>
+      ${own ? `<form id="stk-bulk" class="stk-bulk">
+        <span class="small"><b id="stk-count">0</b> selected (none = all shown)</span>
+        <select name="by"><option value="pct">Raise or cut by %</option><option value="amount">Raise or cut by KES</option><option value="set">Set to KES</option></select>
+        <input name="value" type="number" step="any" placeholder="e.g. 5 or -2" style="width:8rem" required>
+        ${lets ? '<select name="field"><option value="price">Sale price</option><option value="rent_monthly">Monthly rent</option></select>' : ''}
+        <select name="round"><option value="1000">Round to 1,000</option><option value="10000">Round to 10,000</option><option value="50000">Round to 50,000</option><option value="100">Round to 100</option></select>
+        <button class="btn btn-sm">Preview</button></form><div id="stk-preview"></div>` : ''}
+      <div style="overflow:auto"><table class="stk-units"><thead><tr>${own ? '<th><input type="checkbox" id="stk-all" aria-label="Select all"></th>' : ''}<th>Unit</th><th>Type and size</th><th>Price</th>${lets ? '<th>Rent / month</th>' : ''}<th>Status</th><th>Title no.</th>${own ? '<th></th>' : ''}</tr></thead>
+      <tbody>${shown.map((u) => `<tr data-unit="${esc(u.id)}">
+        ${own ? `<td><input type="checkbox" data-pick value="${esc(u.id)}" aria-label="Select ${esc(u.number)}"></td>` : ''}
+        <td><b>${esc(u.number)}</b></td><td class="small">${esc(u.unit_type || '')}${u.unit_type && u.size_label ? ' · ' : ''}${esc(u.size_label)}</td>
+        <td>${own && ['available', 'not_for_sale'].includes(u.status) && !u.in_deal ? `<input class="stk-num" data-f="price" type="number" min="0" value="${u.price}" aria-label="Price of ${esc(u.number)}">` : esc(kes(u.price))}</td>
+        ${lets ? `<td>${own && ['available', 'not_for_sale'].includes(u.status) && !u.in_deal ? `<input class="stk-num" data-f="rent_monthly" type="number" min="0" value="${u.rent_monthly ?? ''}" placeholder="—" aria-label="Rent of ${esc(u.number)}">` : esc(u.rent_monthly == null ? '—' : kes(u.rent_monthly))}</td>` : ''}
+        <td><span class="badge b-${esc(u.status)}">${esc(UNIT[u.status] || u.status)}</span>${u.in_deal ? ' <span class="xs muted">sale under way</span>' : ''}</td>
+        <td>${own ? `<input data-f="title_no" value="${esc(u.title_no)}" style="width:9rem" aria-label="Title number of ${esc(u.number)}">` : esc(u.title_no)}</td>
+        ${own ? `<td>${!u.in_deal && u.status === 'available' ? '<button class="btn btn-ghost btn-sm" data-off>Take off sale</button>' : !u.in_deal && u.status === 'not_for_sale' ? '<button class="btn btn-ghost btn-sm" data-on>Put on sale</button>' : ''}</td>` : ''}
+      </tr>`).join('') || `<tr><td colspan="8" class="muted">No units match.</td></tr>`}</tbody></table></div>
+      ${own ? `<details style="margin-top:.8rem"><summary class="small"><b>Load a price list from a CSV</b></summary>
+        <p class="small muted">Download the price list, change prices in Excel or Google Sheets, save as CSV and load it here. Units are matched by number. You see every change before it is made.</p>
+        <input type="file" id="stk-file" accept=".csv,text/csv"><div id="stk-import"></div></details>` : ''}
+    </div>`;
+
+  $('stk-back').onclick = () => { clearTimeout(typing); renderStock(ctx, ''); };
+  $('stk-csv').onclick = (e) => { e.preventDefault(); download(p); };
+  $('stk-ftype').onchange = (e) => { filter.type = e.target.value; projectView(p); };
+  $('stk-fstatus').onchange = (e) => { filter.status = e.target.value; projectView(p); };
+  clearTimeout(typing);
+  $('stk-q').oninput = (e) => {
+    clearTimeout(typing);
+    typing = setTimeout(() => { if (!e.target.isConnected) return; filter.q = e.target.value; projectView(p); const q = $('stk-q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
+  };
+  if (!own) return;
+
+  $('stk-terms').onsubmit = async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(e.target));
+    try {
+      const r = await call(`/api/admin/projects/${encodeURIComponent(p.id)}`, { method: 'PATCH', body });
+      toast(Object.keys(r.changed).length ? 'Saved' : 'Nothing changed', 'ok');
+      renderStock(ctx, p.id);
+    } catch (err) { toast(err.message, 'error'); }
+  };
+  // One unit at a time: saved when a field is left.
+  ctx.body.querySelectorAll('tr[data-unit] input[data-f]').forEach((inp) => (inp.onchange = async () => {
+    const id = inp.closest('tr').dataset.unit;
+    try {
+      await call(`/api/admin/units/${encodeURIComponent(id)}`, { method: 'PATCH', body: { [inp.dataset.f]: inp.value } });
+      inp.classList.add('stk-saved');
+      setTimeout(() => inp.classList.remove('stk-saved'), 1200);
+    } catch (err) { toast(err.message, 'error'); }
+  }));
+  const setStatus = (status) => async (e) => {
+    const id = e.target.closest('tr').dataset.unit;
+    try {
+      await call(`/api/admin/units/${encodeURIComponent(id)}`, { method: 'PATCH', body: { status } });
+      renderStock(ctx, p.id);
+    } catch (err) { toast(err.message, 'error'); }
+  };
+  ctx.body.querySelectorAll('[data-off]').forEach((b) => (b.onclick = setStatus('not_for_sale')));
+  ctx.body.querySelectorAll('[data-on]').forEach((b) => (b.onclick = setStatus('available')));
+
+  const picked = () => [...ctx.body.querySelectorAll('[data-pick]:checked')].map((x) => x.value);
+  const count = () => ($('stk-count').textContent = picked().length);
+  ctx.body.querySelectorAll('[data-pick]').forEach((x) => (x.onchange = count));
+  $('stk-all').onchange = (e) => { ctx.body.querySelectorAll('[data-pick]').forEach((x) => (x.checked = e.target.checked)); count(); };
+  $('stk-bulk').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const ids = picked().length ? picked() : shown.map((u) => u.id);
+    const body = { which: { ids }, change: { by: f.by, value: Number(f.value), field: f.field || 'price', round: Number(f.round) } };
+    try {
+      const r = await call(`/api/admin/projects/${encodeURIComponent(p.id)}/prices`, { method: 'POST', body });
+      if (!r.rows.length) { $('stk-preview').innerHTML = '<p class="small muted">No price would change.</p>'; return; }
+      $('stk-preview').innerHTML = `<div class="alert alert-info small stk-box"><b>${r.rows.length} price${r.rows.length === 1 ? '' : 's'} will change.</b> Units already reserved or sold keep their price.
+        <table style="margin:.4rem 0;width:auto">${r.rows.slice(0, 12).map((x) => `<tr><td>${esc(x.number)}</td><td>${esc(kes(x.from))}</td><td>→ <b>${esc(kes(x.to))}</b></td></tr>`).join('')}</table>
+        ${r.rows.length > 12 ? `<p>…and ${r.rows.length - 12} more.</p>` : ''}
+        <button class="btn btn-sm" id="stk-apply">Change ${r.rows.length} price${r.rows.length === 1 ? '' : 's'}</button> <button class="btn btn-ghost btn-sm" id="stk-cancel">Cancel</button></div>`;
+      $('stk-cancel').onclick = () => ($('stk-preview').innerHTML = '');
+      $('stk-apply').onclick = async () => {
+        try {
+          await call(`/api/admin/projects/${encodeURIComponent(p.id)}/prices`, { method: 'POST', body: { ...body, apply: true } });
+          toast('Prices changed', 'ok');
+          renderStock(ctx, p.id);
+        } catch (err) { toast(err.message, 'error'); }
+      };
+    } catch (err) { toast(err.message, 'error'); }
+  };
+  $('stk-file').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > 900_000) return toast('That CSV is too big: up to about 900 KB', 'error');
+    const csv = await file.text();
+    try {
+      const r = await call(`/api/admin/projects/${encodeURIComponent(p.id)}/price-list`, { method: 'POST', body: { csv } });
+      const fmt = (k, v) => (v == null || v === '' ? '—' : ['price', 'rent_monthly', 'nightly_rate'].includes(k) ? kes(v) : k === 'status' ? UNIT[v] || v : v);
+      $('stk-import').innerHTML = `${r.problems.length ? `<div class="alert alert-bad small stk-box"><b>Fix these first:</b><ul>${r.problems.slice(0, 10).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
+        ${r.changes.length ? `<div class="alert alert-info small stk-box"><b>${r.changes.length} unit${r.changes.length === 1 ? '' : 's'} will change.</b>
+          <table style="margin:.4rem 0">${r.changes.slice(0, 15).map((c) => `<tr><td>${esc(c.number)}</td><td>${Object.entries(c.diff).map(([k, d]) => `${esc(k.replace('_', ' '))}: ${esc(fmt(k, d.from))} → <b>${esc(fmt(k, d.to))}</b>`).join('<br>')}</td></tr>`).join('')}</table>
+          ${r.changes.length > 15 ? `<p>…and ${r.changes.length - 15} more.</p>` : ''}
+          ${r.problems.length ? '' : '<button class="btn btn-sm" id="stk-load">Make these changes</button>'}</div>` : '<p class="small muted">Nothing in the CSV differs from the site.</p>'}`;
+      if ($('stk-load')) $('stk-load').onclick = async () => {
+        try {
+          await call(`/api/admin/projects/${encodeURIComponent(p.id)}/price-list`, { method: 'POST', body: { csv, apply: true } });
+          toast('Price list loaded', 'ok');
+          renderStock(ctx, p.id);
+        } catch (err) { toast(err.message, 'error'); }
+      };
+    } catch (err) { toast(err.message, 'error'); }
+  };
+}
+
+async function download(p) {
+  try {
+    const res = await fetch(`/api/admin/projects/${encodeURIComponent(p.id)}/price-list.csv`, { headers: { Authorization: `Bearer ${ctx.token()}` } });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Download failed');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await res.blob());
+    a.download = `${p.id}-price-list.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (err) { toast(err.message, 'error'); }
+}
+
+function newProjectForm() {
+  $('stk-new').innerHTML = `<div class="card" style="margin-top:1rem"><h3>Add a project or phase</h3>
+    <p class="small muted">A new phase is a project of its own, e.g. "Acacia Ridge Phase 2", so it can have its own prices and terms.
+      To draw plots on the map, use the sign-up map tool's layout, then load the surveyor's list here as a CSV.</p>
+    <form id="np" class="vstack" style="gap:.6rem">
+      <div class="grid2">
+        <label>Name <input name="name" required maxlength="80"></label>
+        <label>Kind <select name="kind"><option value="land">Land (plots)</option><option value="apartments">Apartments</option><option value="houses">Houses</option><option value="commercial">Commercial</option></select></label>
+        <label>Location <input name="location" required placeholder="e.g. Kitengela, off Namanga Road"></label>
+        <label>County <input name="county" required></label>
+        <label>Latitude <input name="lat" required inputmode="decimal" placeholder="-1.4741"></label>
+        <label>Longitude <input name="lon" required inputmode="decimal" placeholder="36.9612"></label>
+      </div>
+      <p class="xs muted" style="margin:0">Find the spot in Google Maps, press and hold, and copy the two numbers it shows.</p>
+      <label>Selling <select name="status"><option value="for_sale">For sale now</option><option value="coming_soon">Coming soon</option></select></label>
+      <label>Units, as a CSV <span class="xs muted">land, houses, commercial: number, size_label, area_m2, price · apartments: floor, unit, type, area_m2, price[, rent_monthly]</span>
+        <input type="file" name="csvfile" accept=".csv,text/csv" required></label>
+      <div class="row" style="gap:.4rem"><button class="btn btn-sm">Check it</button><span id="np-msg" class="small"></span></div>
+    </form></div>`;
+  $('np').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const input = { name: f.name, kind: f.kind, location: f.location, county: f.county, lat: Number(f.lat), lon: Number(f.lon), source: 'csv', csv: await f.csvfile.text(), status: f.status };
+    try {
+      const r = await call('/api/admin/projects', { method: 'POST', body: { ...input, preview: true } });
+      $('np-msg').innerHTML = `${esc(r.project.name)}: <b>${r.units}</b> units. <button type="button" class="btn btn-sm" id="np-go">Add it</button>`;
+      $('np-go').onclick = async () => {
+        try {
+          const done = await call('/api/admin/projects', { method: 'POST', body: input });
+          toast(`Added with ${done.units} units`, 'ok');
+          renderStock(ctx, done.id);
+        } catch (err) { toast(err.message, 'error'); }
+      };
+    } catch (err) { $('np-msg').textContent = err.message; }
+  };
+}

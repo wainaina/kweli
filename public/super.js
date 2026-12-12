@@ -1,4 +1,4 @@
-import { api, esc, kes, date, toast } from './common.js';
+import { api, esc, kes, date, dateTime, toast, icon, restoreTabFocus } from './common.js';
 
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem('kweli-super') || '';
@@ -18,7 +18,7 @@ function login(error = '') {
   };
 }
 
-const TABS = { companies: 'Companies', invoices: 'Invoices', domains: 'Domains', clik: 'Clik platform', audit: 'Audit log' };
+const TABS = { companies: 'Companies', invoices: 'Invoices', domains: 'Domains', processing: '3D processing', usage: 'Clik usage', clik: 'Clik platform', audit: 'Audit log' };
 
 async function load() {
   let rows;
@@ -42,7 +42,11 @@ async function load() {
     <div class="tabs" role="tablist">${Object.entries(TABS).map(([k, l]) => `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === k}" data-tab="${k}">${l}</button>`).join('')}</div>
     <div id="tabbody"></div>`;
   document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => ((tab = b.dataset.tab), load())));
-  ({ companies, invoices, domains, clik, audit })[tab](rows).catch((e) => toast(e.message, 'error'));
+  restoreTabFocus();
+  $('tabbody').innerHTML = '<div class="card"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></div>';
+  ({ companies, invoices, domains, processing, usage, clik, audit })[tab](rows).catch((e) => {
+    $('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`;
+  });
 }
 
 const act = async (fn, ok) => {
@@ -152,10 +156,66 @@ async function domains() {
   }));
 }
 
+// ---------- 3D processing: where scans are made ----------
+async function processing() {
+  const s = await call('/api/super/compute');
+  const q = s.queue || {};
+  const live = (w) => (w.online ? '<span class="pill ok">Online</span>' : w.state === 'starting' ? '<span class="pill warn">Starting</span>' : '<span class="pill muted">Offline</span>');
+  $('tabbody').innerHTML = `<div class="card"><h3>Where 3D scans are processed</h3>
+    <p class="small muted">Phone videos become 3D scans on a computer with a GPU, never on this server. Your own computers always take scans when they are on.</p>
+    <form id="cmode" class="vstack" style="gap:.5rem">
+      <label class="row"><input type="radio" name="mode" value="own" ${s.mode === 'own' ? 'checked' : ''} style="width:auto"> <span><b>Own computers only</b> · free; scans wait until one of your computers is on</span></label>
+      <label class="row"><input type="radio" name="mode" value="cloud" ${s.mode === 'cloud' ? 'checked' : ''} ${s.cloudReady ? '' : 'disabled'} style="width:auto"> <span><b>Also rent cloud GPUs when scans are waiting</b> · RunPod, billed by the hour, stopped when idle</span></label>
+      ${s.cloudReady ? '' : `<div class="alert alert-info small">Cloud GPUs aren't set up yet:<ul style="margin:.3rem 0 0">${s.cloudProblems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>`}
+      <fieldset class="grid2" style="border:0;padding:0;margin:0">
+        <label>GPU <input name="gpu" value="${esc(s.cloud.gpu)}"></label>
+        <label>Worker image <input name="image" value="${esc(s.cloud.image)}" placeholder="ghcr.io/you/kweli-worker:1"></label>
+        <label>Machines at once <input name="maxMachines" type="number" min="1" max="4" value="${s.cloud.maxMachines}"></label>
+        <label>Hard stop after (hours) <input name="maxHours" type="number" min="1" max="12" value="${s.cloud.maxHours}"></label>
+        <label>Stop when idle for (minutes) <input name="idleMinutes" type="number" min="1" max="60" value="${s.cloud.idleMinutes}"></label>
+      </fieldset>
+      <div><button class="btn btn-sm">Save</button></div>
+    </form></div>
+  <div class="card" style="margin-top:1rem"><div class="spread"><h3 style="margin:0">Computers</h3><button class="btn btn-sm" id="addw">Add a computer</button></div>
+    <div id="newkey"></div>
+    <table><thead><tr><th>Name</th><th>Kind</th><th>State</th><th>Last seen</th><th>Doing</th><th></th></tr></thead><tbody>
+    ${s.workers.map((w) => `<tr><td>${esc(w.name)}${w.info?.os ? `<br><span class="xs muted">${esc(w.info.os)} · ${esc(String(w.info.memGb || ''))} GB</span>` : ''}</td>
+      <td>${w.kind === 'cloud' ? `Rented${w.hourlyUsd ? ` · $${w.hourlyUsd.toFixed(2)}/h` : ''}` : 'Own'}</td><td>${w.state === 'stopped' ? '<span class="pill muted">Stopped</span>' : live(w)}</td>
+      <td class="small">${w.lastSeenAt ? esc(dateTime(w.lastSeenAt)) : 'never'}</td><td class="small">${w.currentJob ? 'Making a scan' : '—'}</td>
+      <td>${w.state === 'stopped' ? '' : `<button class="btn btn-ghost btn-sm" data-revoke="${esc(w.id)}">${w.kind === 'cloud' ? 'Stop' : 'Remove'}</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No computers yet. Add one, then run the worker on it (worker/README.md).</td></tr>'}
+    </tbody></table>
+    <p class="small muted">Scans: ${q.queued || 0} waiting · ${q.running || 0} being made · ${q.done || 0} done and ${q.failed || 0} failed in the last 7 days.</p></div>`;
+  $('cmode').onsubmit = (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    act(() => call('/api/super/compute', { method: 'POST', body: { mode: f.mode, cloud: { gpu: f.gpu, image: f.image, maxMachines: Number(f.maxMachines), maxHours: Number(f.maxHours), idleMinutes: Number(f.idleMinutes) } } }), 'Saved');
+  };
+  $('addw').onclick = async () => {
+    const name = prompt('Name this computer, for example "Office Mac"');
+    if (!name) return;
+    try {
+      const r = await call('/api/super/compute/workers', { method: 'POST', body: { name } });
+      $('newkey').innerHTML = `<div class="alert alert-ok small" style="margin:.6rem 0">Key for <b>${esc(name)}</b>, shown only now. On that computer, in the Kweli folder, run:
+        <pre style="white-space:pre-wrap;margin:.4rem 0 0">KWELI_URL=${esc(location.origin)} KWELI_WORKER_KEY=${esc(r.key)} node worker/capture-worker.mjs</pre></div>`;
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  document.querySelectorAll('[data-revoke]').forEach((b) => (b.onclick = () => {
+    if (confirm('Remove this computer? Its key stops working and any scan it was making goes back to the queue.')) act(() => call(`/api/super/compute/workers/${b.dataset.revoke}`, { method: 'DELETE' }), 'Removed');
+  }));
+}
+
 // ---------- Clik platform ----------
 async function clik() {
-  const c = await call('/api/super/clik');
-  $('tabbody').innerHTML = `<div class="card"><h3>Clik platform</h3>
+  const [c, k] = await Promise.all([call('/api/super/clik'), call('/api/super/clik/check').catch((e) => ({ error: e.message, features: [] }))]);
+  const STATE = { live: ['ok', 'Live'], waiting: ['warn', 'Waiting'], missing: ['muted', 'Not in Clik yet'] };
+  $('tabbody').innerHTML = `<div class="card"><h3>What live Clik can do now</h3>
+    <p class="small muted">Checked ${esc(dateTime(k.checkedAt))} against ${esc(k.clik || 'no Clik')}. Each feature switches on by itself once Clik can do it.</p>
+    ${k.error ? `<p class="bad">${esc(k.error)}</p>` : ''}
+    <table><thead><tr><th>Feature</th><th>State</th><th>Detail</th></tr></thead><tbody>
+    ${k.features.map((f) => `<tr><td>${esc(f.label)}</td><td><span class="pill ${STATE[f.state][0]}">${STATE[f.state][1]}</span></td>
+      <td class="small">${esc(f.detail)}${f.needs ? `<br><span class="muted">Needs: ${esc(f.needs)}</span>` : ''}</td></tr>`).join('')}
+    </tbody></table></div>
+  <div class="card" style="margin-top:1rem"><h3>Clik platform</h3>
     <p>${c.platform ? 'Platform key set' : '<b>No platform key</b> (CLIK_PLATFORM_KEY)'} · ${c.webhooks ? 'webhook secret set' : '<b>No webhook secret</b> (CLIK_WEBHOOK_SECRET)'}</p>
     ${c.error ? `<p class="bad">${esc(c.error)}</p>` : ''}
     ${c.businesses ? `<table><thead><tr><th>Business</th><th>Company</th><th>Status</th><th>Mode</th></tr></thead><tbody>
@@ -163,15 +223,51 @@ async function clik() {
       </tbody></table>` : ''}
     <h3>Recent webhook events</h3>
     <table><thead><tr><th>Received</th><th>Event</th><th>Company</th><th>Status</th><th></th></tr></thead><tbody>
-    ${c.events.map((e) => `<tr><td class="small">${esc(new Date(e.received_at).toLocaleString())}</td><td><code>${esc(e.type)}</code></td><td>${esc(e.tenant_id || e.business)}</td>
+    ${c.events.map((e) => `<tr><td class="small">${esc(dateTime(e.received_at))}</td><td><code>${esc(e.type)}</code></td><td>${esc(e.tenant_id || e.business)}</td>
       <td>${esc(e.status)}${e.attempts > 1 ? ` (${e.attempts} tries)` : ''}</td><td class="small bad">${esc(e.error || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">None yet.</td></tr>'}
     </tbody></table></div>`;
+}
+
+// ---------- Clik usage per company (#691) ----------
+let usageMonth = new Date().toISOString().slice(0, 7);
+async function usage() {
+  const [y, m] = usageMonth.split('-').map(Number);
+  const to = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  const u = await call(`/api/super/clik/usage?from=${usageMonth}-01&to=${to}`);
+  if (!u.available) {
+    $('tabbody').innerHTML = `<div class="card empty"><div class="icon">${icon('chart', 22)}</div><h3>No usage from Clik</h3><p class="small">${esc(u.reason)}</p></div>`;
+    return;
+  }
+  const t = u.totals;
+  const CLASS = { land_sale: 'Land', property_sale: 'Homes for sale', long_rental: 'Rentals', short_stay: 'Stays' };
+  $('tabbody').innerHTML = `<div class="card">
+    <div class="spread"><div><h3 style="margin:0">Clik usage per company</h3><p class="small muted" style="margin:.2rem 0 0">What each company did on Clik through Kweli, ${esc(date(u.period.from))} to ${esc(date(u.period.to))} (${esc(u.period.timezone)}). Read from Clik's platform usage API.</p></div>
+      <label class="row" style="margin:0;font-weight:500">Month <input type="month" id="umonth" value="${esc(usageMonth)}" style="width:auto" /></label></div>
+    <div class="totals" style="margin-top:1rem">
+      <div class="card card-quiet"><b>${Number(t.businesses) || 0}</b><span>Businesses (${Number(t.businesses_by_status.active) || 0} active, ${Number(t.businesses_by_status.suspended) || 0} suspended, ${Number(t.businesses_by_status.revoked) || 0} disconnected)</span></div>
+      <div class="card card-quiet"><b>${Number(t.listings_active) || 0}</b><span>Live listings: ${Object.entries(CLASS).map(([k, l]) => `${Number(t.listings_by_class[k]) || 0} ${l.toLowerCase()}`).join(', ')}</span></div>
+      <div class="card card-quiet"><b>${Number(t.deals_started) || 0}</b><span>Deals started</span></div>
+      <div class="card card-quiet"><b>${Number(t.deals_enacted) || 0}</b><span>Deals running (agreed)</span></div>
+      <div class="card card-quiet"><b>${Number(t.deals_completed) || 0}</b><span>Deals completed</span></div>
+    </div>
+    <div class="table-wrap"><table><thead><tr><th>Company</th><th>Status</th><th class="num">Live listings</th>${Object.values(CLASS).map((l) => `<th class="num">${l}</th>`).join('')}<th class="num">Started</th><th class="num">Running</th><th class="num">Completed</th></tr></thead><tbody>
+    ${u.businesses.map((b) => `<tr><td><b>${esc(b.tenant || b.external_id || '—')}</b><div class="xs muted"><code>${esc(b.business)}</code>${b.kweli ? '' : ' · not a Kweli company'}</div></td>
+      <td><span class="badge b-${b.status === 'active' ? 'ok' : b.status === 'suspended' ? 'warn' : 'bad'}">${esc(b.status)}</span></td>
+      <td class="num">${b.listings_active == null ? '—' : Number(b.listings_active)}</td>${Object.keys(CLASS).map((k) => `<td class="num">${Number(b.listings_by_class?.[k]) || 0}</td>`).join('')}
+      <td class="num">${Number(b.deals_started) || 0}</td><td class="num">${Number(b.deals_enacted) || 0}</td><td class="num">${Number(b.deals_completed) || 0}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No company has linked to Clik yet.</td></tr>'}
+    </tbody></table></div></div>`;
+  $('umonth').onchange = (e) => {
+    if (/^\d{4}-\d{2}$/.test(e.target.value)) {
+      usageMonth = e.target.value;
+      usage();
+    }
+  };
 }
 
 // ---------- audit ----------
 async function audit(_rows, before = null) {
   const rows = await call(`/api/super/audit${before ? `?before=${before}` : ''}`);
-  const html = rows.map((e) => `<tr><td class="small">${esc(new Date(e.created_at).toLocaleString())}</td><td>${esc(e.tenant_id || '—')}</td>
+  const html = rows.map((e) => `<tr><td class="small">${esc(dateTime(e.created_at))}</td><td>${esc(e.tenant_id || '—')}</td>
     <td>${esc(e.actor || e.actor_kind)} <span class="small muted">${esc(e.actor_kind)}</span></td><td><code>${esc(e.action)}</code></td><td>${esc(e.target)}</td>
     <td class="small muted">${esc(Object.entries(e.detail).map(([k, v]) => `${k}: ${v}`).join(', '))}</td><td class="small muted">${esc(e.ip)}</td></tr>`).join('');
   if (!before) {

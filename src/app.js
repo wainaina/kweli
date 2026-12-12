@@ -9,16 +9,30 @@ import * as mpesa from './mpesa.js';
 import * as clik from './clik.js';
 import * as clikPlatform from './clik-platform.js';
 import * as clikWebhooks from './clik-webhooks.js';
+import { mountClik, mountSuperClik } from './routes-clik.js';
+import * as clikDeals from './clik-deals.js';
 import * as tenants from './tenants.js';
 import { buildProject, signUp } from './onboarding.js';
 import * as audit from './audit.js';
 import * as billing from './billing.js';
 import * as domains from './domains.js';
 import * as media from './media.js';
+import * as captures from './captures.js';
+import * as captureJobs from './capture-jobs.js';
+import * as compute from './compute.js';
+import * as listings from './listing-pages.js';
+import * as inventory from './inventory.js';
+import * as reports from './reports.js';
+import * as documents from './documents.js';
+import * as messages from './messages.js';
+import * as plans from './plans.js';
+import * as privacy from './privacy.js';
+import * as lettings from './lettings.js';
+import { campaignLabel } from './campaign.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
-export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '' } = {}) {
+export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '', background = true } = {}) {
   const app = express();
   app.disable('x-powered-by');
   // Paths are matched exactly as written, so role checks on req.path can't be dodged with /STAFF.
@@ -26,7 +40,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Bigger bodies only where a logo or a CSV is uploaded.
   // Clik webhooks are verified against the exact bytes Clik signed, so keep them raw.
   app.use('/api/clik/webhooks', express.raw({ type: '*/*', limit: '256kb' }));
-  app.use(['/api/platform/signup', '/api/platform/preview', '/api/admin/settings'], express.json({ limit: '1mb' }));
+  app.use(['/api/platform/signup', '/api/platform/preview', '/api/admin/settings', '/api/admin/projects'], express.json({ limit: '1mb' }));
   app.use(express.json({ limit: '64kb' }));
 
   // Which websites may embed the buyer pages. Staff and platform pages can never be framed.
@@ -76,7 +90,10 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       next(e);
     }
   });
-  const origin = (req) => `${req.protocol}://${req.get('host')}`;
+  // Behind the TLS proxy req.protocol is http; public addresses are always https (links in ads, previews,
+  // sitemaps must not redirect). Only local development hosts stay http.
+  const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$|\.(localhost|test)(:\d+)?$/i;
+  const origin = (req) => `${req.protocol === 'https' || !LOCAL.test(req.get('host') || '') ? 'https' : 'http'}://${req.get('host')}`;
 
   // Platform pages live only on the platform host; tenant sites live only on tenant hosts.
   app.get('/', (req, res, next) => (req.platform ? res.redirect(302, '/start.html') : next()));
@@ -91,6 +108,37 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (req.tenant.status !== 'active' && !billingHold(req, req.path)) return res.status(503).json({ error: 'This site is paused. Please contact the company directly.' });
     next();
   };
+
+  // ---------------- listing pages: one per project and unit, for sharing and ads ----------------
+  const plainPage = (res, status, msg) => res.status(status).type('html').send(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>${msg}</title><p style="font:16px system-ui;margin:2rem">${msg} <a href="/">See all listings</a></p>`);
+  const listingPage = async (req, res) => {
+    if (req.platform || !req.tenant) return res.status(404).type('text').send('Not found');
+    if (req.tenant.status !== 'active') return plainPage(res, 503, 'This site is paused. Please contact the company directly.');
+    try {
+      const l = await listings.listing(req.tenant.id, req.params.project, req.params.unit);
+      res.set('Cache-Control', 'public, max-age=300');
+      res.type('html').send(listings.page(req.tenant, l, origin(req)));
+    } catch (e) {
+      if (e.status === 404) return plainPage(res, 404, 'That listing is not here any more.');
+      console.error(e);
+      plainPage(res, 500, 'Something went wrong.');
+    }
+  };
+  app.get('/p/:project', listingPage);
+  app.get('/p/:project/:unit', listingPage);
+  app.get('/privacy', (req, res, next) => {
+    if (!req.tenant) return next();
+    res.type('html').send(privacy.noticePage(req.tenant));
+  });
+  app.get('/api/privacy', wrap((req) => ({ notice: privacy.notice(req.tenant) })));
+  app.get('/sitemap.xml', async (req, res, next) => {
+    if (req.platform || req.tenant?.status !== 'active') return next();
+    res.type('application/xml').set('Cache-Control', 'public, max-age=3600').send(await listings.sitemap(req.tenant.id, origin(req)));
+  });
+  app.get('/robots.txt', (req, res, next) => {
+    if (req.platform || !req.tenant) return next();
+    res.type('text').send(`User-agent: *\nDisallow: /admin.html\nDisallow: /account.html\nDisallow: /api/\nSitemap: ${origin(req)}/sitemap.xml\n`);
+  });
 
   // ---------------- platform: onboarding ----------------
   app.use('/api/platform', (req, res, next) => (req.platform ? next() : res.status(404).json({ error: 'Not found' })));
@@ -180,7 +228,64 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return r;
   }));
 
+  // Where 3D scans are processed: your own computer, or rented cloud GPUs (a switch), and the computers' keys.
+  app.get('/api/super/compute', wrap(() => compute.status()));
+  app.post('/api/super/compute', wrap(async (req) => {
+    const r = await compute.save(req.body || {});
+    await audit.record({ actor: { kind: 'super', name: 'super-admin' }, action: 'compute.settings', detail: { mode: r.mode, cloud: r.cloud }, ip: req.ip });
+    return r;
+  }));
+  app.post('/api/super/compute/workers', wrap(async (req) => {
+    const r = await captureJobs.addWorker(req.body?.name, 'own');
+    await audit.record({ actor: { kind: 'super', name: 'super-admin' }, action: 'compute.worker_add', target: r.id, detail: { name: req.body?.name }, ip: req.ip });
+    return r; // the key is shown this once
+  }));
+  app.delete('/api/super/compute/workers/:id', wrap(async (req) => {
+    await captureJobs.revokeWorker(req.params.id);
+    await audit.record({ actor: { kind: 'super', name: 'super-admin' }, action: 'compute.worker_revoke', target: req.params.id, ip: req.ip });
+    return { ok: true };
+  }));
+
+  // ---------------- processing workers (platform host; their own keys) ----------------
+  // A worker on your own computer or a rented GPU pulls jobs: claim, download the video, report, upload, finish.
+  const workerAuth = async (req, res, next) => {
+    try {
+      if (!req.platform) return res.status(404).json({ error: 'Not found' });
+      req.worker = await captureJobs.workerFromKey(req.headers.authorization);
+      if (!req.worker) return res.status(401).json({ error: 'Unknown worker key' });
+      next();
+    } catch (e) {
+      next(e);
+    }
+  };
+  app.use('/api/worker', limit('worker', 1200, 60000), workerAuth);
+  app.post('/api/worker/claim', wrap((req) => captureJobs.claim(req.worker, req.body)));
+  app.post('/api/worker/jobs/:id/progress', wrap((req) => captureJobs.progress(req.worker, req.params.id, req.body)));
+  app.get('/api/worker/jobs/:id/input', async (req, res) => {
+    try {
+      const file = await captureJobs.input(req.worker, req.params.id);
+      res.sendFile(file, { dotfiles: 'allow', headers: { 'Content-Type': 'application/octet-stream' } }, (e) => e && !res.headersSent && res.status(404).json({ error: 'The video is missing' }));
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.message });
+    }
+  });
+  app.get('/api/worker/jobs/:id/files/:name', wrap((req) => captureJobs.outputReceived(req.worker, req.params.id, req.params.name)));
+  app.put('/api/worker/jobs/:id/files/:name', express.raw({ type: () => true, limit: captures.PART_MAX_BYTES + 1024 }), wrap((req) =>
+    captureJobs.putOutput(req.worker, req.params.id, req.params.name, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), captures.parseRange(req.get('content-range')))));
+  const workerActor = (req) => ({ kind: 'system', name: `worker:${req.worker.name}` });
+  app.post('/api/worker/jobs/:id/done', wrap(async (req) => {
+    const r = await captureJobs.done(req.worker, req.params.id, req.body || {});
+    await audit.record({ tenantId: r.tenantId, actor: workerActor(req), action: 'capture.processed', target: r.captureId, ip: req.ip });
+    return { ok: true };
+  }));
+  app.post('/api/worker/jobs/:id/fail', wrap(async (req) => {
+    const r = await captureJobs.fail(req.worker, req.params.id, req.body || {});
+    if (r.tenantId) await audit.record({ tenantId: r.tenantId, actor: workerActor(req), action: 'capture.failed', target: r.captureId, detail: { error: String(req.body?.error || '').slice(0, 300) }, ip: req.ip });
+    return { ok: true, requeued: Boolean(r.requeued) };
+  }));
+
   // Kweli's own Clik platform: linked businesses as Clik sees them, and recent webhook deliveries.
+  mountSuperClik(app, { wrap });
   app.get('/api/super/clik', wrap(async () => {
     let businesses = null;
     let error = '';
@@ -209,12 +314,18 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   // ---------------- public: catalogue ----------------
   // Everything below needs an active tenant, except Daraja's platform-wide callbacks.
-  app.use(['/api', '/clik'], (req, res, next) => (req.baseUrl === '/api' && /^\/mpesa\/(callback|c2b)\//.test(req.path) ? next() : needTenant(req, res, next)));
+  app.use(['/api', '/clik'], (req, res, next) => (req.baseUrl === '/api' && /^\/(mpesa\/(callback|c2b)|messages\/delivery)\//.test(req.path) ? next() : needTenant(req, res, next)));
+  // Any change a company makes (a reservation, a stage, a price) reaches its Clik listings shortly.
+  app.use('/api', (req, res, next) => {
+    if (req.method !== 'GET' && req.tenant) res.on('finish', () => res.statusCode < 400 && clik.nudge(req.tenant.id));
+    next();
+  });
 
   // GOOGLE_MAPS_API_KEY is a browser key (Map Tiles API only, restricted to this site's address), so it is safe to hand to the page.
   app.get('/api/brand', wrap(async (req) => ({
     ...tenants.publicBrand(req.tenant), mpesaMode: mpesa.MODE, maxPerTransaction: mpesa.MAX_PER_TRANSACTION,
     googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '', clik: await clik.links(req.tenant),
+    signInWithClik: Boolean(req.tenant.oidc_client_id && clik.baseUrl()), clikConnected: clik.enabled(req.tenant),
   })));
 
   // Connect with Clik: start a consent request and send the customer to Clik. Clik only returns to an
@@ -246,8 +357,13 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   app.get('/api/projects/:id', wrap(async (req) => {
     const p = await sales.getProject(db, req.tenant.id, req.params.id);
+    await captures.ensureBuiltins(req.tenant.id);
+    // A listing's walk-through shows only once it is published; tour_kind says which viewer it opens.
     const plots = (await db.all(
-      'SELECT id, number, size_label, area_m2, price, rent_monthly, nightly_rate, property_type, polygon, frontage, status, floor, unit_type, aspect, tour FROM plots WHERE tenant_id = ? AND project_id = ? ORDER BY number',
+      `SELECT pl.id, pl.number, pl.size_label, pl.area_m2, pl.price, pl.rent_monthly, pl.nightly_rate, pl.property_type, pl.polygon, pl.frontage, pl.status,
+         pl.floor, pl.unit_type, pl.aspect, (pl.title_no <> '') AS has_title, CASE WHEN c.id IS NULL THEN '' ELSE pl.tour END AS tour, COALESCE(c.kind, '') AS tour_kind
+       FROM plots pl LEFT JOIN captures c ON c.tenant_id = pl.tenant_id AND c.id = pl.tour AND c.status = 'published'
+       WHERE pl.tenant_id = ? AND pl.project_id = ? ORDER BY pl.number`,
       [req.tenant.id, p.id],
     )).map((x) => ({ ...x, polygon: JSON.parse(x.polygon), status: x.status === 'held' ? 'reserved' : x.status }));
     return { ...p, plots };
@@ -264,16 +380,26 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     };
   }));
 
+  // A published walk-through (what tour.html plays).
+  app.get('/api/tours/:id', wrap((req) => captures.publicManifest(req.tenant.id, req.params.id)));
+
   app.get('/api/quote', wrap(async (req) => {
     const plot = await sales.getPlot(db, req.tenant.id, req.query.plotId);
     return sales.quote(await sales.getProject(db, req.tenant.id, plot.project_id), plot, req.query.months);
   }));
 
   // ---------------- public: site visits & reservations ----------------
-  app.post('/api/site-visits', limit('visit', 10, 60000), wrap((req) => sales.bookSiteVisit(req.tenant.id, req.body || {}, req.tenant.brand)));
+  // The forms ask for consent; it is recorded on the buyer when given.
+  const consented = (where) => async (req, r) => { if (req.body?.consent) await privacy.recordConsent(req.tenant.id, req.body.phone, where); return r; };
+  // A question or a visit means we will contact them: the form must carry their agreement (so no one can
+  // have messages sent to someone else's number without it).
+  const mustConsent = (req) => { if (!req.body?.consent) throw new sales.SalesError('Please tick the box to agree that we may contact you'); };
+  app.post('/api/enquiries', limit('enquiry', 6, 60000), wrap(async (req) => { mustConsent(req); return consented('question')(req, await sales.enquire(req.tenant.id, req.body || {})); }));
+  app.post('/api/site-visits', limit('visit', 10, 60000), wrap(async (req) => { mustConsent(req); return consented('site visit')(req, await sales.bookSiteVisit(req.tenant.id, req.body || {}, req.tenant.brand)); }));
 
   app.post('/api/reservations', limit('reserve', 6, 60000), wrap(async (req) => {
     const r = await sales.startReservation(req.tenant.id, req.body || {});
+    await consented('reservation')(req, r);
     const pay = await mpesa.stkPush(req.tenant.id, { dealId: r.dealId, ref: r.ref, amount: r.quote.bookingFee, phone: r.phone, description: 'Booking fee' });
     delete r.dealId;
     return { ...r, payment: pay };
@@ -293,6 +419,33 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return deal;
   }
   app.get('/api/account', limit('account', 30, 60000), wrap(async (req) => sales.dealSummary(await buyerDeal(req))));
+  // Tenants: their rent ledger and repairs, with their tenancy reference and phone.
+  app.post('/api/tenancy', limit('account', 30, 60000), wrap(async (req) => { const r = await lettings.forTenant(req.tenant.id, req.body?.ref, req.body?.phone); delete r._id; return r; }));
+  app.post('/api/tenancy/repairs', limit('repair', 6, 60000), wrap(async (req) => {
+    const r = await lettings.forTenant(req.tenant.id, req.body?.ref, req.body?.phone);
+    return lettings.reportRepair(req.tenant.id, r._id, req.body || {}, 'tenant');
+  }));
+  // The buyer's own data: a copy, stop messages, ask to be deleted.
+  app.post('/api/account/privacy/export', limit('account', 30, 60000), async (req, res) => {
+    try {
+      const data = await privacy.exportFor(await buyerDeal(req));
+      res.set('Content-Disposition', 'attachment; filename="my-details.json"').set('Cache-Control', 'no-store').json(data);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
+  app.post('/api/account/privacy/messages', limit('account', 30, 60000), wrap(async (req) => privacy.setNoMessages(await buyerDeal(req), req.body?.stop)));
+  app.post('/api/account/privacy/erase', limit('account', 30, 60000), wrap(async (req) => privacy.askErase(await buyerDeal(req), req.body?.reason)));
+  // Receipts, statement and allotment letter as printable pages. POST so the phone number stays out of URLs.
+  app.post('/api/account/documents', limit('account', 30, 60000), wrap(async (req) => documents.available(await buyerDeal(req))));
+  app.post('/api/account/documents/:kind', limit('account', 30, 60000), async (req, res) => {
+    try {
+      const html = await documents.render(req.tenant, await buyerDeal(req), req.params.kind, { paymentId: req.body?.payment, base: origin(req) });
+      res.set('Cache-Control', 'no-store').type('html').send(html);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
 
   app.post('/api/account/pay', limit('pay', 6, 60000), wrap(async (req) => {
     const deal = await buyerDeal(req);
@@ -310,6 +463,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (!p) throw new sales.SalesError('Not found', 404);
     return p;
   }));
+
+  // Delivery reports from Africa's Talking (form posts, platform-wide; the company and its token are in the address).
+  app.post('/api/messages/delivery/africastalking/:tenant/:token', limit('dlr', 600, 60000), express.urlencoded({ extended: false, limit: '16kb' }), async (req, res) => {
+    try { await messages.deliveryReport(req.params.tenant, req.params.token, req.body || {}); } catch (e) { console.error('[messages] delivery report', e.message); }
+    res.sendStatus(200);
+  });
 
   // ---------------- M-Pesa (platform-wide callbacks; the tenant comes from the payment or the reference) ----------------
   app.post('/api/mpesa/callback/:secret', async (req, res) => {
@@ -373,7 +532,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return scheme === 'Bearer' ? value || '' : '';
   };
   // Owner-only areas; everything else is open to sales; viewers may only read.
-  const OWNER_ONLY = [/^\/settings/i, /^\/staff/i, /^\/clik\/(key|link|sync)/i, /^\/domains/i, /^\/billing/i, /^\/audit/i];
+  const OWNER_ONLY = [/^\/settings/i, /^\/staff/i, /^\/clik\/(key|link|sync|signin)/i, /^\/domains/i, /^\/billing/i, /^\/audit/i];
   app.use('/api/admin', limit('admin', 240, 60000), async (req, res, next) => {
     try {
       req.user = await tenants.authenticate(req.tenant.id, bearer(req));
@@ -386,7 +545,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       next(e);
     }
   });
-  app.get('/api/admin/me', wrap((req) => ({ name: req.user.name, email: req.user.email, role: req.user.role, tenant: req.tenant.id,
+  app.get('/api/admin/me', wrap((req) => ({ id: req.user.id, name: req.user.name, email: req.user.email, role: req.user.role, tenant: req.tenant.id,
     suspended: req.tenant.status === 'suspended' ? req.tenant.suspended_reason || 'admin' : '' })));
   app.post('/api/admin/logout', wrap(async (req) => (await tenants.logout(req.tenant.id, bearer(req)), { ok: true })));
 
@@ -415,13 +574,14 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (id === Number(req.user.id)) throw new sales.SalesError("You can't remove yourself");
     const r = await db.get('DELETE FROM staff_users WHERE tenant_id = ? AND id = ? RETURNING id, email, role', [req.tenant.id, id]);
     if (!r) throw new sales.SalesError('Not found', 404);
+    await db.run('UPDATE deals SET assigned_to = NULL WHERE tenant_id = ? AND assigned_to = ?', [req.tenant.id, id]);
     await audit.fromReq(req, 'staff.remove', r.email, { role: r.role });
     return { ok: true };
   }));
   app.put('/api/admin/clik/key', wrap(async (req) => {
-    // Disconnecting a business linked through the platform revokes the link on Clik as well.
-    const revoke = !req.body?.key && req.tenant.clik_link === 'platform' && clikPlatform.available();
-    if (revoke) await clikPlatform.setBusinessStatus(req.tenant, 'revoke');
+    // Leaving a platform link (disconnecting, or switching to a pasted key) revokes it on Clik as well:
+    // otherwise Clik keeps the business linked and refuses a later "Connect" as already_connected.
+    const revoke = await clikPlatform.leavePlatformLink(req.tenant);
     const r = await clik.setManualKey(req.tenant, req.body?.key);
     await audit.fromReq(req, req.body?.key ? 'clik.key_set' : 'clik.disconnect', '', { revokedOnClik: revoke });
     return r;
@@ -429,55 +589,81 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // "Connect your business to Clik" (platform provisioning; see src/clik-platform.js).
   app.post('/api/admin/clik/link', wrap(async (req) => {
     const r = await clikPlatform.startLink(req.tenant, { returnUrl: `${origin(req)}/clik/platform/return`, contactEmail: req.user.email });
+    if (r.connected) {
+      // Already linked on Clik: no new session. If Kweli had lost the key, it now holds a fresh one.
+      await audit.fromReq(req, r.recovered ? 'clik.linked' : 'clik.link_start', r.business, { alreadyConnected: true });
+      if (r.recovered) clik.syncChanged(req.tenant.id, { all: true });
+      return { connected: true, business: r.business, recovered: Boolean(r.recovered) };
+    }
     await audit.fromReq(req, 'clik.link_start', r.id || '');
     return { url: r.url, expiresAt: r.expiresAt };
   }));
   /** Finish a link (the query string Clik adds is never trusted: we read the session), then list everything on Clik. */
-  async function finishLink(tenant) {
+  async function finishLink(tenant, req) {
     const r = await clikPlatform.completeLink(tenant);
     if (r.status === 'completed' && r.business) {
       await audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.linked', target: r.business });
+      await db.run("UPDATE tenants SET clik_biz_status = 'active', clik_revoked_by = '', clik_biz_checked_at = now() WHERE id = ?", [tenant.id]);
       const fresh = await tenants.getTenant(tenant.id);
-      clik.syncListings(fresh).catch((e) => console.error(`Clik (${tenant.id}): sync after link failed:`, e.message));
+      clik.syncChanged(fresh.id, { all: true }); // logs its own errors
+      // Sign in with Clik for buyers and staff, if the owner allowed it (identity:sign_in) and this Clik has it.
+      if (!fresh.oidc_client_id && req) {
+        const o = new URL(origin(req));
+        const hosts = (await db.all('SELECT host FROM tenant_hosts WHERE tenant_id = ? AND verified', [tenant.id])).map((h) => `${o.protocol}//${h.host}${o.port ? `:${o.port}` : ''}/clik/auth/callback`);
+        await clikPlatform.registerSignIn(fresh, [...new Set([`${o.origin}/clik/auth/callback`, ...hosts])].slice(0, 10))
+          .then(() => audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.signin_setup', target: 'platform' }))
+          .catch((e) => console.log(`Clik (${tenant.id}): Sign in with Clik not set up: ${e.message}`));
+      }
     }
     return r;
   }
+  // An owner may approve on Clik and never come back through the return link: finish open links every minute.
+  if (background) {
+    setInterval(async () => {
+      if (!clikPlatform.available()) return;
+      for (const t of await db.all("SELECT * FROM tenants WHERE clik_link_session <> ''").catch(() => [])) {
+        await finishLink(t, null).catch((e) => console.error(`[clik platform] ${t.id}:`, e.message));
+      }
+    }, 60000).unref();
+  }
   app.get('/clik/platform/return', limit('clik-return', 20, 60000), async (req, res) => {
     try {
-      await finishLink(req.tenant);
+      await finishLink(req.tenant, req);
     } catch (e) {
       console.error('[clik platform]', e.message);
     }
     res.redirect(303, '/admin.html#settings');
   });
   // The same check by hand, for when the owner didn't come back through the return link.
-  app.post('/api/admin/clik/link/check', wrap((req) => finishLink(req.tenant)));
+  app.post('/api/admin/clik/link/check', wrap((req) => finishLink(req.tenant, req)));
 
   // Clik (staff): sync listings, see connected customers, offer a deal, and chat on it.
-  app.post('/api/admin/clik/sync', wrap((req) => clik.syncListings(req.tenant)));
-  app.get('/api/admin/clik/customers', wrap((req) => clik.customers(req.tenant)));
-  app.post('/api/admin/clik/offers', wrap(async (req) => {
-    const b = req.body || {};
-    await sales.getPlot(db, req.tenant.id, b.plotId); // 404 for a plot that isn't this tenant's
-    return clik.offerDeal(req.tenant, { plotId: b.plotId, customer: String(b.customer || ''), options: b.options, drafting_mode: b.drafting_mode });
+  app.post('/api/admin/clik/sync', wrap(async (req) => {
+    const r = await clik.syncChanged(req.tenant.id, { all: true });
+    if (r?.error) throw new sales.SalesError(r.error, 502);
+    return r;
   }));
+  app.get('/api/admin/clik/listings', wrap((req) => clik.syncStatus(req.tenant)));
+  app.get('/api/admin/clik/customers', wrap((req) => clik.customers(req.tenant)));
   app.get('/api/admin/clik/plots/:id/deals', wrap(async (req) => {
     await sales.getPlot(db, req.tenant.id, req.params.id);
     return clik.listingDeals(req.tenant, req.params.id);
   }));
   app.get('/api/admin/clik/deals/:id', wrap((req) => clik.getDeal(req.tenant, req.params.id)));
   app.get('/api/admin/clik/deals/:id/messages', wrap((req) => clik.listMessages(req.tenant, req.params.id)));
+  mountClik(app, { wrap, limit, origin });
   app.post('/api/admin/clik/deals/:id/messages', wrap((req) => clik.postMessage(req.tenant, req.params.id, String(req.body?.text || '').slice(0, 4000))));
 
   app.get('/api/admin/pipeline', wrap(async (req) => {
     const t = req.tenant.id;
     const rows = await db.all(
-      `SELECT d.*, c.name AS customer, c.phone, p.name AS project, pl.number AS plot,
+      `SELECT d.*, to_char(d.follow_up_on, 'YYYY-MM-DD') AS follow_up_day, c.name AS customer, c.phone, p.name AS project, p.kind AS project_kind, pl.number AS plot, su.name AS assignee,
               (SELECT COALESCE(SUM(amount),0) FROM payments WHERE tenant_id = d.tenant_id AND deal_id = d.id AND status = 'success') AS paid,
               (SELECT visit_date FROM site_visits WHERE tenant_id = d.tenant_id AND deal_id = d.id ORDER BY visit_date DESC LIMIT 1) AS visit_date
        FROM deals d JOIN customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id
        JOIN projects p ON p.tenant_id = d.tenant_id AND p.id = d.project_id
        LEFT JOIN plots pl ON pl.tenant_id = d.tenant_id AND pl.id = d.plot_id
+       LEFT JOIN staff_users su ON su.tenant_id = d.tenant_id AND su.id = d.assigned_to
        WHERE d.tenant_id = ? ORDER BY d.updated_at DESC`,
       [t],
     );
@@ -485,8 +671,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     for (const d of rows) {
       deals.push({
         id: d.id, ref: d.ref, stage: d.stage, plan_months: d.plan_months, price: d.price, title_fee: d.title_fee, updated_at: d.updated_at, created_at: d.created_at,
-        reserved_until: d.reserved_until, lost_reason: d.lost_reason, customer: d.customer, phone: d.phone, project: d.project, plot: d.plot, paid: d.paid, visit_date: d.visit_date,
+        reserved_until: d.reserved_until, lost_reason: d.lost_reason, customer: d.customer, phone: d.phone, project: d.project, kind: d.project_kind, plot: d.plot, paid: d.paid, visit_date: d.visit_date,
+        cameFrom: campaignLabel(JSON.parse(d.campaign || 'null')), assignee: d.assignee || '', assigned_to: d.assigned_to,
+        follow_up_on: d.follow_up_day || null,
         arrears: d.plot ? (await sales.dealSummary(d)).arrears : 0,
+        clik: d.clik_deal ? (({ state, stateLabel, progress, templateLabel, terms }) => ({ state, stateLabel, progress, templateLabel, turn: terms.approvals }))(clikDeals.timeline(clikDeals.snapshotOf(d)) || { terms: {} }) : null,
       });
     }
     const plots = await db.all('SELECT status, COUNT(*) AS n, SUM(price) AS v FROM plots WHERE tenant_id = ? GROUP BY status', [t]);
@@ -495,11 +684,203 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return { stages: sales.STAGES, deals, plots, collected, collected30, mpesaMode: mpesa.MODE, role: req.user.role };
   }));
 
-  app.get('/api/admin/deals/:id', wrap(async (req) => {
+  // Projects and prices. Everyone signed in can look; owners change prices, terms and what is on sale.
+  const ownerOnly = (req, what = 'change prices and terms') => { if (req.user.role !== 'owner') throw new sales.SalesError(`Only an owner can ${what}`, 403); };
+  app.get('/api/admin/stock', wrap((req) => inventory.list(req.tenant.id)));
+  app.post('/api/admin/projects', wrap(async (req) => {
+    ownerOnly(req);
+    const preview = req.body?.preview === true;
+    const r = await inventory.addProject(req.tenant.id, req.body || {}, { preview });
+    if (!preview) await audit.fromReq(req, 'project.add', r.id, { units: r.units });
+    return r;
+  }));
+  app.patch('/api/admin/projects/:id', wrap(async (req) => {
+    ownerOnly(req);
+    const r = await inventory.updateProject(req.tenant.id, req.params.id, req.body || {});
+    if (Object.keys(r.changed).length) await audit.fromReq(req, 'project.update', req.params.id, r.changed);
+    return r;
+  }));
+  app.patch('/api/admin/units/:id', wrap(async (req) => {
+    ownerOnly(req);
+    const r = await inventory.updateUnit(req.tenant.id, req.params.id, req.body || {});
+    if (Object.keys(r.changed).length) await audit.fromReq(req, 'unit.update', req.params.id, r.changed);
+    return r;
+  }));
+  app.post('/api/admin/projects/:id/prices', wrap(async (req) => {
+    ownerOnly(req);
+    const r = await inventory.bulkPrice(req.tenant.id, req.params.id, req.body || {});
+    if (r.applied) await audit.fromReq(req, 'prices.bulk', req.params.id, { field: r.field, units: r.rows.length, change: req.body?.change, sample: r.rows.slice(0, 20) });
+    return r;
+  }));
+  app.get('/api/admin/projects/:id/price-list.csv', async (req, res) => {
+    try {
+      const r = await inventory.priceList(req.tenant.id, req.params.id);
+      res.set('Content-Disposition', `attachment; filename="${r.name}"`).type('text/csv').send(r.csv);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
+  app.post('/api/admin/projects/:id/price-list', wrap(async (req) => {
+    ownerOnly(req);
+    const r = await inventory.importPriceList(req.tenant.id, req.params.id, String(req.body?.csv || ''), { apply: req.body?.apply === true });
+    if (r.applied) await audit.fromReq(req, 'prices.import', req.params.id, { units: r.changes.length, sample: r.changes.slice(0, 20) });
+    return r;
+  }));
+
+  // Documents for a deal, for staff to print or send.
+  const staffDeal = async (req) => {
     const deal = await db.get('SELECT * FROM deals WHERE tenant_id = ? AND id = ?', [req.tenant.id, Number(req.params.id) || 0]);
+    if (!deal) throw new sales.SalesError('Deal not found', 404);
+    return deal;
+  };
+  app.get('/api/admin/deals/:id/documents', wrap(async (req) => documents.available(await staffDeal(req))));
+  app.get('/api/admin/deals/:id/documents/:kind', async (req, res) => {
+    try {
+      const html = await documents.render(req.tenant, await staffDeal(req), req.params.kind, { paymentId: req.query.payment, base: origin(req) });
+      res.set('Cache-Control', 'no-store').type('html').send(html);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
+
+  // Messages to buyers (simulated until an SMS and email provider is connected).
+  app.get('/api/admin/messages', wrap(async (req) => ({ settings: await messages.settings(req.tenant.id).then((s) => { if (req.user.role !== 'owner') {
+    // Only owners see how providers are set up (account names, key hints, the report address).
+    for (const ch of Object.keys(s.providers || {})) s.providers[ch] = { type: s.providers[ch].type, enabled: s.providers[ch].enabled };
+  }
+  return s; }), sample: await messages.sampleFor(req.tenant.id), outbox: await messages.outbox(req.tenant.id, { dealId: req.query.deal, limit: req.query.limit }) })));
+  app.put('/api/admin/messages/settings', wrap(async (req) => {
+    ownerOnly(req, 'change messages');
+    const r = await messages.saveSettings(req.tenant.id, req.body || {});
+    await audit.fromReq(req, 'messages.settings', '', { channels: r.channels, textVia: r.textVia, auto: r.auto });
+    return r;
+  }));
+  app.put('/api/admin/messages/providers/:channel', wrap(async (req) => {
+    ownerOnly(req, 'change message providers');
+    const r = await messages.saveProvider(req.tenant.id, req.params.channel, req.body || {});
+    const p = r.providers[req.params.channel];
+    await audit.fromReq(req, 'messages.provider', req.params.channel, { type: p.type, enabled: p.enabled, from: p.from, secretsSaved: Object.keys(p.saved || {}) });
+    return r;
+  }));
+  app.post('/api/admin/messages/preview', wrap((req) => messages.previewEmail(req.tenant.id, req.body || {})));
+  app.post('/api/admin/messages/test', wrap(async (req) => {
+    ownerOnly(req, 'send test messages');
+    const r = await messages.sendTest(req.tenant.id, req.body || {}, req.user.name || req.user.email);
+    await audit.fromReq(req, 'messages.test', req.body?.channel || '', { kind: req.body?.kind, sent: r.sent });
+    return r;
+  }));
+  app.get('/api/admin/outbox/:id/html', wrap(async (req) => ({ html: await messages.outboxHtml(req.tenant.id, req.params.id) })));
+  app.post('/api/admin/outbox/:id/retry', wrap((req) => messages.retry(req.tenant.id, req.params.id)));
+  app.post('/api/admin/deals/:id/messages', wrap(async (req) => {
+    const r = await messages.sendOne(req.tenant.id, req.params.id, req.body || {}, req.user.name || req.user.email);
+    await audit.fromReq(req, 'message.send', String(req.params.id), { kind: req.body?.kind || 'custom', channel: req.body?.channel });
+    return r;
+  }));
+
+  // Lettings: tenancies, rent ledger, repairs. Staff record rent payments; no money moves through Kweli.
+  app.get('/api/admin/lettings', wrap(async (req) => ({ tenancies: await lettings.list(req.tenant.id), lettable: await lettings.lettable(req.tenant.id), repairs: await lettings.repairs(req.tenant.id) })));
+  app.post('/api/admin/lettings', wrap(async (req) => {
+    const r = await lettings.create(req.tenant.id, req.body || {}, req.user.name || req.user.email);
+    await audit.fromReq(req, 'tenancy.create', r.ref, { plotId: req.body?.plotId });
+    return r;
+  }));
+  app.get('/api/admin/lettings/:id', wrap((req) => lettings.ledger(req.tenant.id, req.params.id)));
+  app.post('/api/admin/lettings/:id/payments', wrap(async (req) => {
+    const r = await lettings.recordPayment(req.tenant.id, req.params.id, req.body || {}, req.user.name || req.user.email);
+    await audit.fromReq(req, 'tenancy.payment', String(req.params.id), { amount: req.body?.amount, receipt: req.body?.receipt });
+    return r;
+  }));
+  app.post('/api/admin/lettings/:id/end', wrap(async (req) => {
+    const r = await lettings.end(req.tenant.id, req.params.id, req.body || {});
+    await audit.fromReq(req, 'tenancy.end', String(req.params.id), { endOn: req.body?.endOn });
+    return r;
+  }));
+  app.post('/api/admin/lettings/:id/repairs', wrap((req) => lettings.reportRepair(req.tenant.id, req.params.id, req.body || {}, req.user.name || req.user.email)));
+  app.patch('/api/admin/repairs/:id', wrap((req) => lettings.updateRepair(req.tenant.id, req.params.id, req.body || {})));
+
+  // Privacy requests from buyers, handled by owners.
+  app.get('/api/admin/privacy', wrap((req) => privacy.requests(req.tenant.id)));
+  app.post('/api/admin/privacy/:id/erase', wrap(async (req) => {
+    const r = await privacy.erase(req.tenant.id, req.params.id, req.user);
+    await audit.fromReq(req, 'privacy.erase', String(req.params.id));
+    return r;
+  }));
+  app.post('/api/admin/privacy/:id/close', wrap(async (req) => {
+    const r = await privacy.closeRequest(req.tenant.id, req.params.id, req.user, req.body?.outcome);
+    await audit.fromReq(req, 'privacy.close', String(req.params.id), { outcome: req.body?.outcome });
+    return r;
+  }));
+
+  // Changes to a sale: sales staff ask, owners approve (see src/plans.js). No money moves.
+  app.get('/api/admin/changes', wrap((req) => plans.list(req.tenant.id, { dealId: req.query.deal, status: req.query.status })));
+  app.post('/api/admin/deals/:id/changes', wrap(async (req) => {
+    const r = await plans.request(req.tenant.id, req.params.id, req.body || {}, req.user);
+    // No buyer's contacts in the audit log (they could not be erased from it later).
+    await audit.fromReq(req, `deal.change.${r.status === 'approved' ? 'made' : 'asked'}`, String(req.params.id), { kind: req.body?.kind, words: req.body?.kind === 'move_buyer' ? 'Move the sale to another buyer' : r.words });
+    return r;
+  }));
+  for (const decision of ['approve', 'reject']) {
+    app.post(`/api/admin/changes/:id/${decision}`, wrap(async (req) => {
+      const r = await plans.decide(req.tenant.id, req.params.id, decision === 'approve', req.user, req.body?.reason);
+      await audit.fromReq(req, `deal.change.${r.status}`, String(req.params.id));
+      return r;
+    }));
+  }
+
+  // Reports for everyone signed in; CSV downloads (customers' contacts) for owners.
+  app.get('/api/admin/reports', wrap((req) => reports.monthly(req.tenant.id, req.query.months)));
+  app.get('/api/admin/reports/agents', wrap((req) => reports.agents(req.tenant.id, req.query.months, { type: req.query.type || '', project: req.query.project || '' })));
+  app.get('/api/admin/reports/overview', wrap((req) => reports.overview(req.tenant.id, { months: req.query.months, type: String(req.query.type || ''), project: String(req.query.project || '') })));
+  app.get('/api/admin/reports/summary', async (req, res) => {
+    try {
+      const html = await reports.summaryHtml(req.tenant, { type: String(req.query.type || ''), project: String(req.query.project || '') }, origin(req));
+      res.set('Cache-Control', 'no-store').type('html').send(html);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
+  app.put('/api/admin/staff/:id/commission', wrap(async (req) => {
+    const r = await reports.setRate(req.tenant.id, req.params.id, req.body?.rate);
+    await audit.fromReq(req, 'staff.commission', r.email, { rate: r.rate });
+    return r;
+  }));
+  app.get('/api/admin/exports/:file', async (req, res) => {
+    try {
+      const kind = String(req.params.file).replace(/\.csv$/, '');
+      if (!reports.EXPORTS.includes(kind)) throw new sales.SalesError('Not found', 404);
+      ownerOnly(req, 'download customer data');
+      const r = await reports.exportCsv(req.tenant.id, kind);
+      await audit.fromReq(req, 'export.csv', kind);
+      res.set('Content-Disposition', `attachment; filename="${r.name}"`).set('Cache-Control', 'no-store').type('text/csv').send(r.csv);
+    } catch (e) {
+      res.status(e.status || 500).json({ error: e.status ? e.message : 'Something went wrong' });
+    }
+  });
+
+  // Leads: who looks after them and when to call next.
+  app.get('/api/admin/team', wrap((req) => db.all("SELECT id, name, email, role FROM staff_users WHERE tenant_id = ? AND role <> 'viewer' ORDER BY name, email", [req.tenant.id])));
+  app.get('/api/admin/follow-ups', wrap((req) => sales.followUps(req.tenant.id, { userId: req.query.mine === '1' ? req.user.id : null, days: req.query.days })));
+  app.post('/api/admin/deals/:id/follow-up', wrap(async (req) => {
+    const b = req.body || {};
+    const r = await sales.setFollowUp(req.tenant.id, req.params.id, { assignedTo: b.assignedTo, followUpOn: b.followUpOn, followUpNote: b.followUpNote }, req.user.name || req.user.email, req.user.role);
+    await audit.fromReq(req, 'deal.follow_up', String(req.params.id), { assignedTo: b.assignedTo ?? null, followUpOn: b.followUpOn ?? null });
+    return r;
+  }));
+
+  // Share and ads: every listing page, its preview and where leads came from.
+  app.get('/api/admin/share', wrap(async (req) => ({ ...(await listings.overview(req.tenant.id, origin(req))), company: req.tenant.name })));
+  app.put('/api/admin/projects/:id/share', wrap(async (req) => {
+    const r = await listings.saveShare(req.tenant.id, req.params.id, req.body || {});
+    await audit.fromReq(req, 'listing.share', String(req.params.id), { headline: r.headline || '', photo: Boolean(r.photo), card: Boolean(r.card) });
+    return r;
+  }));
+
+  app.get('/api/admin/deals/:id', wrap(async (req) => {
+    const deal = await db.get("SELECT *, to_char(follow_up_on, 'YYYY-MM-DD') AS follow_up_day FROM deals WHERE tenant_id = ? AND id = ?", [req.tenant.id, Number(req.params.id) || 0]);
     if (!deal) throw new sales.SalesError('Not found', 404);
     return {
-      id: deal.id, ...(await sales.dealSummary(deal)),
+      id: deal.id, ...(await sales.dealSummary(deal)), clikDeal: deal.clik_deal || '', cameFrom: campaignLabel(JSON.parse(deal.campaign || 'null')),
+      assignedTo: deal.assigned_to, followUpOn: deal.follow_up_day || '', followUpNote: deal.follow_up_note,
       events: await db.all('SELECT kind, note, created_at FROM events WHERE tenant_id = ? AND deal_id = ? ORDER BY id DESC', [req.tenant.id, deal.id]),
     };
   }));
@@ -518,12 +899,13 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   app.get('/api/admin/site-visits', wrap((req) =>
     db.all(
-      `SELECT v.id, v.visit_date, v.pickup, v.status, d.id AS deal_id, d.ref, c.name, c.phone, p.name AS project
+      `SELECT v.id, v.visit_date, v.pickup, v.status, d.id AS deal_id, d.ref, c.name, c.phone, p.name AS project, p.kind
        FROM site_visits v JOIN deals d ON d.tenant_id = v.tenant_id AND d.id = v.deal_id
        JOIN customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id
        JOIN projects p ON p.tenant_id = d.tenant_id AND p.id = d.project_id
-       WHERE v.tenant_id = ? AND v.visit_date >= to_char(current_date - 7, 'YYYY-MM-DD') ORDER BY v.visit_date, v.pickup`,
-      [req.tenant.id],
+       WHERE v.tenant_id = ? AND v.visit_date >= ${/^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from || '')) ? '?' : "to_char(current_date - 7, 'YYYY-MM-DD')"}
+       ORDER BY v.visit_date DESC, v.pickup LIMIT 2000`,
+      /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.from || '')) ? [req.tenant.id, String(req.query.from)] : [req.tenant.id],
     ),
   ));
 
@@ -552,6 +934,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Media: upload an image (raw body), list and delete. Sales may upload; deleting is for owners.
   // The raw file, typed by its Content-Type (checked against the bytes in media.js). Parsed only after sign-in.
   app.post('/api/admin/media', limit('media', 30, 60000), express.raw({ type: () => true, limit: media.MAX_BYTES + 1024 }), wrap(async (req) => {
+    if (/x-sog/i.test(req.get('content-type') || '')) throw new sales.SalesError('Upload a PNG, JPEG, WebP or SVG image');
     const r = await media.put(req.tenant.id, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), req.get('content-type'), req.user.email);
     await audit.fromReq(req, 'media.upload', r.key, { bytes: r.bytes });
     return r;
@@ -565,8 +948,53 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return r;
   }));
 
+  // Walk-throughs (captures): sales and owners make, review and publish them; viewers can look.
+  app.get('/api/admin/captures', wrap((req) => captures.list(req.tenant.id)));
+  app.post('/api/admin/captures', wrap(async (req) => {
+    const r = await captures.create(req.tenant.id, req.body, req.user.email);
+    await audit.fromReq(req, 'capture.create', r.capture.id, { kind: r.capture.kind, title: r.capture.title });
+    return r;
+  }));
+  app.get('/api/admin/captures/:id', wrap((req) => captures.get(req.tenant.id, req.params.id)));
+  app.patch('/api/admin/captures/:id', wrap((req) => captures.update(req.tenant.id, req.params.id, req.body)));
+  app.post('/api/admin/captures/:id/publish', wrap(async (req) => {
+    const r = await captures.publish(req.tenant.id, req.params.id, req.body, req.user.email);
+    await audit.fromReq(req, 'capture.publish', r.capture.id, { rooms: r.capture.rooms });
+    return r;
+  }));
+  app.post('/api/admin/captures/:id/unpublish', wrap(async (req) => {
+    const r = await captures.unpublish(req.tenant.id, req.params.id);
+    await audit.fromReq(req, 'capture.unpublish', r.capture.id);
+    return r;
+  }));
+  app.post('/api/admin/captures/:id/archive', wrap(async (req) => {
+    const r = await captures.archive(req.tenant.id, req.params.id);
+    await audit.fromReq(req, 'capture.archive', req.params.id);
+    return r;
+  }));
+  app.put('/api/admin/captures/:id/units', wrap(async (req) => {
+    const r = await captures.assign(req.tenant.id, req.params.id, req.body?.plotIds);
+    await audit.fromReq(req, 'capture.assign', r.capture.id, { units: r.capture.usedBy.map((u) => u.number) });
+    return r;
+  }));
+  // A 360° photo in parts (Content-Range), so an upload can carry on after a dropped connection.
+  app.get('/api/admin/captures/:id/uploads/:upload', wrap((req) => captures.received(req.tenant.id, req.params.id, req.params.upload)));
+  app.put('/api/admin/captures/:id/uploads/:upload', limit('capture-part', 600, 60000),
+    express.raw({ type: () => true, limit: captures.PART_MAX_BYTES + 1024 }), wrap(async (req) => {
+      const r = await captures.putPart(req.tenant.id, req.params.id, req.params.upload, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
+        captures.parseRange(req.get('content-range')), req.get('content-type'), req.user.email);
+      if (r.done) await audit.fromReq(req, 'capture.upload', req.params.id, { key: r.key, width: r.width });
+      return r;
+    }));
+
+  app.post('/api/admin/captures/:id/retry', wrap(async (req) => {
+    const r = await captures.retry(req.tenant.id, req.params.id);
+    await audit.fromReq(req, 'capture.retry', req.params.id);
+    return r;
+  }));
+
   // The company's activity log (owner).
-  app.get('/api/admin/audit', wrap((req) => audit.list({ tenantId: req.tenant.id, before: req.query.before, action: req.query.action })));
+  app.get('/api/admin/audit', wrap((req) => audit.list({ tenantId: req.tenant.id, before: req.query.before, action: req.query.action, q: req.query.q, from: req.query.from, to: req.query.to })));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
@@ -583,7 +1011,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (!file) return res.status(404).type('text').send('Not found');
     res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
     res.type(media.CONTENT_TYPE[req.params.file.split('.').pop()]);
-    res.sendFile(file, { maxAge: '30d', immutable: true }, (e) => e && !res.headersSent && res.status(404).type('text').send('Not found'));
+    // dotfiles: the name is checked in media.localFile; this only lets the media folder sit under a dot folder (.claude worktrees).
+    res.sendFile(file, { maxAge: '30d', immutable: true, dotfiles: 'allow' }, (e) => e && !res.headersSent && res.status(404).type('text').send('Not found'));
   });
   // A suspended or unknown tenant's pages say so plainly instead of loading a broken site.
   app.use((req, res, next) => {

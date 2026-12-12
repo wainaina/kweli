@@ -75,6 +75,24 @@ test('a cancelled link clears the session and keeps the old state', async () => 
   const r = await h.request('baraka.localhost', 'GET', '/api/brand');
   assert.equal(r.status, 404); // (no such tenant in this suite)
   const before = await tenant('mlima');
+  // Like Clik, the sandbox refuses a second link for a business still linked: Kweli shows the existing
+  // connection instead of opening another approval, and keeps the key it has.
+  const again = await h.request(MLI, 'POST', '/api/admin/clik/link', { token: mliOwner });
+  assert.equal(again.status, 200);
+  assert.deepEqual([again.body.connected, again.body.url, again.body.recovered], [true, undefined, false]);
+  assert.equal((await tenant('mlima')).clik_key_enc, before.clik_key_enc);
+  assert.equal((await tenant('mlima')).clik_link_session, '');
+  // Kweli lost its key for it (another copy of Kweli, a wiped database): Connect gets a fresh key from Clik.
+  await h.db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '' WHERE id = 'mlima'");
+  const rec = await h.request(MLI, 'POST', '/api/admin/clik/link', { token: mliOwner });
+  assert.deepEqual([rec.body.connected, rec.body.recovered], [true, true]);
+  const back = await tenant('mlima');
+  assert.equal(back.clik_link, 'platform');
+  assert.equal(back.clik_business, before.clik_business);
+  const { open } = await import('../src/secrets.js');
+  assert.equal(open('mlima', back.clik_key_enc), clik.state.businesses.get(before.clik_business).key, 'the rotated key is stored');
+  // Once revoked on Clik, connecting again starts a session; cancelling it keeps Kweli as it was.
+  clik.state.businesses.get(before.clik_business).status = 'revoked';
   const start = await h.request(MLI, 'POST', '/api/admin/clik/link', { token: mliOwner });
   const sid = start.body.url.split('/').pop();
   clik.state.sessions.get(sid).status = 'cancelled';
@@ -178,13 +196,14 @@ test('webhooks: a Clik deal moves the right company\'s pipeline and plot, forwar
   // An old event replayed later (new id, stale story) can't move the deal back: we read the current state.
   await send(evt('deal.created', mlima.clik_business, { object: 'deal', id: deal.id }));
   clik.setDeal(deal.id, { state: 'active' });
-  await send(evt('payment.paid', mlima.clik_business, { object: 'deal_payment', id: 'dp_1', deal: deal.id }));
+  clik.state.deals.get(deal.id).view.payments.find((p) => p.key === 'deposit').status = 'held'; // the deposit is paid in Clik
+  await send(evt('payment.paid', mlima.clik_business, { object: 'deal_payment', id: 'dp_1', deal: deal.id, payment: 'deposit' }));
   await drain();
   k = await h.db.get('SELECT * FROM deals WHERE id = ?', [k.id]);
   assert.equal(k.stage, 'deposit_paid');
   assert.equal((await h.db.get("SELECT status FROM plots WHERE tenant_id = 'mlima' AND id = 'menengai-view-MV007'")).status, 'sold');
   const events = await h.db.all('SELECT kind, note FROM events WHERE deal_id = ? ORDER BY id', [k.id]);
-  assert.ok(events.some((e) => e.note === 'Clik: payment paid'));
+  assert.ok(events.some((e) => e.note === 'Clik: payment paid (deposit)'));
 
   // The deal shows on Mlima's pipeline only.
   const savRefs = (await h.request(SAV, 'GET', '/api/admin/pipeline', { token: savOwner })).body.deals.map((d) => d.ref);

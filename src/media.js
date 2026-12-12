@@ -15,7 +15,8 @@ import { SalesError } from './sales.js';
 import * as billing from './billing.js';
 
 export const MAX_BYTES = 5 * 1024 * 1024;
-const TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg' };
+// application/x-sog: a compressed 3D scan (a zip of WebP textures), made by the capture workers, never uploaded by staff directly.
+const TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'application/x-sog': 'sog' };
 export const CONTENT_TYPE = Object.fromEntries(Object.entries(TYPES).map(([t, e]) => [e, t]));
 
 export const store = () => (process.env.MEDIA_STORE === 's3' ? 's3' : 'local');
@@ -28,6 +29,7 @@ export function sniff(buf, claimed) {
     'image/png': head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
     'image/jpeg': head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff,
     'image/webp': head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP',
+    'application/x-sog': head.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])),
     'image/svg+xml': /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i.test(buf.subarray(0, 2048).toString('utf8')),
   };
   return Boolean(is[claimed]);
@@ -77,13 +79,13 @@ async function s3Request(method, key, body = Buffer.alloc(0), contentType) {
   return `${c.publicUrl}/${key}`;
 }
 
-/** Store one file for a company. Returns { key, url, bytes, contentType }. */
-export async function put(tenantId, buf, contentType, createdBy = '') {
+/** Store one file for a company. Returns { key, url, bytes, contentType }. maxBytes: larger only for checked uploads (360° photos). */
+export async function put(tenantId, buf, contentType, createdBy = '', { maxBytes = MAX_BYTES } = {}) {
   contentType = String(contentType || '').split(';')[0].trim().toLowerCase();
   const ext = TYPES[contentType];
   if (!ext) throw new SalesError('Upload a PNG, JPEG, WebP or SVG image');
   if (!Buffer.isBuffer(buf) || !buf.length) throw new SalesError('The file is empty');
-  if (buf.length > MAX_BYTES) throw new SalesError('Files can be up to 5 MB');
+  if (buf.length > maxBytes) throw new SalesError(`Files can be up to ${Math.round(maxBytes / 1048576)} MB`);
   if (!sniff(buf, contentType)) throw new SalesError("That file isn't the image type it says it is");
   // An SVG can carry script. Locally it is served sandboxed; a bucket can't promise that, so no SVG there.
   if (ext === 'svg' && store() === 's3') throw new SalesError('Upload the logo as a PNG, JPEG or WebP');
@@ -117,13 +119,13 @@ export const list = (tenantId) => db.all('SELECT key, url, content_type, bytes, 
 /** Is this a URL to one of this company's stored files? (Brand logos may point only at their own media.) */
 export function ownsUrl(tenantId, url) {
   const u = String(url || '');
-  const m = u.match(/^(?:\/media|(.+))\/([a-z0-9-]+)\/([0-9a-f]{32})\.(png|jpg|webp|svg)$/);
+  const m = u.match(/^(?:\/media|(.+))\/([a-z0-9-]+)\/([0-9a-f]{32})\.(png|jpg|webp|svg|sog)$/);
   if (!m || m[2] !== tenantId) return false;
   return m[1] === undefined ? true : store() === 's3' && m[1] === String(process.env.S3_PUBLIC_URL || '').replace(/\/$/, '');
 }
 
 /** Local store: the path of a file to serve, or null. */
 export function localFile(tenantId, file) {
-  if (!/^[0-9a-f]{32}\.(png|jpg|webp|svg)$/.test(file) || !/^[a-z0-9-]+$/.test(tenantId)) return null;
+  if (!/^[0-9a-f]{32}\.(png|jpg|webp|svg|sog)$/.test(file) || !/^[a-z0-9-]+$/.test(tenantId)) return null;
   return path.join(localDir(), tenantId, file);
 }

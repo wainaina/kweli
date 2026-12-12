@@ -1,3 +1,6 @@
 node_modules/
 data/
 .env
+
+# Brush GPU autotune cache (worker run from the repo)
+target/

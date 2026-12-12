@@ -5,6 +5,7 @@
 //   2. <slug>.<KWELI_BASE_DOMAIN> (default base domain: localhost, so savanna.localhost works in a browser)
 //   3. localhost / 127.0.0.1 → KWELI_DEFAULT_TENANT (default: savanna), so the old single-site URLs keep working
 // KWELI_PLATFORM_HOST (default kweli.localhost) is Kweli's own site: onboarding and the super-admin console.
+import * as fx from './fx.js';
 import crypto from 'node:crypto';
 import { db } from './db.js';
 import { SalesError } from './sales.js';
@@ -33,6 +34,19 @@ export async function resolveHost(host) {
   // Plain localhost shows the default tenant only in local setups (or when one is named explicitly).
   if (LOCAL.has(host) && (BASE_DOMAIN === 'localhost' || process.env.KWELI_DEFAULT_TENANT)) return getTenant(DEFAULT_TENANT);
   return null;
+}
+
+/**
+ * Where a company's public site lives, for links Clik shows (listing media, "Back to <company>"):
+ * its verified custom domain, else <slug>.<KWELI_BASE_DOMAIN> (https), or http://<slug>.localhost:<PORT>
+ * on a laptop. `public` is false for a local address, which Clik's customers can't open.
+ */
+export async function siteOrigin(tenantId) {
+  const custom = await db.get("SELECT host FROM tenant_hosts WHERE tenant_id = ? AND kind = 'custom' AND verified ORDER BY host LIMIT 1", [tenantId]);
+  if (custom) return { url: `https://${custom.host}`, public: true };
+  const local = BASE_DOMAIN === 'localhost' || BASE_DOMAIN.endsWith('.localhost') || BASE_DOMAIN.endsWith('.test');
+  if (local) return { url: `http://${tenantId}.${BASE_DOMAIN}:${Number(process.env.PORT || 4300)}`, public: false };
+  return { url: `https://${tenantId}.${BASE_DOMAIN}`, public: true };
 }
 
 export async function getTenant(id) {
@@ -90,6 +104,10 @@ export function cleanBrand(input = {}, base = DEFAULT_BRAND, { ownLogo = () => f
   }
   set('paybill', str(input.paybill, 10).replace(/\D/g, ''));
   set('legalFooter', str(input.legalFooter, 500));
+  if (input.fx !== undefined) {
+    try { b.fx = fx.parse(input.fx, new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' }), b.fx); } catch (e) { throw new SalesError(e.message); }
+  }
+  if (input.privacyNotice !== undefined) b.privacyNotice = String(input.privacyNotice ?? '').replace(/\r\n?/g, '\n').trim().slice(0, 6000);
   if (Array.isArray(input.siteVisitPickupPoints)) {
     const pts = input.siteVisitPickupPoints.map((p) => str(p, 80)).filter(Boolean).slice(0, 12);
     if (pts.length) b.siteVisitPickupPoints = pts;

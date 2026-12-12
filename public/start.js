@@ -91,7 +91,7 @@ function brand() {
         <div><label>Main colour</label><input name="primaryColor" type="color" value="${esc(b.primaryColor)}" /></div>
         <div><label>Accent colour</label><input name="accentColor" type="color" value="${esc(b.accentColor)}" /></div>
         <div><label>Initials (if no logo)</label><input name="logoText" maxlength="3" value="${esc(b.logoText)}" /></div>
-        <div><label>Logo (PNG, JPEG, WebP or SVG, under 150 KB)</label><input id="logo" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" /></div>
+        <div><label>Logo (PNG, JPEG, WebP or SVG, under 150 KB here; up to 1 MB later in Settings)</label><input id="logo" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" /></div>
       </div>
       <label>Tagline</label><input name="tagline" maxlength="160" value="${esc(b.tagline)}" />
       <div class="nav"><button type="button" class="btn btn-ghost" id="back">Back</button><button class="btn">Next: first project</button></div>
@@ -105,7 +105,7 @@ function brand() {
   $('logo').onchange = (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    if (file.size > 150_000) return toast('That logo is over 150 KB. Use a smaller file.', 'error');
+    if (file.size > 150_000) return toast('That logo is over 150 KB. Use a smaller file now, or add it later in Settings (up to 1 MB).', 'error');
     const r = new FileReader();
     r.onload = () => ((b.logoUrl = r.result), paint());
     r.readAsDataURL(file);
@@ -181,11 +181,12 @@ function project() {
   } else if (apt) {
     how.innerHTML = `<div class="grid2"><div><label>Floors</label><input name="floors" type="number" min="1" max="60" value="${p.floors}" /></div></div>
       <label>Units on a typical floor (higher floors are priced a little higher)</label>
+      <div class="unithead" aria-hidden="true"><span>Type</span><span>Size (m²)</span><span>Price (KES)</span><span>Rent a month, if to let</span><span></span></div>
       <div id="units">${p.units.map((u, i) => `<div class="unitrow" data-i="${i}">
-        <div><input data-k="type" value="${esc(u.type)}" aria-label="Type" /></div>
-        <div><input data-k="area" type="number" value="${u.area}" aria-label="Size m²" /></div>
-        <div><input data-k="price" type="number" value="${u.price}" aria-label="Price" /></div>
-        <div><input data-k="rent" type="number" value="${u.rent}" placeholder="Rent / month" aria-label="Rent a month, if to let" /></div>
+        <div data-label="Type"><input data-k="type" value="${esc(u.type)}" aria-label="Type" /></div>
+        <div data-label="Size (m²)"><input data-k="area" type="number" inputmode="numeric" value="${u.area}" aria-label="Size m²" /></div>
+        <div data-label="Price (KES)"><input data-k="price" type="number" inputmode="numeric" value="${u.price}" aria-label="Price in KES" /></div>
+        <div data-label="Rent a month"><input data-k="rent" type="number" inputmode="numeric" value="${u.rent}" placeholder="Not to let" aria-label="Rent a month, if to let" /></div>
         <button type="button" class="btn btn-ghost btn-sm" data-del="${i}" aria-label="Remove unit">✕</button></div>`).join('')}</div>
       <button type="button" class="btn btn-ghost btn-sm" id="addunit">Add a unit</button>`;
   } else {
@@ -327,8 +328,13 @@ async function create(skip) {
     $('body').innerHTML = `
       <h2>Your site is ready</h2>
       <p>${r.listings ? `${r.listings} listings are live on ` : 'Your site is live at '}<a href="${esc(r.site)}" target="_blank" rel="noopener">${esc(r.site)}</a>.</p>
-      <p>Next, in your staff area: connect your business to Clik, add your team, and check the brand.</p>
-      <p><a class="btn" href="${esc(r.admin)}">Open my staff area</a></p>
+      <div class="card card-quiet" style="margin:1rem 0">
+        <div class="eyebrow">Next step</div>
+        <h3 style="margin:.2rem 0">Connect your business to Clik</h3>
+        <p class="small">Clik runs identity, consent, deals and chat for your buyers. Connect once and every listing syncs to Clik, buyers can commit, rent or book with Clik, and their deals show live in your pipeline.</p>
+        <div class="row"><a class="btn btn-clik" href="${esc(r.admin)}&connect=clik">Connect your business to Clik</a><a class="btn btn-ghost" href="${esc(r.admin)}">Skip for now</a></div>
+      </div>
+      <p class="small muted">You can also add your team and adjust the brand in the staff area.</p>
       <p class="hint">The button signs you in once and works for 5 minutes. After that, sign in with your email and password at ${esc(r.site)}/admin.html.</p>`;
   } catch (e) {
     toast(e.message, 'error');

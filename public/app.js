@@ -1,4 +1,21 @@
-import { api, esc, kes, date, planLabel, loadBrand, toast, paymentPrompt } from './common.js';
+import { api, esc, kes, abroad, date, planLabel, loadBrand, toast, paymentPrompt } from './common.js';
+import { remember, cameFrom } from './campaign.js';
+
+remember();
+
+// Share: the listing's own page (made for WhatsApp and social previews), with the phone's share sheet when there is one.
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-share]');
+  if (!b) return;
+  const url = location.origin + b.dataset.share;
+  if (navigator.share) return navigator.share({ title: b.dataset.title, url }).catch(() => {});
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Link copied: paste it into WhatsApp or a post', 'ok');
+  } catch {
+    prompt('Copy this link', url);
+  }
+});
 
 const Cesium = window.Cesium;
 const STATUS_COLOR = {
@@ -27,7 +44,7 @@ const noun = (p = state.project, plot = state.plot) =>
 const visitWord = (p = state.project) => (p?.kind && p.kind !== 'land' ? 'viewing' : 'site visit');
 // Which Clik button a listing gets: Commit (buy land or a property), Rent (long let) or Book (by the night).
 const CLIK_BUTTON = {
-  commit: ['Commit with Clik', 'Make it a deal on Clik: the price, deposit and instalments, the official search and every step to the title, in one place.'],
+  commit: ['Commit with Clik', 'Make it a deal on Clik: the price, deposit and installments, the official search and every step to the title, in one place.'],
   rent: ['Rent with Clik', 'Make it a lease on Clik: the rent, the deposit and how you get it back, and the notice terms, in one place.'],
   book: ['Book with Clik', 'Book your nights on Clik and pay there; the house is ready when you arrive.'],
 };
@@ -37,7 +54,8 @@ function clikButton(plot) {
   const [label, blurb] = CLIK_BUTTON[link.action] || CLIK_BUTTON.commit;
   return `<div class="clik-commit">
         <a class="btn btn-block btn-clik" id="clikbtn" href="${esc(link.url)}" target="_blank" rel="noopener">${esc(label)}</a>
-        <p class="small muted">${esc(blurb)}</p></div>`;
+        <p class="small muted">${esc(blurb)}</p>
+        ${state.brand.signInWithClik ? '<p class="xs muted">Then follow every step in <a href="/account.html">My account</a> with Sign in with Clik.</p>' : ''}</div>`;
 }
 
 // ---------- map ----------
@@ -71,16 +89,32 @@ function clearSite(boundary) {
   tiles.clippingPolygons.add(new Cesium.ClippingPolygon({ positions: Cesium.Cartesian3.fromDegreesArray(flat(boundary)) }));
 }
 
+/** Frame every project, so their names don't pile up on one spot. */
+function homeView(duration = 2) {
+  const pts = state.projects.map((p) => Cesium.Cartesian3.fromDegrees(p.center_lon, p.center_lat));
+  if (!pts.length) return viewer.camera.flyTo({ destination: HOME, duration });
+  const bs = Cesium.BoundingSphere.fromPoints(pts);
+  bs.radius = Math.max(bs.radius, 2500);
+  viewer.camera.flyToBoundingSphere(bs, { offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-62), bs.radius * 9), duration });
+}
+
 function drawOverview() {
   clearEstate();
+  // West of the middle: label to the left; east: to the right. Neighbours then point away from each other.
+  const mid = state.projects.reduce((s, p) => s + p.center_lon, 0) / (state.projects.length || 1);
+  const byLat = [...state.projects].sort((a, b) => b.center_lat - a.center_lat).map((p) => p.id);
   for (const p of state.projects) {
+    const left = p.center_lon < mid;
+    // Close neighbours: alternate the label above and below the pin.
+    const near = state.projects.some((o) => o !== p && Math.hypot(o.center_lon - p.center_lon, o.center_lat - p.center_lat) < 0.012);
+    const dy = near ? (byLat.indexOf(p.id) % 2 ? 11 : -11) : 0;
     state.entities.push(
       viewer.entities.add({
         position: Cesium.Cartesian3.fromDegrees(p.center_lon, p.center_lat),
         point: { pixelSize: 14, color: Cesium.Color.fromCssColorString(state.brand.primaryColor), outlineColor: Cesium.Color.WHITE, outlineWidth: 3 },
         label: {
-          text: `${p.name} · ${{ apartments: 'apartments ', houses: 'houses ', commercial: 'shops and offices ' }[p.kind] || ''}from ${kes(p.from_price)}`, font: '600 13px system-ui', fillColor: Cesium.Color.WHITE,
-          showBackground: true, backgroundColor: Cesium.Color.fromCssColorString('#17201bcc'), pixelOffset: new Cesium.Cartesian2(14, 0), horizontalOrigin: Cesium.HorizontalOrigin.LEFT,
+          text: p.name, font: '600 13px system-ui', fillColor: Cesium.Color.WHITE,
+          showBackground: true, backgroundColor: Cesium.Color.fromCssColorString('#17201bcc'), pixelOffset: new Cesium.Cartesian2(left ? -14 : 14, dy), horizontalOrigin: left ? Cesium.HorizontalOrigin.RIGHT : Cesium.HorizontalOrigin.LEFT,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
         properties: { projectId: p.id },
@@ -261,11 +295,60 @@ viewer.screenSpaceEventHandler.setInputAction((click) => {
 }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
 // ---------- sidebar ----------
+// Search, filters and "what can I afford": all in the browser, over the projects already loaded.
+const finder = { q: '', kind: '', max: '', deposit: '', monthly: '' };
+const KIND_WORD = { land: 'Land', apartments: 'Apartments', houses: 'Houses', commercial: 'Commercial' };
+/** Most a buyer can pay in cash price for this project, from what they can put down now and each month. */
+function affordable(p) {
+  const d = Number(finder.deposit) || 0;
+  const m = Number(finder.monthly) || 0;
+  if (!d && !m) return null;
+  const dep = (p.deposit_pct || 0) / 100;
+  const markup = 1 + (p.instalment_markup_pct || 0) / 100;
+  const months = Math.max(0, ...p.plans);
+  const byDeposit = dep > 0 ? d / (markup * dep) : Infinity;
+  const byMonthly = months > 0 && dep < 1 ? (m * months) / (markup * (1 - dep)) : d; // cash only: the deposit is the price
+  return { max: Math.floor(Math.min(byDeposit, byMonthly) / 1000) * 1000, months };
+}
+function shownProjects() {
+  const q = finder.q.trim().toLowerCase();
+  return state.projects.filter((p) => (!q || `${p.name} ${p.location} ${p.county}`.toLowerCase().includes(q))
+    && (!finder.kind || (p.kind || 'land') === finder.kind)
+    && (!finder.max || (p.from_price && p.from_price <= Number(finder.max)))
+    && (() => { const a = affordable(p); return !a || (p.from_price && p.from_price <= a.max); })());
+}
 function renderProjects() {
+  const kinds = [...new Set(state.projects.map((p) => p.kind || 'land'))];
   $('side').innerHTML = `
     <h2>Homes and land for sale</h2>
     <p class="muted small">Explore every project in 3D, walk through real captured apartments, see exactly what is still free, and reserve with M-Pesa.</p>
-    ${state.projects.map((p) => `
+    <form id="finder" class="finder" role="search" aria-label="Find a property">
+      <label class="sr-only" for="f-q">Search by name or place</label><input id="f-q" name="q" type="search" placeholder="Search by name or place" value="${esc(finder.q)}">
+      <div class="row" style="gap:.4rem;flex-wrap:wrap">
+        ${kinds.length > 1 ? `<label class="sr-only" for="f-kind">Type</label><select id="f-kind" name="kind" style="width:auto"><option value="">All types</option>${kinds.map((k) => `<option value="${esc(k)}" ${finder.kind === k ? 'selected' : ''}>${esc(KIND_WORD[k] || k)}</option>`).join('')}</select>` : ''}
+        <label class="sr-only" for="f-max">Highest price</label><select id="f-max" name="max" style="width:auto"><option value="">Any price</option>${[1e6, 2e6, 3e6, 5e6, 8e6, 12e6, 20e6].map((v) => `<option value="${v}" ${String(finder.max) === String(v) ? 'selected' : ''}>Up to ${esc(kes(v))}</option>`).join('')}</select>
+      </div>
+      <details ${finder.deposit || finder.monthly ? 'open' : ''}><summary class="small"><b>What can I afford?</b></summary>
+        <div class="row" style="gap:.4rem;margin-top:.4rem">
+          <label class="small" style="flex:1">I can pay now (KES)<input name="deposit" type="number" min="0" step="10000" inputmode="numeric" value="${esc(finder.deposit)}"></label>
+          <label class="small" style="flex:1">Each month (KES)<input name="monthly" type="number" min="0" step="1000" inputmode="numeric" value="${esc(finder.monthly)}"></label>
+        </div>
+        <p class="xs muted">A guide from each project's deposit and longest plan, not an offer. Title fees are extra.</p>
+      </details>
+    </form>
+    <div id="results" aria-live="polite"></div>`;
+  const f = $('finder');
+  let timer;
+  const update = () => { Object.assign(finder, Object.fromEntries(new FormData(f))); clearTimeout(timer); timer = setTimeout(renderResults, 150); };
+  f.oninput = update;
+  f.onsubmit = (e) => e.preventDefault();
+  renderResults();
+}
+function renderResults() {
+  const list = shownProjects();
+  $('results').innerHTML = `${list.length === state.projects.length ? '' : `<p class="small muted" style="margin:.4rem 0">${list.length} of ${state.projects.length} projects match.</p>`}
+    ${list.length ? '' : '<div class="card muted small">Nothing matches. Try a higher price, a smaller deposit or another place.</div>'}
+    ${list.map((p) => `
       <article class="card project" tabindex="0" data-project="${esc(p.id)}">
         <div class="spread"><h3>${esc(p.name)}</h3><span class="badge b-${esc(p.status)}">${p.status === 'for_sale' ? 'For sale' : 'Sold out'}</span></div>
         <div class="muted small">${esc(p.location)} · ${esc(p.county)} County</div>
@@ -274,10 +357,12 @@ function renderProjects() {
           : p.sizes.map((s) => `<span class="chip">${esc(s.split(' (')[0])}</span>`).join('')}</div>
         <div class="spread"><span>From <span class="price">${esc(kes(p.from_price))}</span></span>
           <span class="small"><b>${p.available}</b> of ${p.total} available</span></div>
+        ${abroad(p.from_price, state.brand.fx) ? `<div class="xs muted">${esc(abroad(p.from_price, state.brand.fx))}</div>` : ''}
         ${p.completion ? `<div class="small"><b>${esc(p.completion)}</b></div>` : ''}
-        <div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on instalments)` : ', no interest'}</div>
+        <div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on installments)` : ', no interest'}</div>
+        ${(() => { const a = affordable(p); return a ? `<div class="small" style="color:var(--ok,#1f7a4d)">You could afford up to <b>${esc(kes(a.max))}</b> here${a.months ? ` over ${a.months} months` : ''}</div>` : ''; })()}
       </article>`).join('')}`;
-  document.querySelectorAll('[data-project]').forEach((el) => {
+  document.querySelectorAll('#results [data-project]').forEach((el) => {
     el.addEventListener('click', () => openProject(el.dataset.project));
     el.addEventListener('keydown', (e) => e.key === 'Enter' && openProject(el.dataset.project));
   });
@@ -292,7 +377,7 @@ function backToAll() {
   $('maphint').hidden = false;
   renderProjects();
   drawOverview();
-  viewer.camera.flyTo({ destination: HOME, duration: 2 });
+  homeView();
 }
 
 /** Stacking plan: one row per floor, one cell per unit, coloured by availability. */
@@ -302,14 +387,14 @@ function renderApartmentSide(p) {
   const letters = [...new Set(p.plots.map(unitLetter))].sort();
   const types = [...new Map(p.plots.map((u) => [u.unit_type, u])).values()];
   $('side').innerHTML = `
-    <button class="btn btn-ghost btn-sm" id="back">← All projects</button>
+    <div class="spread"><button class="btn btn-ghost btn-sm" id="back">← All projects</button><button class="btn btn-ghost btn-sm" data-share="/p/${encodeURIComponent(p.id)}" data-title="${esc(p.name)}">Share</button></div>
     <h2 style="margin-top:.8rem">${esc(p.name)}</h2>
     <div class="muted small">${esc(p.location)} · ${esc(p.county)} County · <b>${esc(p.completion)}</b></div>
     <p style="margin-top:.6rem">${esc(p.description)}</p>
     <h3>Walk through the show apartments</h3>
     <div class="tourcards">${types.map((u) => `
       <button class="tourcard" data-tourtype="${esc(u.unit_type)}">
-        <span class="tc-play">▶</span><span><b>${esc(u.unit_type)}</b><br><span class="small muted">${esc(u.size_label.split('·')[1] || '')} · real ${u.tour === 'two-bed' ? '3D scan' : '360° photos'}</span></span>
+        <span class="tc-play">▶</span><span><b>${esc(u.unit_type)}</b><br><span class="small muted">${esc(u.size_label.split('·')[1] || '')} · real ${u.tour_kind === 'splat' ? '3D scan' : '360° photos'}</span></span>
       </button>`).join('')}</div>
     <div class="spread" style="margin-top:1rem"><h3 style="margin:0">${avail.length} apartments available</h3>
       <label class="small check" style="margin:0"><input type="checkbox" id="cutaway" ${state.floorCut != null ? 'checked' : ''}/> Cut away floors above</label></div>
@@ -322,7 +407,7 @@ function renderApartmentSide(p) {
     </table>
     <ul class="amenities small">${p.amenities.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>
     <div class="card small"><b>Payment terms</b>
-      <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds an apartment for ${p.reservation_days} days. ${p.deposit_pct}% deposit, then cash or ${p.plans.filter(Boolean).join(' or ')} monthly instalments. Legal and sectional-title fees ${esc(kes(p.title_fee))}.</p></div>
+      <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds an apartment for ${p.reservation_days} days. ${p.deposit_pct}% deposit, then cash or ${p.plans.filter(Boolean).join(' or ')} monthly installments. Legal and sectional-title fees ${esc(kes(p.title_fee))}.</p></div>
     ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
     <button class="btn btn-accent btn-block" id="visitbtn" style="margin-top:.6rem">Book an in-person viewing</button>`;
   $('back').onclick = backToAll;
@@ -338,13 +423,24 @@ function renderApartmentSide(p) {
   }));
 }
 
+/** Facts a buyer can check, shown plainly: title numbers on record, where to pay, free visits. */
+function trustFacts(p) {
+  const titled = p.plots.filter((x) => x.has_title).length;
+  const facts = [
+    titled ? `Title or parcel numbers on record for ${titled} of ${p.plots.length} ${p.plots.length === 1 ? 'unit' : 'units'}: ask to see the search before you pay the deposit.` : '',
+    state.brand.paybill ? `Pay only to Paybill <b>${esc(state.brand.paybill)}</b> with your booking reference as the account. We never ask you to pay into a personal number.` : '',
+    'Every price is shown here before you visit. Site visits are free.',
+  ].filter(Boolean);
+  return `<ul class="trust small">${facts.map((f) => `<li>${f}</li>`).join('')}</ul>`;
+}
+
 function renderProjectSide(p) {
   if (isApt(p)) return renderApartmentSide(p);
   const avail = p.plots.filter((x) => x.status === 'available');
   const word = { houses: 'house', commercial: 'unit' }[p.kind] || 'plot';
   const toLet = avail.filter((x) => x.rent_monthly || x.nightly_rate).length;
   $('side').innerHTML = `
-    <button class="btn btn-ghost btn-sm" id="back">← All estates</button>
+    <div class="spread"><button class="btn btn-ghost btn-sm" id="back">← All estates</button><button class="btn btn-ghost btn-sm" data-share="/p/${encodeURIComponent(p.id)}" data-title="${esc(p.name)}">Share</button></div>
     <h2 style="margin-top:.8rem">${esc(p.name)}</h2>
     <div class="muted small">${esc(p.location)} · ${esc(p.county)} County</div>
     <p style="margin-top:.6rem">${esc(p.description)}</p>
@@ -352,10 +448,11 @@ function renderProjectSide(p) {
     <div class="card small">
       <b>Payment terms</b>
       <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds a ${word} for ${p.reservation_days} days.
-      ${p.deposit_pct}% deposit, then the balance over ${p.plans.filter(Boolean).join(', ')} months${p.instalment_markup_pct ? ` (instalment price +${p.instalment_markup_pct}%)` : ', no interest'}.
+      ${p.deposit_pct}% deposit, then the balance over ${p.plans.filter(Boolean).join(', ')} months${p.instalment_markup_pct ? ` (installment price +${p.instalment_markup_pct}%)` : ', no interest'}.
       Title processing fee ${esc(kes(p.title_fee))}; title processed within ${esc(p.title_days)} of full payment.
       ${toLet ? `<br>Some are to let instead: the rent and terms show when you pick one.` : ''}</p>
     </div>
+    ${trustFacts(p)}
     <h3 style="margin-top:1rem">${avail.length} ${word}${avail.length === 1 ? '' : 's'} available${toLet ? ` (${toLet} to let)` : ''}</h3>
     <div class="chips">${p.plots.map((x) => `<button class="chip" style="border:0;cursor:pointer;opacity:${x.status === 'available' ? 1 : 0.45}" data-plot="${esc(x.id)}">${esc(x.number)}</button>`).join('')}</div>
     ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
@@ -421,6 +518,7 @@ async function selectPlot(id, fly = false) {
 async function renderDrawer() {
   const { plot, project } = state;
   const d = $('drawer');
+  const wasHidden = d.hidden;
   d.hidden = false;
   const open = plot.status === 'available';
   const nightly = open && plot.nightly_rate > 0;
@@ -437,7 +535,8 @@ async function renderDrawer() {
   d.innerHTML = `
     <button class="btn btn-ghost btn-sm close" id="closedrawer" aria-label="Close">✕</button>
     <div class="muted small">${esc(project.name)}</div>
-    <h2>${noun()} ${esc(plot.number)}</h2>
+    <h2 id="drawertitle">${noun()} ${esc(plot.number)}</h2>
+    <button class="btn btn-ghost btn-sm" data-share="/p/${encodeURIComponent(state.project.id)}/${encodeURIComponent(plot.number)}" data-title="${esc(`${noun()} ${plot.number}, ${state.project.name}`)}">Share this ${noun().toLowerCase()}</button>
     <div class="row" style="margin-bottom:.6rem"><span class="badge b-${esc(plot.status)}">${esc(plot.status.replace(/_/g, ' '))}</span>
       <span class="small muted">${esc(plot.size_label)}${isApt() || isRow() ? '' : ` · ${Math.round(plot.area_m2)} m²`}</span></div>
     <p class="small">${esc(plot.frontage)}</p>
@@ -465,7 +564,7 @@ async function renderDrawer() {
         ${project.plans.map((m) => `<button data-months="${m}" aria-pressed="${m === state.months}">${esc(planLabel(m))}</button>`).join('')}
       </div>
       <div class="figures">
-        <div class="figure"><b>${esc(kes(q.price))}</b><span>${q.months ? 'Instalment price' : 'Cash price'}</span></div>
+        <div class="figure"><b>${esc(kes(q.price))}</b><span>${q.months ? 'Installment price' : 'Cash price'}${abroad(q.price, state.brand.fx) ? `<br>${esc(abroad(q.price, state.brand.fx))}` : ''}</span></div>
         <div class="figure"><b>${esc(kes(q.months ? q.deposit : q.price))}</b><span>${q.months ? `${project.deposit_pct}% deposit` : `Pay within 30 days`}</span></div>
         ${q.months ? `<div class="figure"><b>${esc(kes(q.monthly))}</b><span>per month × ${q.months}</span></div>` : ''}
         <div class="figure"><b>${esc(kes(q.titleFee))}</b><span>${isApt() ? 'Legal and sectional-title fees' : isRow() ? 'Legal and title fees' : 'Title processing fee'}</span></div>
@@ -474,11 +573,14 @@ async function renderDrawer() {
         <table><tbody>${q.schedule.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(date(r.due))}</td><td class="num">${esc(kes(r.amount))}</td></tr>`).join('')}
         <tr><th colspan="2">Total</th><th class="num">${esc(kes(q.total))}</th></tr></tbody></table>
       </details>
-      <button class="btn btn-block" id="reservebtn" style="margin-top:.8rem">Reserve now · pay ${esc(kes(q.bookingFee))} booking fee</button>
+      ${abroad(q.price, state.brand.fx) ? `<p class="xs muted">Other currencies are a guide at ${esc(state.brand.companyName || 'the company')}'s rates of ${esc(state.brand.fx.asOf)}. You pay in KES.</p>` : ''}
+      ${clikButton(plot) ? `${clikButton(plot)}
+      <button class="btn btn-ghost btn-block" id="reservebtn" style="margin-top:.6rem">Or hold it with M-Pesa · ${esc(kes(q.bookingFee))} booking fee</button>`
+      : `<button class="btn btn-block" id="reservebtn" style="margin-top:.8rem">Reserve now · pay ${esc(kes(q.bookingFee))} booking fee</button>`}
       <p class="small muted" style="margin-top:.4rem">The booking fee counts toward your deposit and holds this ${noun().toLowerCase()} for ${project.reservation_days} days.</p>
       <button class="btn btn-ghost btn-block" id="visitplot">Book a free ${visitWord()} first</button>
-      ${clikButton(plot)}
     ` : `<p class="muted">This ${noun().toLowerCase()} is ${plot.status === 'let' ? 'let' : 'no longer available'}. Pick a green one ${isApt() ? 'from the floor grid' : 'on the map'}.</p>`}`;
+  if (wasHidden) $('closedrawer').focus({ preventScroll: true });
   $('closedrawer').onclick = () => {
     d.hidden = true;
     state.plot = null;
@@ -495,6 +597,12 @@ async function renderDrawer() {
     $('visitplot').onclick = () => openVisitForm(plot);
   }
 }
+
+// Escape closes the unit panel (when no dialog is open over it).
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || $('drawer').hidden || document.querySelector('.modal:not([hidden]), .tourlayer:not([hidden])')) return;
+  $('closedrawer')?.click();
+});
 
 // ---------- modals ----------
 function modal(html) {
@@ -533,6 +641,7 @@ function openVisitForm(plot) {
       <label for="v-pickup">Pickup point</label>
       <select id="v-pickup" name="pickup">${state.brand.siteVisitPickupPoints.map((x) => `<option>${esc(x)}</option>`).join('')}</select>
       <div class="error" id="v-err" role="alert"></div>
+      <label class="check"><input type="checkbox" name="consent" value="1" required /> <span class="small">I agree that ${esc(state.brand.companyName)} may contact me about this and keep my details as its <a href="/privacy" target="_blank" rel="noopener">privacy notice</a> explains.</span></label>
       <button class="btn btn-block" type="submit">Book my visit</button>
     </form>`);
   $('visitform').onsubmit = async (e) => {
@@ -541,7 +650,7 @@ function openVisitForm(plot) {
     const btn = e.target.querySelector('button[type=submit]');
     btn.disabled = true;
     try {
-      const r = await api('/api/site-visits', { method: 'POST', body: { ...f, projectId: p.id, plotId: plot?.id } });
+      const r = await api('/api/site-visits', { method: 'POST', body: { ...f, projectId: p.id, plotId: plot?.id, campaign: cameFrom() } });
       modal(`<div class="success-icon">✓</div><h2 style="text-align:center">You're booked</h2>
         <p style="text-align:center">${esc(r.project)} on <b>${esc(date(r.date))}</b>, pickup at <b>${esc(r.pickup)}</b>. Our team will call to confirm the time.</p>
         <p style="text-align:center" class="small muted">Your reference: <b>${esc(r.ref)}</b></p>`);
@@ -563,6 +672,7 @@ function openReserveForm() {
       <label for="r-email">Email (for your receipt and sale agreement)</label><input id="r-email" name="email" type="email" autocomplete="email" />
       <label class="check"><input type="checkbox" required /> <span class="small">I understand the ${esc(kes(q.bookingFee))} booking fee holds this ${noun().toLowerCase()} for ${project.reservation_days} days and counts toward my deposit. If I don't pay the deposit in time it is released and the fee is refunded under the company's refund policy.</span></label>
       <div class="error" id="r-err" role="alert"></div>
+      <label class="check"><input type="checkbox" name="consent" value="1" required /> <span class="small">I agree that ${esc(state.brand.companyName)} may contact me about this and keep my details as its <a href="/privacy" target="_blank" rel="noopener">privacy notice</a> explains.</span></label>
       <button class="btn btn-block" type="submit">Pay ${esc(kes(q.bookingFee))} with M-Pesa</button>
       <p class="small muted" style="margin-top:.5rem">Paying from abroad? Book a site visit or WhatsApp us and we'll send bank details.</p>
     </form>`);
@@ -573,7 +683,7 @@ function openReserveForm() {
     btn.disabled = true;
     let r;
     try {
-      r = await api('/api/reservations', { method: 'POST', body: { ...f, plotId: plot.id, months: q.months } });
+      r = await api('/api/reservations', { method: 'POST', body: { ...f, plotId: plot.id, months: q.months, campaign: cameFrom() } });
     } catch (err) {
       $('r-err').textContent = err.message;
       btn.disabled = false;
@@ -678,11 +788,12 @@ window.__kweli = { viewer, state };
 // ---------- start ----------
 (async () => {
   state.brand = await loadBrand();
-  if (state.brand.googleMapsKey) await enableCity3d(state.brand.googleMapsKey).catch((e) => toast(`3D city tiles unavailable: ${e.message}`, 'error'));
+  if (state.brand.googleMapsKey) await enableCity3d(state.brand.googleMapsKey).catch((e) => console.warn('3D city tiles unavailable; showing the satellite map instead.', e.message));
   if (state.brand.demoBanner) document.documentElement.style.setProperty('--banner-h', '27px');
   state.projects = await api('/api/projects');
   renderProjects();
   drawOverview();
+  homeView(0);
   const wanted = params.get('project') || location.hash.slice(1);
   if (wanted && state.projects.some((p) => p.id === wanted)) {
     await openProject(wanted);
@@ -693,5 +804,12 @@ window.__kweli = { viewer, state };
       if (params.get('action') === 'reserve' && u.status === 'available') openReserveForm();
       if (params.get('action') === 'visit') openVisitForm(u);
     }
+  }
+  // Back from Clik ("Back to <company>" after Commit, Rent or Book): Clik adds clik_deal and clik_status.
+  if (params.get('clik_status') === 'started' && /^deal_[0-9a-f]{24}$/.test(params.get('clik_deal') || '')) {
+    toast('Your deal has started on Clik. Follow every step under My account.', 'ok');
+    params.delete('clik_deal');
+    params.delete('clik_status');
+    history.replaceState(null, '', `${location.pathname}${params.size ? `?${params}` : ''}${location.hash}`);
   }
 })().catch((e) => toast(e.message, 'error'));

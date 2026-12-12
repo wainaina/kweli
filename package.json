@@ -7,7 +7,14 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.js",
     "seed": "node --env-file-if-exists=.env src/seed.js --reset",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "demo": "node --env-file-if-exists=.env scripts/demo.js",
+    "demo:setup": "node --env-file-if-exists=.env scripts/demo-setup.js",
+    "demo:worker": "node --env-file-if-exists=.env scripts/demo-worker.js",
+    "clik:check": "node --env-file-if-exists=.env scripts/clik-check.js",
+    "clik:link": "node --env-file-if-exists=.env scripts/clik-link.js",
+    "clik-sim": "node -e \"import('./sim/clik-sim.js').then(m=>m.startClikSim({port:4400,host:'::',publicUrl:'http://clik.localhost:4400'})).then(s=>console.log('Clik sandbox on http://clik.localhost:4400/sim'))\"",
+    "clik:webhooks": "node --env-file-if-exists=.env scripts/clik-webhooks.js"
   },
   "engines": {
     "node": ">=24"

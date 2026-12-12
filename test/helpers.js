@@ -24,13 +24,14 @@ export async function start() {
   const port = server.address().port;
 
   /** request(host, method, path, { body, token }) → { status, body } */
-  const request = (host, method, path, { body, token } = {}) =>
+  const request = (host, method, path, { body, token, headers = {}, raw } = {}) =>
     new Promise((resolve, reject) => {
-      const data = body === undefined ? undefined : JSON.stringify(body);
+      const data = raw !== undefined ? raw : body === undefined ? undefined : JSON.stringify(body);
       const req = http.request({ host: '127.0.0.1', port, method, path, headers: {
         Host: `${host}:${port}`,
-        ...(data && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }),
+        ...(data && { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }), // raw: give your own Content-Type
         ...(token && { Authorization: `Bearer ${token}` }),
+        ...headers,
       } }, (res) => {
         let buf = '';
         res.on('data', (c) => (buf += c));
