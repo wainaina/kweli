@@ -149,3 +149,60 @@ export function bufferLine(xy, width) {
   }
   return out;
 }
+
+// ---------- reshaping (the wizard's "Select and adjust" tools); all in local metres ----------
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+const len = (v) => Math.hypot(v[0], v[1]);
+
+/** Turn points by deg (anticlockwise, as on a map seen from above) about pivot. */
+export function rotateAbout(xy, pivot, deg) {
+  const t = (deg * Math.PI) / 180;
+  const [c, s] = [Math.cos(t), Math.sin(t)];
+  return xy.map(([x, y]) => {
+    const [dx, dy] = [x - pivot[0], y - pivot[1]];
+    return [pivot[0] + dx * c - dy * s, pivot[1] + dx * s + dy * c];
+  });
+}
+
+/** Move points by [dx, dy]. */
+export const translate = (xy, [dx, dy]) => xy.map(([x, y]) => [x + dx, y + dy]);
+
+/** Grow or shrink a shape about its centroid until it covers `target` m², keeping its proportions. */
+export function scaleToArea(xy, target) {
+  const a = area(xy);
+  if (!(a > 0) || !(target > 0)) return xy;
+  const k = Math.sqrt(target / a);
+  const c = centroid(xy);
+  return xy.map(([x, y]) => [c[0] + (x - c[0]) * k, c[1] + (y - c[1]) * k]);
+}
+
+/** Side i (corner i → corner i+1) in metres. */
+export const sideLength = (xy, i) => len(sub(xy[(i + 1) % xy.length], xy[i]));
+
+/**
+ * Make side i exactly `metres` long by moving its far corner (i+1) along the side's direction.
+ * In a rectangle-like plot, the next corner moves with it, so the opposite side stays parallel.
+ */
+export function setSideLength(xy, i, metres) {
+  const n = xy.length;
+  const j = (i + 1) % n;
+  const dir = sub(xy[j], xy[i]);
+  const L = len(dir);
+  if (!(L > 0) || !(metres > 0)) return xy;
+  const shift = [(dir[0] / L) * (metres - L), (dir[1] / L) * (metres - L)];
+  const out = xy.map((p) => [...p]);
+  out[j] = [out[j][0] + shift[0], out[j][1] + shift[1]];
+  // A four-cornered plot keeps its shape: the corner after j moves too (unless that's corner i itself).
+  const k = (j + 1) % n;
+  if (n === 4 && k !== i) out[k] = [out[k][0] + shift[0], out[k][1] + shift[1]];
+  return out;
+}
+
+/** A new corner halfway along side i. */
+export const insertCorner = (xy, i) => {
+  const j = (i + 1) % xy.length;
+  return [...xy.slice(0, i + 1), [(xy[i][0] + xy[j][0]) / 2, (xy[i][1] + xy[j][1]) / 2], ...xy.slice(i + 1)];
+};
+
+/** Remove corner i (a shape keeps at least 3). */
+export const removeCorner = (xy, i) => (xy.length > 3 ? xy.filter((_, k) => k !== i) : xy);

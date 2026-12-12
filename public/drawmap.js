@@ -1,26 +1,15 @@
 // The wizard's drawing tool: trace plot outlines, roads and the site boundary on satellite imagery.
 // Corners snap to nearby corners and edges, so neighbouring plots share their boundary exactly.
+// "Select and adjust" reshapes a plot: drag its corners or the whole plot, pull a side's midpoint to
+// add a corner, right-click a corner to remove it, or type an exact area, side length or turn.
+// "Move and turn all" drags the site pin (everything moves with it) or swings everything about it.
 // The server measures and checks every outline again (shapes.js); this only draws.
-import { projector, area, open as openRing, bufferLine, selfIntersects, findOverlaps } from './shapes.js';
+import { esc } from './common.js';
+import { projector, area, centroid, open as openRing, bufferLine, selfIntersects, findOverlaps,
+  rotateAbout, translate, scaleToArea, sideLength, setSideLength, insertCorner, removeCorner } from './shapes.js';
+import { loadCesium, newViewer, placeSearch, sitePin, dragOnMap } from './sitemap.js';
 
 const SNAP_PX = 10;
-
-/** Load Cesium (only when someone opens the drawing tool). */
-function loadCesium() {
-  if (window.Cesium) return Promise.resolve(window.Cesium);
-  window.CESIUM_BASE_URL = '/cesium/';
-  const css = document.createElement('link');
-  css.rel = 'stylesheet';
-  css.href = '/cesium/Widgets/widgets.css';
-  document.head.append(css);
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = '/cesium/Cesium.js';
-    s.onload = () => resolve(window.Cesium);
-    s.onerror = () => reject(new Error('Could not load the map'));
-    document.head.append(s);
-  });
-}
 
 /** rect road polygon (from the layout tool) → { line, width } along its long side. */
 export function roadFromRect(poly, pr) {
@@ -34,26 +23,38 @@ export function roadFromRect(poly, pr) {
 
 /**
  * Mount the tool. value = { plots: [{ number, polygon, price, … }], roads: [{ line, width }], boundary: [] }
- * is edited in place; onChange() is called after every change.
+ * is edited in place; onChange() is called after every change. site = { lon, lat } is the site pin,
+ * moved by the place search and "Move and turn all"; onSite(site, { picked }) reports it.
  */
-export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, color = '#1f7a4d', newPlot, showRents = () => false, onChange }) {
+export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, site, value, color = '#1f7a4d', newPlot, showRents = () => false, onChange, onSite = () => {} }) {
   const Cesium = await loadCesium();
-  const viewer = new Cesium.Viewer(mapEl, {
-    baseLayer: Cesium.ImageryLayer.fromProviderAsync(Cesium.ArcGisMapServerImageryProvider.fromUrl('https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer')),
-    sceneMode: Cesium.SceneMode.SCENE2D, mapProjection: new Cesium.WebMercatorProjection(),
-    baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false, navigationHelpButton: false,
-    animation: false, timeline: false, fullscreenButton: false, infoBox: false, selectionIndicator: false,
-  });
-  viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+  const viewer = newViewer(Cesium, mapEl);
   const scene = viewer.scene;
   const goTo = ([lon, lat], h = 600) => viewer.camera.setView({ destination: Cesium.Cartesian3.fromDegrees(lon, lat, h) });
-  goTo(center);
+  goTo([site.lon, site.lat]);
 
-  const st = { mode: 'plot', pts: [], mouse: null, selected: null, drag: null, roadWidth: 9 };
-  const pr = () => projector(center[1], center[0]);
+  const st = { mode: 'plot', pts: [], mouse: null, selected: null, roadWidth: 9 };
+  const pr = () => projector(site.lat, site.lon);
   const C = (ll) => Cesium.Cartesian3.fromDegrees(ll[0], ll[1]);
   const fill = Cesium.Color.fromCssColorString(color);
   let shapes = [];
+
+  // ---------- reshaping helpers, in local metres ----------
+  const ringOf = (sel) => (sel?.kind === 'plot' ? value.plots[sel.i]?.polygon : sel?.kind === 'boundary' ? value.boundary : null);
+  const setRing = (sel, ring) => (sel.kind === 'plot' ? (value.plots[sel.i].polygon = ring) : (value.boundary = ring));
+  /** Apply fn (to local metres) to every plot, road and the boundary. */
+  function transformAll(fn) {
+    const p = pr();
+    const t = (pts) => fn(pts.map(p.toXY)).map(p.toLL);
+    value.plots.forEach((pl) => (pl.polygon = t(pl.polygon)));
+    value.roads.forEach((r) => (r.line = t(r.line)));
+    if (value.boundary?.length) value.boundary = t(value.boundary);
+  }
+  /** Apply fn (to local metres) to one ring. */
+  const reshape = (sel, fn) => {
+    const p = pr();
+    setRing(sel, fn(ringOf(sel).map(p.toXY)).map(p.toLL));
+  };
 
   // ---------- drawing what exists ----------
   function redraw() {
@@ -64,8 +65,10 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
     const xy = value.plots.map((pl) => pl.polygon.map(p.toXY));
     const bad = new Set(findOverlaps(xy).flat());
     xy.forEach((ring, i) => (selfIntersects(ring) ? bad.add(i) : null));
+    const selRing = st.mode === 'select' ? ringOf(st.selected) : null;
     if (value.boundary?.length) {
-      add({ polyline: { positions: [...value.boundary, value.boundary[0]].map(C), width: 2, material: new Cesium.PolylineDashMaterialProperty({ color: Cesium.Color.WHITE }) },
+      add({ polyline: { positions: [...value.boundary, value.boundary[0]].map(C), width: 2,
+        material: new Cesium.PolylineDashMaterialProperty({ color: st.selected?.kind === 'boundary' ? Cesium.Color.YELLOW : Cesium.Color.WHITE }) },
         properties: { kind: 'boundary', i: 0 } });
     }
     value.roads.forEach((r, i) => {
@@ -79,12 +82,26 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
       const col = bad.has(i) ? Cesium.Color.RED : fill;
       add({ polygon: { hierarchy: pl.polygon.map(C), height: 0.2, material: col.withAlpha(sel ? 0.6 : 0.4) }, properties: { kind: 'plot', i } });
       add({ polyline: { positions: [...pl.polygon, pl.polygon[0]].map(C), width: sel ? 3 : 1.5, material: sel ? Cesium.Color.YELLOW : Cesium.Color.WHITE }, properties: { kind: 'plot', i } });
-      const c = pl.polygon.reduce((s, q) => [s[0] + q[0] / pl.polygon.length, s[1] + q[1] / pl.polygon.length], [0, 0]);
+      const c = p.toLL(centroid(xy[i]));
       add({ position: C(c), label: { text: pl.number, font: '600 12px system-ui', fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 3,
         style: Cesium.LabelStyle.FILL_AND_OUTLINE, distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 2500) }, properties: { kind: 'plot', i } });
-      if (sel) pl.polygon.forEach((q) => add({ position: C(q), point: { pixelSize: 9, color: Cesium.Color.YELLOW, outlineColor: Cesium.Color.BLACK, outlineWidth: 1 } }));
     });
+    // The selected shape's handles: yellow corners, white side midpoints (pull one to add a corner), side lengths.
+    if (selRing) {
+      const rxy = selRing.map(p.toXY);
+      selRing.forEach((q, j) => {
+        add({ position: C(q), point: { pixelSize: 10, color: Cesium.Color.YELLOW, outlineColor: Cesium.Color.BLACK, outlineWidth: 1, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+          properties: { kind: 'corner', i: j } });
+        const k = (j + 1) % selRing.length;
+        const mid = p.toLL([(rxy[j][0] + rxy[k][0]) / 2, (rxy[j][1] + rxy[k][1]) / 2]);
+        add({ position: C(mid), point: { pixelSize: 8, color: Cesium.Color.WHITE.withAlpha(0.9), outlineColor: Cesium.Color.BLACK, outlineWidth: 1, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+          label: { text: `${sideLength(rxy, j).toFixed(1)} m`, font: '600 11px system-ui', pixelOffset: new Cesium.Cartesian2(0, -14), fillColor: Cesium.Color.WHITE,
+            outlineColor: Cesium.Color.BLACK, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE, distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 1500) },
+          properties: { kind: 'mid', i: j } });
+      });
+    }
     renderList(bad);
+    renderEdit();
   }
 
   // The shape being drawn, following the mouse.
@@ -98,15 +115,71 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
     },
   });
 
+  // ---------- the site pin: "Move and turn all" drags it (everything follows) or swings everything about it ----------
+  const pinState = { lon: site.lon, lat: site.lat, rot: 0 };
+  let liveFrom = null;
+  const pin = sitePin(Cesium, viewer, {
+    state: pinState, color, turn: false,
+    // Only "Move and turn all" moves the pin, so it never gets in the way of drawing corners near it.
+    canGrab: () => st.mode === 'move',
+    onLive: () => {
+      if (st.mode !== 'move') return;
+      // Apply only the change since the last frame.
+      const from = liveFrom || { lon: site.lon, lat: site.lat, rot: 0 };
+      const d = projector(from.lat, from.lon).toXY([pinState.lon, pinState.lat]);
+      transformAll((pts) => rotateAbout(translate(pts, d), d, pinState.rot - from.rot));
+      site.lon = pinState.lon;
+      site.lat = pinState.lat;
+      liveFrom = { ...pinState };
+      redraw();
+    },
+    onMove: () => {
+      site.lon = pinState.lon;
+      site.lat = pinState.lat;
+      liveFrom = null;
+      onSite(site, { picked: false });
+      changed();
+    },
+    onTurn: () => {
+      liveFrom = null;
+      pinState.rot = 0;
+      changed();
+    },
+  });
+  const syncPin = () => Object.assign(pinState, { lon: site.lon, lat: site.lat, rot: 0 });
+
+  if (searchEl) {
+    placeSearch(searchEl, {
+      onPick: (r) => {
+        const has = value.plots.length || value.roads.length || value.boundary?.length;
+        if (has && confirm('Move the plots you have drawn to this place too?')) {
+          const d = projector(site.lat, site.lon).toXY([r.lon, r.lat]);
+          transformAll((pts) => translate(pts, d));
+        }
+        site.lon = r.lon;
+        site.lat = r.lat;
+        syncPin();
+        goTo([r.lon, r.lat]);
+        onSite(site, { picked: r });
+        changed();
+      },
+    });
+  }
+
   // ---------- picking with snapping ----------
   const screen = (ll) => Cesium.SceneTransforms.worldToWindowCoordinates(scene, C(ll));
-  function pick(pos) {
+  const ground = (pos) => {
     const cart = viewer.camera.pickEllipsoid(pos, scene.globe.ellipsoid);
     if (!cart) return null;
     const g = Cesium.Cartographic.fromCartesian(cart);
-    let best = [+Cesium.Math.toDegrees(g.longitude).toFixed(7), +Cesium.Math.toDegrees(g.latitude).toFixed(7)];
+    return [+Cesium.Math.toDegrees(g.longitude).toFixed(7), +Cesium.Math.toDegrees(g.latitude).toFixed(7)];
+  };
+  /** The point under the mouse, snapped to a nearby corner or side (never to the ring being dragged). */
+  function pick(pos, skip = null) {
+    let best = ground(pos);
+    if (!best) return null;
     let bestD = SNAP_PX;
-    const rings = [...value.plots.map((p) => p.polygon), ...(value.boundary?.length ? [value.boundary] : []), st.pts];
+    const rings = [...value.plots.map((p) => p.polygon), ...(value.boundary?.length ? [value.boundary] : []), st.pts].filter((r) => r !== skip);
     // Corners first.
     for (const ring of rings) for (const q of ring) {
       const s = screen(q);
@@ -116,7 +189,7 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
     }
     if (bestD < SNAP_PX) return best;
     // Then edges: the nearest point on a neighbour's side.
-    for (const ring of rings.slice(0, -1)) {
+    for (const ring of rings.filter((r) => r !== st.pts)) {
       for (let i = 0; i < ring.length; i++) {
         const a = screen(ring[i]);
         const b = screen(ring[(i + 1) % ring.length]);
@@ -132,7 +205,7 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
         }
       }
     }
-    return best;
+    return [...best];
   }
 
   // ---------- finishing a shape ----------
@@ -174,48 +247,76 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
     const s = screen(st.pts[0]);
     return s && Math.hypot(s.x - pos.x, s.y - pos.y) < SNAP_PX;
   };
+  const picked = (pos) => scene.pick(pos)?.id?.properties;
+  const HANDLES = new Set(['corner', 'mid', 'pin', 'knob']);
   mapEl.addEventListener('pointerdown', () => mapEl.focus({ preventScroll: true }));
   h.setInputAction((e) => {
+    if (st.mode === 'move') return;
     if (st.mode === 'select') {
-      const hit = scene.pick(e.position);
-      const k = hit?.id?.properties;
-      st.selected = k ? { kind: k.kind.getValue(), i: k.i.getValue() } : null;
+      const k = picked(e.position);
+      const kind = k?.kind?.getValue();
+      if (HANDLES.has(kind)) return; // pressed and dragged, handled below
+      st.selected = kind ? { kind, i: k.i.getValue() } : null;
       redraw();
-      return status(st.selected ? `Selected ${st.selected.kind === 'plot' ? `plot ${value.plots[st.selected.i].number}` : `the ${st.selected.kind}`}. Drag a yellow corner to move it, or press Delete.` : '');
+      return status(st.selected ? `Selected ${describe(st.selected)}. Drag a yellow corner, or the shape itself; pull a white midpoint to add a corner; right-click a corner to remove it.` : '');
     }
+    if (pin.handleAt(e.position)) return;
     if (st.mode !== 'road' && st.mode !== 'rect' && nearFirst(e.position)) return finish();
     const q = pick(e.position);
     if (!q) return;
     st.pts.push(q);
     if (st.mode === 'rect' && st.pts.length === 3) finish();
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
-  h.setInputAction(() => st.mode !== 'select' && finish(), Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+  h.setInputAction(() => st.mode !== 'select' && st.mode !== 'move' && finish(), Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
   h.setInputAction((e) => {
-    if (st.drag) {
-      const q = pick(e.endPosition);
-      if (q) st.drag.ring[st.drag.j] = q, redraw();
-      return;
-    }
-    st.mouse = st.mode === 'select' || !st.pts.length ? null : pick(e.endPosition);
+    st.mouse = st.mode === 'select' || st.mode === 'move' || !st.pts.length ? null : pick(e.endPosition);
   }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-  // Drag a corner of the selected plot (or the boundary).
+  // In "Select and adjust", press on a corner (drag it), a side's midpoint (add a corner there and drag it)
+  // or the selected shape (move it). These drags are handled before Cesium sees them, so the map stays put.
+  const drags = dragOnMap(Cesium, viewer, (pos) => {
+    if (st.mode !== 'select' || !st.selected || st.selected.kind === 'road') return null;
+    const k = picked(pos);
+    const kind = k?.kind?.getValue();
+    if (kind === 'mid' || kind === 'corner') {
+      let j = k.i.getValue();
+      if (kind === 'mid') reshape(st.selected, (xy) => insertCorner(xy, j++));
+      const ring = ringOf(st.selected);
+      return {
+        move(at) {
+          const q = pick(at, ring);
+          if (q) (ring[j] = q), redraw();
+        },
+        end: changed,
+      };
+    }
+    if (kind === st.selected.kind && (kind === 'boundary' || k.i.getValue() === st.selected.i)) {
+      let from = ground(pos);
+      if (!from) return null;
+      return {
+        move(at) {
+          const now = ground(at);
+          if (!now) return;
+          const p = pr();
+          const [a, b] = [p.toXY(from), p.toXY(now)];
+          reshape(st.selected, (xy) => translate(xy, [b[0] - a[0], b[1] - a[1]]));
+          from = now;
+          redraw();
+        },
+        end: changed,
+      };
+    }
+    return null;
+  });
+  // Right-click a corner of the selected shape to remove it.
   h.setInputAction((e) => {
-    if (st.mode !== 'select' || !st.selected || st.selected.kind === 'road') return;
-    const ring = st.selected.kind === 'plot' ? value.plots[st.selected.i].polygon : value.boundary;
-    const j = ring.findIndex((q) => {
-      const s = screen(q);
-      return s && Math.hypot(s.x - e.position.x, s.y - e.position.y) < SNAP_PX;
-    });
-    if (j < 0) return;
-    st.drag = { ring, j };
-    scene.screenSpaceCameraController.enableInputs = false;
-  }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
-  h.setInputAction(() => {
-    if (!st.drag) return;
-    st.drag = null;
-    scene.screenSpaceCameraController.enableInputs = true;
+    if (st.mode !== 'select' || !ringOf(st.selected)) return;
+    const k = picked(e.position);
+    if (k?.kind?.getValue() !== 'corner') return;
+    if (ringOf(st.selected).length <= 3) return status('A shape needs at least 3 corners.');
+    reshape(st.selected, (xy) => removeCorner(xy, k.i.getValue()));
     changed();
-  }, Cesium.ScreenSpaceEventType.LEFT_UP);
+  }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
+  mapEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ---------- keyboard and tools ----------
   const HELP = {
@@ -223,13 +324,15 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
     rect: 'Rectangle: click two corners along the road, then click how deep the plot goes.',
     road: 'Click along the middle of the road. Double-click or press Enter to finish.',
     boundary: 'Click each corner of the site boundary (optional). Finish on the first corner.',
-    select: 'Click a shape to select it. Drag its yellow corners to adjust; Delete removes it.',
+    select: 'Click a plot, road or the boundary to select it, then reshape it on the map or below.',
+    move: 'Drag the site pin to move everything drawn, or drag the yellow handle to turn it all about the pin.',
   };
+  const describe = (sel) => (sel.kind === 'plot' ? `plot ${value.plots[sel.i].number}` : `the ${sel.kind}`);
   function status(msg) {
     toolsEl.querySelector('[data-status]').textContent = msg || HELP[st.mode];
   }
   toolsEl.innerHTML = `<div class="seg drawtools" role="radiogroup" aria-label="Drawing tool">
-      ${Object.entries({ plot: 'Plot', rect: 'Rectangle plot', road: 'Road', boundary: 'Boundary', select: 'Select and adjust' }).map(([k, l]) =>
+      ${Object.entries({ plot: 'Plot', rect: 'Rectangle plot', road: 'Road', boundary: 'Boundary', select: 'Select and adjust', move: 'Move and turn all' }).map(([k, l]) =>
         `<label><input type="radio" name="drawmode" value="${k}" ${k === st.mode ? 'checked' : ''} /> ${l}</label>`).join('')}
       <label>Road width (m) <input type="number" min="2" max="60" step="0.5" value="${st.roadWidth}" data-width style="width:4.5rem" /></label>
     </div>
@@ -240,14 +343,17 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
       <button type="button" class="btn btn-ghost btn-sm" data-act="center">Back to the site</button>
     </div>
     <p class="hint" data-status></p>`;
-  toolsEl.querySelectorAll('[name=drawmode]').forEach((r) => (r.onchange = () => {
-    st.mode = r.value;
+  const setMode = (m) => {
+    st.mode = m;
     st.pts = [];
     st.mouse = null;
-    if (st.mode !== 'select') st.selected = null;
+    if (m !== 'select') st.selected = null;
+    toolsEl.querySelector(`[value=${m}]`).checked = true;
+    pin.showTurn(m === 'move');
     redraw();
     status();
-  }));
+  };
+  toolsEl.querySelectorAll('[name=drawmode]').forEach((r) => (r.onchange = () => setMode(r.value)));
   toolsEl.querySelector('[data-width]').oninput = (e) => (st.roadWidth = Math.min(60, Math.max(2, Number(e.target.value) || 9)));
   const del = () => {
     if (!st.selected) return;
@@ -257,7 +363,7 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
     st.selected = null;
     changed();
   };
-  const ACT = { undo: () => st.pts.pop(), finish, delete: del, center: () => goTo(center) };
+  const ACT = { undo: () => st.pts.pop(), finish, delete: del, center: () => goTo([site.lon, site.lat]) };
   toolsEl.querySelectorAll('[data-act]').forEach((b) => (b.onclick = () => ACT[b.dataset.act]()));
   mapEl.tabIndex = 0;
   mapEl.addEventListener('keydown', (e) => {
@@ -269,31 +375,70 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
     e.preventDefault();
   });
 
+  // ---------- the selected shape's exact sizes ----------
+  function renderEdit() {
+    if (!editEl) return;
+    const sel = st.mode === 'select' ? st.selected : null;
+    if (!sel || (sel.kind !== 'road' && !ringOf(sel)?.length)) return void (editEl.innerHTML = '');
+    if (sel.kind === 'road') {
+      const r = value.roads[sel.i];
+      editEl.innerHTML = `<div class="shapeedit"><b>Road</b> <label>Width (m) <input type="number" min="2" max="60" step="0.5" value="${r.width}" data-rw style="width:5rem" /></label></div>`;
+      editEl.querySelector('[data-rw]').onchange = (e) => ((r.width = Math.min(60, Math.max(2, Number(e.target.value) || r.width))), changed());
+      return;
+    }
+    const xy = ringOf(sel).map(pr().toXY);
+    const name = describe(sel);
+    editEl.innerHTML = `<div class="shapeedit">
+        <div class="row" style="gap:1rem;flex-wrap:wrap;align-items:end">
+          <b>${esc(name[0].toUpperCase() + name.slice(1))}</b>
+          <label>Area (m²) <input type="number" min="1" step="1" value="${Math.round(area(xy))}" data-area style="width:7rem" /></label>
+          <span class="turnby">Turn it
+            <button type="button" class="btn btn-ghost btn-sm" data-turn="15" aria-label="Turn 15 degrees anticlockwise">↺ 15°</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-turn="1" aria-label="Turn 1 degree anticlockwise">↺ 1°</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-turn="-1" aria-label="Turn 1 degree clockwise">↻ 1°</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-turn="-15" aria-label="Turn 15 degrees clockwise">↻ 15°</button></span>
+        </div>
+        <div class="sides">${xy.map((_, j) => `<label>Side ${j + 1} (m) <input type="number" min="0.5" step="0.1" value="${sideLength(xy, j).toFixed(1)}" data-side="${j}" /></label>`).join('')}</div>
+        <p class="hint">A new area keeps the shape and grows or shrinks it about its middle. A side's length moves its far corner${xy.length === 4 ? ', and keeps a four-cornered plot\'s opposite sides parallel' : ''}.</p>
+      </div>`;
+    editEl.querySelector('[data-area]').onchange = (e) => {
+      const t = Number(e.target.value);
+      if (t > 0) (reshape(sel, (r) => scaleToArea(r, t)), changed());
+    };
+    editEl.querySelectorAll('[data-turn]').forEach((b) => (b.onclick = () => (reshape(sel, (r) => rotateAbout(r, centroid(r), Number(b.dataset.turn))), changed())));
+    editEl.querySelectorAll('[data-side]').forEach((el) => (el.onchange = () => {
+      const m = Number(el.value);
+      if (m > 0) (reshape(sel, (r) => setSideLength(r, Number(el.dataset.side), m)), changed());
+    }));
+  }
+
   // ---------- the list of plots ----------
   function renderList(bad) {
     const p = pr();
-    listEl.innerHTML = value.plots.length ? `<table class="small"><thead><tr><th>Plot</th><th class="num">Area</th><th>Price (KES)</th>
+    listEl.innerHTML = value.plots.length ? `<table class="small"><thead><tr><th>Plot</th><th class="num">Area (m²)</th><th>Price (KES)</th>
       ${showRents() ? '<th>Rent / month</th><th>Per night</th>' : ''}<th></th></tr></thead><tbody>
       ${value.plots.map((pl, i) => `<tr ${bad.has(i) ? 'class="bad"' : ''}>
-        <td><input data-i="${i}" data-k="number" value="${pl.number}" style="width:6rem" aria-label="Plot number" /></td>
-        <td class="num">${Math.round(area(pl.polygon.map(p.toXY)))} m²</td>
+        <td><input data-i="${i}" data-k="number" value="${esc(pl.number)}" style="width:6rem" aria-label="Plot number" /></td>
+        <td class="num"><input data-i="${i}" data-k="area" type="number" min="1" value="${Math.round(area(pl.polygon.map(p.toXY)))}" style="width:6rem" aria-label="Area in square metres" /></td>
         <td><input data-i="${i}" data-k="price" type="number" value="${pl.price}" style="width:8rem" aria-label="Price" /></td>
         ${showRents() ? `<td><input data-i="${i}" data-k="rent_monthly" type="number" value="${pl.rent_monthly || ''}" style="width:6.5rem" aria-label="Rent a month" /></td>
         <td><input data-i="${i}" data-k="nightly_rate" type="number" value="${pl.nightly_rate || ''}" style="width:5.5rem" aria-label="Rate a night" /></td>` : ''}
-        <td><button type="button" class="btn btn-ghost btn-sm" data-sel="${i}">Show</button></td></tr>`).join('')}</tbody></table>`
+        <td><button type="button" class="btn btn-ghost btn-sm" data-sel="${i}">Adjust</button></td></tr>`).join('')}</tbody></table>`
       : '<p class="hint">No plots yet. Pick "Plot" or "Rectangle plot" and click on the map.</p>';
     listEl.querySelectorAll('input[data-i]').forEach((el) => (el.onchange = () => {
-      const pl = value.plots[el.dataset.i];
-      pl[el.dataset.k] = el.type === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value.trim();
+      const i = Number(el.dataset.i);
+      const pl = value.plots[i];
+      if (el.dataset.k === 'area') {
+        const t = Number(el.value);
+        if (t > 0) reshape({ kind: 'plot', i }, (r) => scaleToArea(r, t));
+      } else pl[el.dataset.k] = el.type === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value.trim();
       changed();
     }));
     listEl.querySelectorAll('[data-sel]').forEach((b) => (b.onclick = () => {
-      const pl = value.plots[b.dataset.sel];
-      st.mode = 'select';
-      toolsEl.querySelector('[value=select]').checked = true;
-      st.selected = { kind: 'plot', i: Number(b.dataset.sel) };
-      const c = pl.polygon.reduce((s, q) => [s[0] + q[0] / pl.polygon.length, s[1] + q[1] / pl.polygon.length], [0, 0]);
-      goTo(c, 250);
+      const i = Number(b.dataset.sel);
+      setMode('select');
+      st.selected = { kind: 'plot', i };
+      goTo(pr().toLL(centroid(value.plots[i].polygon.map(pr().toXY))), 250);
       redraw();
       status();
     }));
@@ -306,5 +451,10 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, center, value, colo
     viewer.camera.setView({ destination: Cesium.Rectangle.fromDegrees(Math.min(...all.map((q) => q[0])) - 0.0004, Math.min(...all.map((q) => q[1])) - 0.0004,
       Math.max(...all.map((q) => q[0])) + 0.0004, Math.max(...all.map((q) => q[1])) + 0.0004) });
   }
-  return { destroy: () => (h.destroy(), viewer.destroy()), goTo };
+  return {
+    destroy: () => (drags.destroy(), h.destroy(), pin.destroy(), viewer.destroy()),
+    goTo,
+    /** The site moved (typed coordinates): move the pin, not the shapes. */
+    setSite: ([lon, lat]) => ((site.lon = lon), (site.lat = lat), syncPin(), goTo([lon, lat]), redraw()),
+  };
 }

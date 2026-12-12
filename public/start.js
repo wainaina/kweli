@@ -1,6 +1,7 @@
 // Onboarding wizard: company → brand → first project → done. Nothing is saved until the last step.
 import { api, esc, kes, toast } from './common.js';
 import { projector } from './shapes.js';
+import { placeSearch, mountSiteMap, reverseLookup } from './sitemap.js';
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -124,10 +125,42 @@ const UNIT_WORD = { land: 'plot', houses: 'house', commercial: 'unit' };
 const APT_CSV = 'floor,unit,type,area_m2,price,rent_monthly\n1,A,2 bedroom,95,9500000,\n1,B,3 bedroom,130,14000000,\n2,A,2 bedroom,95,9600000,\n2,B,3 bedroom,130,14100000,85000';
 
 let drawCtl = null;
+let siteCtl = null;
 let lastPreview = null;
+
+// The site pin both maps move: the project's latitude, longitude and turn.
+const siteOf = (p) => ({
+  get lon() { return Number(p.lon); }, set lon(v) { p.lon = v; },
+  get lat() { return Number(p.lat); }, set lat(v) { p.lat = v; },
+  get rot() { return Number(p.rotation) || 0; }, set rot(v) { p.rotation = v; },
+});
+const syncCoords = () => {
+  const f = $('f');
+  const p = state.project;
+  if (!f) return;
+  f.lat.value = p.lat;
+  f.lon.value = p.lon;
+  f.rotation.value = p.rotation;
+};
+// Fill in "Where" and "County" from the map, unless they were typed by hand.
+const autoFilled = { location: '', county: '' };
+async function nameThePlace(found) {
+  const p = state.project;
+  const r = found?.location || found?.county ? found : await reverseLookup(p.lon, p.lat).catch(() => null);
+  if (!r) return;
+  const f = $('f');
+  for (const k of ['location', 'county']) {
+    if (!r[k] || (p[k] && p[k] !== autoFilled[k])) continue;
+    p[k] = autoFilled[k] = r[k];
+    if (f?.[k]) f[k].value = r[k];
+  }
+}
+
 function project() {
   drawCtl?.destroy();
   drawCtl = null;
+  siteCtl?.destroy();
+  siteCtl = null;
   const p = state.project;
   const apt = p.kind === 'apartments';
   if (apt && p.source === 'draw') p.source = 'layout';
@@ -148,7 +181,9 @@ function project() {
           <div style="flex:1"><label>Longitude</label><input name="lon" type="number" step="0.000001" value="${p.lon}" /></div>
           <div style="flex:1"><label>Turn (°)</label><input name="rotation" type="number" step="1" value="${p.rotation}" /></div></div>
       </div>
-      <p class="hint">Tip: in Google Maps, right-click the site to copy its latitude and longitude.</p>
+      <div id="placesearch"></div>
+      ${draw ? '' : `<div id="sitemap" class="drawmap sitemap" aria-label="Map of the site: drag the pin to move it, drag the yellow handle to turn the layout"></div>
+      <p class="hint">The pin is the layout's first corner. Drag it onto the site, and drag the yellow handle to turn the layout about it (or type the turn above).</p>`}
       <div class="seg" role="radiogroup" aria-label="How">
         <label><input type="radio" name="source" value="layout" ${!csv ? 'checked' : ''} /> ${apt ? 'Stacking plan' : `Lay out ${UNIT_WORD[p.kind]}s`}</label>
         <label><input type="radio" name="source" value="csv" ${csv ? 'checked' : ''} /> Import a CSV</label>
@@ -169,6 +204,7 @@ function project() {
     how.innerHTML = `<div class="grid2"><div><label>Price for each new ${UNIT_WORD[p.kind]} (KES)</label><input name="drawPrice" type="number" value="${p.drawPrice}" /></div><div>${terms}</div></div>
       <div id="drawtools"></div>
       <div id="drawmap" class="drawmap" aria-label="Map for drawing plots"></div>
+      <div id="shapeedit"></div>
       <div id="drawlist" class="drawlist"></div>
       <p class="hint">Trace the plots from the surveyor's plan or the fences you can see. Shared sides snap together; overlapping plots turn red.</p>`;
   } else if (csv) {
@@ -222,6 +258,7 @@ function project() {
   };
   f.addEventListener('input', refresh);
   if (draw) mountDraw(refresh);
+  else mountSite(refresh);
   if ($('tomap')) $('tomap').onclick = toMap;
   preview();
   $('back').onclick = () => go(2);
@@ -248,16 +285,49 @@ async function mountDraw(refresh) {
   try {
     const { mountDrawMap } = await import('./drawmap.js');
     drawCtl = await mountDrawMap({
-      mapEl: $('drawmap'), toolsEl: $('drawtools'), listEl: $('drawlist'), center: [Number(p.lon), Number(p.lat)], value: p.drawn, color: state.brand.primaryColor,
+      mapEl: $('drawmap'), toolsEl: $('drawtools'), listEl: $('drawlist'), searchEl: $('placesearch'), editEl: $('shapeedit'),
+      site: siteOf(p), value: p.drawn, color: state.brand.primaryColor,
+      onSite: (_s, { picked }) => (syncCoords(), nameThePlace(picked || null)),
       showRents: () => state.project.kind !== 'land',
       newPlot: (plots) => ({ number: nextNumber(plots), price: Number(state.project.drawPrice) || 1000000,
         ...(p.kind === 'houses' && { property_type: 'house', unit_type: 'House' }), ...(p.kind === 'commercial' && { property_type: 'shop', unit_type: 'Shop' }) }),
       onChange: refresh,
     });
     const f = $('f');
-    for (const k of ['lat', 'lon']) f[k].addEventListener('change', () => drawCtl?.goTo([Number(p.lon), Number(p.lat)]));
+    for (const k of ['lat', 'lon']) f[k].addEventListener('change', () => drawCtl?.setSite([Number(p.lon), Number(p.lat)]));
   } catch (e) {
     $('drawmap').textContent = e.message;
+  }
+}
+
+// ---------- the site map (layout, stacking plan or CSV) ----------
+async function mountSite(refresh) {
+  const p = state.project;
+  placeSearch($('placesearch'), {
+    onPick: (r) => {
+      p.lon = r.lon;
+      p.lat = r.lat;
+      syncCoords();
+      siteCtl?.goTo([r.lon, r.lat]);
+      nameThePlace(r);
+      refresh();
+    },
+  });
+  try {
+    siteCtl = await mountSiteMap({
+      mapEl: $('sitemap'), state: siteOf(p), color: state.brand.primaryColor,
+      footprint: () => lastPreview?.at && {
+        at: lastPreview.at,
+        rings: [[lastPreview.project.boundary, 'boundary'], ...lastPreview.project.roads.map((r) => [r, 'road']),
+          ...lastPreview.plots.filter((x) => x.floor == null || x.floor === 1).map((x) => [x.polygon, 'plot'])],
+      },
+      onMove: () => (syncCoords(), nameThePlace(), refresh()),
+      onTurn: () => (syncCoords(), refresh()),
+    });
+    const f = $('f');
+    for (const k of ['lat', 'lon']) f[k].addEventListener('change', () => siteCtl?.goTo([Number(p.lon), Number(p.lat)]));
+  } catch (e) {
+    $('sitemap').textContent = e.message;
   }
 }
 
@@ -283,16 +353,21 @@ async function preview() {
   const svg = $('plan');
   if (!svg) return;
   let r;
+  const p = state.project;
+  const at = { lon: Number(p.lon), lat: Number(p.lat), rot: Number(p.rotation) || 0 };
   try {
     r = await api('/api/platform/preview', { method: 'POST', body: { ...projectBody(), name: state.project.name || 'Preview', location: state.project.location || '-', county: state.project.county || '-' } });
   } catch (e) {
     svg.innerHTML = '';
     lastPreview = null;
+    siteCtl?.refresh();
     $('summary').innerHTML = `<span class="bad">${esc(e.message)}</span>`;
     if ($('tomap')) $('tomap').hidden = true;
     return;
   }
   lastPreview = r;
+  r.at = at;
+  siteCtl?.refresh();
   if ($('tomap')) $('tomap').hidden = false;
   // Draw in local metres so shapes keep their proportions.
   const lat0 = r.project.center_lat;
