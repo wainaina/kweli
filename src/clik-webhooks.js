@@ -79,9 +79,11 @@ export async function receive(rawBody, headers) {
   return { status: 200, body: { received: true } };
 }
 
-// One worker at a time, so events for a deal are applied in the order they were received.
+// One worker at a time, so events for a deal are applied in the order they were received: one at a time in
+// this process, and one process at a time (an advisory lock). If another process holds it, it applies what is
+// pending; anything it missed is picked up by the next run (the worker drains every minute).
 let running = Promise.resolve();
-const schedule = () => (running = running.then(processPending).catch((e) => console.error('[clik webhooks]', e.message)));
+const schedule = () => (running = running.then(() => db.tryLock('clik-webhooks', processPending)).catch((e) => console.error('[clik webhooks]', e.message)));
 /** Wait for every stored event to be processed (tests; also run every minute to retry failures). */
 export const drain = () => schedule();
 
@@ -304,8 +306,10 @@ export async function pollDeals({ perTenant = 20 } = {}) {
   }
   return seen;
 }
+/** One pass of the deal poll, when it is wanted (the worker runs this every minute). */
+export const pollTick = () => (pollWanted() ? pollDeals() : null);
 export function startDealPoll(everyMs = 60000) {
-  const tick = () => (pollWanted() ? pollDeals().catch((e) => console.error('[clik deal poll]', e.message)) : null);
+  const tick = () => pollTick()?.catch((e) => console.error('[clik deal poll]', e.message));
   tick();
   return setInterval(tick, everyMs).unref();
 }

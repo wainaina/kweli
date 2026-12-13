@@ -32,25 +32,31 @@ import * as lettings from './lettings.js';
 import { campaignLabel } from './campaign.js';
 import * as geocode from './geocode.js';
 import * as buyerAuth from './buyer-auth.js';
+import * as health from './health.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
-export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '', background = true } = {}) {
+export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '', role = '' } = {}) {
   const app = express();
   app.disable('x-powered-by');
   // Paths are matched exactly as written, so role checks on req.path can't be dodged with /STAFF.
   app.set('case sensitive routing', true);
+  // /health and /ready come first: any Host, no tenant, no rate limit (see src/health.js).
+  health.mount(app, { role });
 
-  // Behind a TLS proxy (DigitalOcean App Platform): KWELI_TRUST_PROXY=1 takes the scheme from X-Forwarded-Proto
-  // and the visitor's address from KWELI_CLIENT_IP_HEADER (DigitalOcean sets do-connecting-ip), so links say
-  // https and rate limits and the audit log see visitors, not the proxy. Off by default: those headers are only
-  // trustworthy behind a proxy that sets them.
+  // Behind a TLS proxy: KWELI_TRUST_PROXY=1 takes the scheme from X-Forwarded-Proto and the visitor's address
+  // from the proxy, so links say https and rate limits and the audit log see visitors, not the proxy.
+  //   DigitalOcean App Platform: KWELI_CLIENT_IP_HEADER=do-connecting-ip (the first value of that header).
+  //   Caddy (deploy/docker-compose.yml) or any one proxy hop: leave KWELI_CLIENT_IP_HEADER empty; the address is
+  //   the last X-Forwarded-For entry, the one the proxy itself added (earlier entries come from the visitor).
+  // The Host header is used as sent (X-Forwarded-Host is ignored): Caddy passes it through unchanged.
+  // Off by default: those headers are only trustworthy behind a proxy that sets them.
   if (process.env.KWELI_TRUST_PROXY === '1') {
     const ipHeader = String(process.env.KWELI_CLIENT_IP_HEADER || '').toLowerCase();
     app.use((req, res, next) => {
       const proto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim();
       if (proto === 'https' || proto === 'http') Object.defineProperty(req, 'protocol', { value: proto, configurable: true });
-      const ip = ipHeader && String(req.get(ipHeader) || '').split(',')[0].trim();
+      const ip = ipHeader ? String(req.get(ipHeader) || '').split(',')[0].trim() : String(req.get('x-forwarded-for') || '').split(',').at(-1).trim();
       if (ip) Object.defineProperty(req, 'ip', { value: ip, configurable: true });
       next();
     });
@@ -785,34 +791,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     await audit.fromReq(req, 'clik.link_start', r.id || '');
     return { url: r.url, expiresAt: r.expiresAt };
   }));
-  /** Finish a link (the query string Clik adds is never trusted: we read the session), then list everything on Clik. */
-  async function finishLink(tenant, req) {
-    const r = await clikPlatform.completeLink(tenant);
-    if (r.status === 'completed' && r.business) {
-      await audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.linked', target: r.business });
-      await db.run("UPDATE tenants SET clik_biz_status = 'active', clik_revoked_by = '', clik_biz_checked_at = now() WHERE id = ?", [tenant.id]);
-      const fresh = await tenants.getTenant(tenant.id);
-      clik.syncChanged(fresh.id, { all: true }); // logs its own errors
-      // Sign in with Clik for buyers and staff, if the owner allowed it (identity:sign_in) and this Clik has it.
-      if (!fresh.oidc_client_id && req) {
-        const o = new URL(origin(req));
-        const hosts = (await db.all('SELECT host FROM tenant_hosts WHERE tenant_id = ? AND verified', [tenant.id])).map((h) => `${o.protocol}//${h.host}${o.port ? `:${o.port}` : ''}/clik/auth/callback`);
-        await clikPlatform.registerSignIn(fresh, [...new Set([`${origin(req)}/clik/auth/callback`, ...hosts])].slice(0, 10))
-          .then(() => audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.signin_setup', target: 'platform' }))
-          .catch((e) => console.log(`Clik (${tenant.id}): Sign in with Clik not set up: ${e.message}`));
-      }
-    }
-    return r;
-  }
-  // An owner may approve on Clik and never come back through the return link: finish open links every minute.
-  if (background) {
-    setInterval(async () => {
-      if (!clikPlatform.available()) return;
-      for (const t of await db.all("SELECT * FROM tenants WHERE clik_link_session <> ''").catch(() => [])) {
-        await finishLink(t, null).catch((e) => console.error(`[clik platform] ${t.id}:`, e.message));
-      }
-    }, 60000).unref();
-  }
+  const finishLink = (tenant, req) => finishClikLink(tenant, req, origin);
   app.get('/clik/platform/return', limit('clik-return', 20, 60000), async (req, res) => {
     try {
       await finishLink(req.tenant, req);
@@ -828,6 +807,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.post('/api/admin/clik/sync', wrap(async (req) => {
     const r = await clik.syncChanged(req.tenant.id, { all: true });
     if (r?.error) throw new sales.SalesError(r.error, r.unverified ? 409 : 502);
+    if (r?.busy) throw new sales.SalesError('A sync with Clik is already running. Try again in a minute.', 409);
     return r;
   }));
   app.get('/api/admin/clik/listings', wrap((req) => clik.syncStatus(req.tenant)));
@@ -1241,4 +1221,32 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     res.status(500).json({ error: 'Something went wrong' });
   });
   return app;
+}
+
+/** Finish a link (the query string Clik adds is never trusted: we read the session), then list everything on Clik. */
+async function finishClikLink(tenant, req, origin) {
+  const r = await clikPlatform.completeLink(tenant);
+  if (r.status === 'completed' && r.business) {
+    await audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.linked', target: r.business });
+    await db.run("UPDATE tenants SET clik_biz_status = 'active', clik_revoked_by = '', clik_biz_checked_at = now() WHERE id = ?", [tenant.id]);
+    const fresh = await tenants.getTenant(tenant.id);
+    clik.syncChanged(fresh.id, { all: true }); // logs its own errors
+    // Sign in with Clik for buyers and staff, if the owner allowed it (identity:sign_in) and this Clik has it.
+    if (!fresh.oidc_client_id && req) {
+      const o = new URL(origin(req));
+      const hosts = (await db.all('SELECT host FROM tenant_hosts WHERE tenant_id = ? AND verified', [tenant.id])).map((h) => `${o.protocol}//${h.host}${o.port ? `:${o.port}` : ''}/clik/auth/callback`);
+      await clikPlatform.registerSignIn(fresh, [...new Set([`${origin(req)}/clik/auth/callback`, ...hosts])].slice(0, 10))
+        .then(() => audit.record({ tenantId: tenant.id, actor: { kind: 'system', name: 'clik' }, action: 'clik.signin_setup', target: 'platform' }))
+        .catch((e) => console.log(`Clik (${tenant.id}): Sign in with Clik not set up: ${e.message}`));
+    }
+  }
+  return r;
+}
+
+/** An owner may approve on Clik and never come back through the return link: finish open links (a worker job, every minute). */
+export async function finishOpenLinks() {
+  if (!clikPlatform.available()) return;
+  for (const t of await db.all("SELECT * FROM tenants WHERE clik_link_session <> ''").catch(() => [])) {
+    await finishClikLink(t, null, null).catch((e) => console.error(`[clik platform] ${t.id}:`, e.message));
+  }
 }

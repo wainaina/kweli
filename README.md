@@ -205,6 +205,11 @@ Outlines should still be checked against the surveyor's plan before selling.
   backups, set `KWELI_SECRET_KEY` (keep a copy: without it the stored Clik keys can't be read),
   `SUPERADMIN_PASSWORD`, `KWELI_BASE_DOMAIN` and `KWELI_PLATFORM_HOST`, and point a wildcard DNS
   record at the app. M-Pesa is still one platform-wide Daraja account in Phase 1.
+- **Docker:** one image (`Dockerfile`) runs as `KWELI_ROLE=web`, `worker` or `all` (default).
+  `deploy/docker-compose.yml` runs Postgres 16, web, worker and Caddy with on-demand HTTPS; see
+  `deploy/README.md`. `GET /health` and `GET /ready` are for the container platform. Background jobs run in
+  the worker role, each under a Postgres advisory lock, so several web copies are safe. Schema steps are
+  numbered (`STEPS` in `src/db.js`, recorded in `schema_versions`): add new changes as a new step.
 - **Google 3D tiles:** the browser key's referrer list must include every tenant's address.
 - **Map imagery:** the demo uses Esri World Imagery without a key. Commercial use needs
   an ArcGIS account (or another licensed imagery source, or the client's drone survey).

@@ -1,0 +1,41 @@
+# Caddy in front of Kweli: HTTPS for every company's address, certificates on demand.
+# A certificate is only issued for a host Kweli says yes to (/api/platform/domain-check: the platform host
+# and verified custom domains), so nobody can make this box request certificates for arbitrary names.
+{
+	email {$ACME_EMAIL}
+	on_demand_tls {
+		ask http://127.0.0.1:5555/check
+	}
+	# Trying it out without public DNS: CADDY_GLOBAL_EXTRA=local_certs (Caddy's own CA instead of Let's Encrypt).
+	{$CADDY_GLOBAL_EXTRA:}
+}
+
+# The `ask` endpoint, only inside this container. Kweli answers domain-check on its platform host only,
+# so the Host header is set to it here.
+http://127.0.0.1:5555 {
+	bind 127.0.0.1
+	rewrite * /api/platform/domain-check?{query}
+	reverse_proxy {
+		dynamic a web 4300
+		header_up Host {$KWELI_PLATFORM_HOST}
+	}
+}
+
+# Every company's site, the platform host and custom domains. Caddy sets X-Forwarded-For/-Proto
+# (Kweli reads them with KWELI_TRUST_PROXY=1) and passes Host through unchanged.
+https:// {
+	tls {
+		on_demand
+	}
+	encode zstd gzip
+	reverse_proxy {
+		dynamic a web 4300
+		lb_policy round_robin
+		health_uri /ready
+		health_interval 10s
+	}
+}
+
+http:// {
+	redir https://{host}{uri} 308
+}
