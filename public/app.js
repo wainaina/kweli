@@ -269,7 +269,8 @@ function drawRoadsAndGate(project, add) {
     const [lon, lat] = project.entrance;
     add({ position: Cesium.Cartesian3.fromDegrees(lon, lat), point: { pixelSize: 12, color: Cesium.Color.fromCssColorString('#e8a33d'), outlineColor: Cesium.Color.BLACK, outlineWidth: 2,
       heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY },
-      label: { text: 'Entrance', font: '700 12px system-ui', pixelOffset: new Cesium.Cartesian2(0, -30), // clear of a road name at the gate fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 3,
+      // The label sits clear of a road name at the gate.
+      label: { text: 'Entrance', font: '700 12px system-ui', pixelOffset: new Cesium.Cartesian2(0, -30), fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 3,
         style: Cesium.LabelStyle.FILL_AND_OUTLINE, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY } });
   }
 }

@@ -143,8 +143,10 @@ export function bufferLine(xy, width) {
     if (len < EPS) continue;
     const [ux, uy] = [(x2 - x1) / len, (y2 - y1) / len];
     const [nx, ny] = [-uy * h, ux * h];
-    // Stretch each piece by half the width at both ends so bends have no gaps.
-    const [ax, ay, bx, by] = [x1 - ux * h, y1 - uy * h, x2 + ux * h, y2 + uy * h];
+    // Stretch each piece by half the width where it meets the next, so bends have no gaps; a road's own ends stay
+    // square at its end points (inside its reserve, which is measured from the centre line).
+    const s0 = i > 0 ? h : 0, s1 = i < xy.length - 2 ? h : 0;
+    const [ax, ay, bx, by] = [x1 - ux * s0, y1 - uy * s0, x2 + ux * s1, y2 + uy * s1];
     out.push([[ax + nx, ay + ny], [bx + nx, by + ny], [bx - nx, by - ny], [ax - nx, ay - ny]]);
   }
   return out;
@@ -249,18 +251,32 @@ export function nearestOnRing(p, xy) {
  * Roads a plot cuts into: its outline comes nearer a road's centre line than half the road reserve.
  * plots and roads in local metres: plots [[x, y]…], roads [{ line, reserve }]. Returns [[plotIndex, roadIndex]].
  */
+const bbox = (pts, pad = 0) => {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of pts) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  return [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
+};
+const apart = (a, b) => a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1];
+
 export function reserveClashes(plots, roads) {
   const out = [];
-  plots.forEach((xy, i) => roads.forEach((r, j) => {
-    if (ringLineDistance(xy, r.line) < r.reserve / 2 - TOL) out.push([i, j]);
-  }));
+  // Only pairs whose boxes (the road's widened by half its reserve) touch are measured: big estates stay quick.
+  const rb = roads.map((r) => bbox(r.line, r.reserve / 2));
+  plots.forEach((xy, i) => {
+    const pb = bbox(xy);
+    roads.forEach((r, j) => {
+      if (!apart(pb, rb[j]) && ringLineDistance(xy, r.line) < r.reserve / 2 - TOL) out.push([i, j]);
+    });
+  });
   return out;
 }
 
 /** The road a plot faces: the nearest within `near` metres of its reserve edge, or null. { index, distance } */
 export function facingRoad(xy, roads, near = 3) {
   let best = null;
+  const pb = bbox(xy);
   roads.forEach((r, j) => {
+    if (apart(pb, bbox(r.line, r.reserve / 2 + near))) return;
     const d = ringLineDistance(xy, r.line) - r.reserve / 2;
     if (d <= near && (!best || d < best.distance)) best = { index: j, distance: d };
   });

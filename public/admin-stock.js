@@ -306,6 +306,7 @@ async function mountRoads(p) {
     roadsCtl = { ...ctl, projectId: p.id };
     $('rd-state').textContent = pub.roadLines?.length ? '' : 'Roads drawn before were turned into lines: check their widths, name them, then save.';
     $('rd-save').onclick = async () => {
+      if (value.boundary.length < 3) return toast('Draw the site boundary before saving: an estate needs one.', 'error');
       try {
         const r = await call(`/api/admin/projects/${encodeURIComponent(p.id)}/roads`, { method: 'PUT',
           body: { roads: value.roads.map(({ line, width, name, reserve, buildingLine }) => ({ line, width, name, reserve, buildingLine })), boundary: value.boundary.length >= 3 ? value.boundary : undefined, entrance: value.entrance } });

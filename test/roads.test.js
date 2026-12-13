@@ -45,6 +45,8 @@ test('plots may not reach into a road reserve, and the entrance must be on the b
   assert.match(wide.body.error, /reach into a road reserve: RT001 \(Acacia Close \(test\)\), RT002/);
   assert.match((await h.request(MLI, 'POST', '/api/admin/projects', { token: own, body: body({ roads: [road({ reserve: 5 })] }) })).body.error, /at least its width/);
   assert.match((await h.request(MLI, 'POST', '/api/admin/projects', { token: own, body: body({ entrance: pr.toLL([30, 120]) }) })).body.error, /on the site boundary/);
+  // With no boundary drawn, the gate must still be on the box around the estate.
+  assert.match((await h.request(MLI, 'POST', '/api/admin/projects', { token: own, body: body({ boundary: [], entrance: pr.toLL([30, 900]) }) })).body.error, /on the site boundary/);
 });
 
 test('owners change roads after setup; plots stay put, frontage follows the road names', async () => {
@@ -62,11 +64,19 @@ test('owners change roads after setup; plots stay put, frontage follows the road
   assert.ok(p.plots.every((x) => x.frontage === 'Fronts Mvule Lane (test)'));
   assert.equal(p.roads.length, 2);
   assert.ok(p.entrance, 'the entrance stays');
-  // A frontage staff wrote themselves is left alone.
+  // A frontage staff wrote themselves is left alone, even one that starts "Fronts".
   await h.db.run("UPDATE plots SET frontage = 'Corner plot, 15 m frontage' WHERE tenant_id = 'mlima' AND project_id = ? AND number = 'RT001'", [projectId]);
+  await h.db.run("UPDATE plots SET frontage = 'Fronts the tarmac' WHERE tenant_id = 'mlima' AND project_id = ? AND number = 'RT003'", [projectId]);
   await put({ roads: [road({ name: 'Mkuyu Road (test)' })] });
   const after = (await h.request(MLI, 'GET', `/api/projects/${projectId}`)).body.plots;
   assert.equal(after.find((x) => x.number === 'RT001').frontage, 'Corner plot, 15 m frontage');
+  assert.equal(after.find((x) => x.number === 'RT003').frontage, 'Fronts the tarmac');
+  // A boundary that crosses itself or is far away, roads far away, and too many road points are refused.
+  assert.match((await put({ boundary: line([-10, -10], [70, 50], [70, -10], [-10, 50]) })).body.error, /crosses itself/);
+  assert.match((await put({ boundary: line([30000, 0], [30100, 0], [30100, 100]) })).body.error, /20 km/);
+  assert.match((await put({ roads: [road({ line: line([-5, 35], [65, 35], [25000, 35]) })] })).body.error, /20 km/);
+  const many = Array.from({ length: 11 }, (_, k) => road({ line: Array.from({ length: 200 }, (_, i) => pr.toLL([-5 + i * 0.3, 36 + k])) }));
+  assert.match((await put({ roads: many })).body.error, /road points/);
   assert.equal(after.find((x) => x.number === 'RT002').frontage, 'Fronts Mkuyu Road (test)');
   // A changed boundary keeps an entrance still on it; clearing it works; the change is audited.
   assert.equal((await put({ entrance: null })).status, 200);

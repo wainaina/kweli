@@ -18,7 +18,12 @@ export function roadFromRect(poly, pr) {
   const ab = Math.hypot(b[0] - a[0], b[1] - a[1]);
   const ad = Math.hypot(d[0] - a[0], d[1] - a[1]);
   const line = ab >= ad ? [mid(a, d), mid(b, c)] : [mid(a, b), mid(d, c)];
-  return { line: line.map(pr.toLL), width: +Math.min(ab, ad).toFixed(1) };
+  const width = Math.min(ab, ad);
+  // Old surfaces were drawn half a width past each end of the road: take that back off.
+  const L = Math.max(ab, ad), cut = L > 2 * width ? width / 2 : 0;
+  const u = [(line[1][0] - line[0][0]) / L, (line[1][1] - line[0][1]) / L];
+  const ends = [[line[0][0] + u[0] * cut, line[0][1] + u[1] * cut], [line[1][0] - u[0] * cut, line[1][1] - u[1] * cut]];
+  return { line: ends.map(pr.toLL), width: +width.toFixed(1) };
 }
 
 /**
@@ -262,6 +267,12 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
     return [A, B, [B[0] + nx * depth, B[1] + ny * depth], [A[0] + nx * depth, A[1] + ny * depth]].map(p.toLL);
   }
   function changed() {
+    // The entrance follows a reshaped boundary (snapped back onto it), and goes when the boundary moves away.
+    if (value.entrance && value.boundary?.length >= 3) {
+      const p = pr();
+      const near = nearestOnRing(p.toXY(value.entrance), value.boundary.map(p.toXY));
+      value.entrance = near.distance <= 30 ? p.toLL(near.point) : null;
+    }
     redraw();
     onChange();
   }
@@ -422,8 +433,8 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
   function renderEdit() {
     if (!editEl) return;
     const sel = st.mode === 'select' ? st.selected : null;
+    if (sel?.kind === 'entrance') return void (editEl.innerHTML = '<div class="shapeedit"><b>Entrance</b> <span class="hint">Delete it, or pick "Entrance" and click elsewhere on the boundary to move it.</span></div>');
     if (!sel || (sel.kind !== 'road' && !ringOf(sel)?.length)) return void (editEl.innerHTML = '');
-    if (sel.kind === 'entrance') return void (editEl.innerHTML = '<div class="shapeedit"><b>Entrance</b> <span class="hint">Delete it, or pick "Entrance" and click elsewhere on the boundary to move it.</span></div>');
     if (sel.kind === 'road') {
       const r = value.roads[sel.i];
       editEl.innerHTML = `<div class="shapeedit"><div class="row" style="gap:1rem;flex-wrap:wrap;align-items:end"><b>Road</b>

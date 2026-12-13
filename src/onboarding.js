@@ -194,7 +194,7 @@ function drawn(s, input) {
     throw new SalesError(`These plots overlap: ${names}${clash.length > 5 ? ` and ${clash.length - 5} more` : ''}. Move a corner so they only touch.`);
   }
   // Roads keep their centre lines, names, reserves and building lines; plots must stay out of the reserves.
-  const roadLines = roadsMod.cleanRoads((Array.isArray(input.roads) ? input.roads : []).slice(0, roadsMod.MAX_ROADS));
+  const roadLines = roadsMod.cleanRoads((Array.isArray(input.roads) ? input.roads : []).slice(0, roadsMod.MAX_ROADS), pr);
   roadsMod.checkReserves(plots, roadLines, pr);
   const roads = roadsMod.surfaces(roadLines, pr);
   for (const p of plots) p.frontage ||= roadsMod.frontageOf(p.polygon, roadLines, pr);
@@ -202,15 +202,18 @@ function drawn(s, input) {
   if (input.boundary?.length) {
     boundary = openRing(ptList(input.boundary, 'the boundary', 3));
     if (selfIntersects(boundary.map(pr.toXY))) throw new SalesError('The boundary crosses itself');
+    roadsMod.nearSite(boundary, pr, 'the boundary');
   }
-  const entrance = roadsMod.cleanEntrance(input.entrance, boundary, pr);
   const all = [...plots.flatMap((p) => p.polygon), ...roads.flat(), ...(boundary || [])];
   const lons = all.map((p) => p[0]);
   const lats = all.map((p) => p[1]);
   const pad = 0.00002;
   const [w, e, so, no] = [Math.min(...lons) - pad, Math.max(...lons) + pad, Math.min(...lats) - pad, Math.max(...lats) + pad];
+  boundary ||= [[w, so], [e, so], [e, no], [w, no]];
+  // The gate goes on the boundary as drawn, or on the box around everything when none was drawn.
+  const entrance = roadsMod.cleanEntrance(input.entrance, boundary, pr);
   for (const p of plots) delete p.xy;
-  return { plots, roads, roadLines, entrance, boundary: boundary || [[w, so], [e, so], [e, no], [w, no]], center: [(w + e) / 2, (so + no) / 2] };
+  return { plots, roads, roadLines, entrance, boundary, center: [(w + e) / 2, (so + no) / 2] };
 }
 
 /**

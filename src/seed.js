@@ -354,7 +354,8 @@ async function setRents(q, t, a) {
 
 /** Keep existing demo projects on their current sites and shapes (sales status, deals and payments are untouched). */
 async function syncGeometry(q, t, spec) {
-  const setProject = 'UPDATE projects SET center_lat = ?, center_lon = ?, boundary = ?, roads = ? WHERE tenant_id = ? AND id = ?';
+  // Roads and the boundary an owner changed since (road_lines no longer empty) are kept as they are.
+  const setProject = "UPDATE projects SET center_lat = ?, center_lon = ?, boundary = CASE WHEN road_lines = '[]' THEN ? ELSE boundary END, roads = CASE WHEN road_lines = '[]' THEN ? ELSE roads END WHERE tenant_id = ? AND id = ?";
   const setPlot = 'UPDATE plots SET polygon = ? WHERE tenant_id = ? AND id = ?';
   for (const p of spec.land) {
     const l = layout(p.origin, p.rot, p.rows[0], p.rows[1], p.prefix);

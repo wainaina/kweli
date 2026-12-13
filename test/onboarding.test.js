@@ -111,7 +111,9 @@ test('shapes: overlap, crossing and road widths in local metres', async () => {
   assert.equal(s.selfIntersects(sq(0, 0)), false);
   assert.deepEqual(s.findOverlaps([sq(0, 0), sq(10, 0), sq(5, 5), sq(40, 40)]), [[0, 2], [1, 2]]);
   const [road] = s.bufferLine([[0, 0], [100, 0]], 8);
-  assert.equal(s.area(road), 108 * 8); // stretched by half the width at each end
+  assert.equal(s.area(road), 100 * 8); // a road's own ends stay square at its end points
+  const bend = s.bufferLine([[0, 0], [100, 0], [100, 50]], 8);
+  assert.equal(s.area(bend[0]), 104 * 8, 'pieces stretch where they meet, so the bend has no gap');
 });
 
 test('draw: outlines drawn on the map are measured and checked by the server, then saved', async () => {
