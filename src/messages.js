@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import { db } from './db.js';
 import { SalesError, dealSummary, logEvent } from './sales.js';
 import * as providers from './providers.js';
+import * as mpesa from './mpesa.js';
 import { wrap, cleanHtml, fillHtml, htmlToText, DEFAULT_LAYOUT } from './email-layout.js';
 
 export const MODE = 'simulate'; // the default when nothing is live
@@ -219,7 +220,9 @@ async function brandOf(tenantId) {
   return brand;
 }
 
-const howToPay = (brand, ref) => (brand.paybill ? `Pay with M-Pesa Paybill ${brand.paybill}, account ${ref}.` : 'Pay from your account page or call us.');
+// Where buyers can't pay through Kweli's M-Pesa (production: through Clik only), messages say so.
+const howToPay = (brand, ref, tenantId) => (!mpesa.allowedFor({ id: tenantId }) ? 'Pay through Clik, or call us.'
+  : brand.paybill ? `Pay with M-Pesa Paybill ${brand.paybill}, account ${ref}.` : 'Pay from your account page or call us.');
 const blank = Object.fromEntries(FIELDS.map((f) => [f, '']));
 const CONTACT = 'SELECT name, phone, email, no_messages, consent_at FROM customers WHERE tenant_id = ? AND id = ?';
 
@@ -232,7 +235,7 @@ async function dealValues(deal, brand, extra = {}) {
   return {
     customer: c,
     v: { ...blank, name: String(c.name).split(/\s+/)[0], company: brand.company, ref: deal.ref, project: p?.name || '', unit: u ? `${noun} ${u.number}` : 'your booking',
-      howToPay: howToPay(brand, deal.ref), link: brand.base ? `${brand.base}/account.html` : '', date: nice(new Date()), ...extra },
+      howToPay: howToPay(brand, deal.ref, deal.tenant_id), link: brand.base ? `${brand.base}/account.html` : '', date: nice(new Date()), ...extra },
   };
 }
 
@@ -258,7 +261,7 @@ async function tenancyValues(ten, brand, extra = {}) {
   return {
     customer: c,
     v: { ...blank, name: String(c.name).split(/\s+/)[0], company: brand.company, ref: ten.ref, project: u?.project || '', unit: u ? `unit ${u.number}` : 'your home',
-      howToPay: howToPay(brand, ten.ref), link: brand.base ? `${brand.base}/account.html` : '', date: nice(new Date()), rent: money(ten.rent), dueDay: String(ten.due_day),
+      howToPay: howToPay(brand, ten.ref, ten.tenant_id), link: brand.base ? `${brand.base}/account.html` : '', date: nice(new Date()), rent: money(ten.rent), dueDay: String(ten.due_day),
       balance: money(bal?.balance), ...extra },
   };
 }

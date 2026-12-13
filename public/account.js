@@ -94,14 +94,14 @@ function render(a) {
         <div class="figure"><b>${esc(a.nextDue ? kes(a.nextDue.amount) : '—')}</b><span>${a.nextDue ? `${esc(a.nextDue.label)}, due ${esc(date(a.nextDue.due))}` : 'Nothing due'}</span></div>
         <div class="figure"><b>${esc(planLabel(a.planMonths))}</b><span>${a.stage === 'reserved' ? `Deposit due by ${esc(date(a.reservedUntil))}` : 'Payment plan'}</span></div>
       </div>
-      ${canPay && brand.mpesaDemo ? `
+      ${canPay && brand.mpesaPay ? `
       <form id="payform" class="row" style="margin-top:1rem;align-items:flex-end">
         <div style="flex:1;min-width:140px"><label for="p-amount">Amount (KES)</label><input id="p-amount" name="amount" type="number" min="1" max="${a.balance}" step="1" value="${Math.min(suggested || a.balance, brand.maxPerTransaction)}" required /></div>
         <div style="flex:1;min-width:160px"><label for="p-phone">M-Pesa number</label><input id="p-phone" name="payPhone" inputmode="tel" value="${esc(creds.phone)}" /></div>
-        <button class="btn" type="submit">Pay with M-Pesa (demo)</button>
+        <button class="btn" type="submit">Pay with M-Pesa${brand.mpesaDemo ? ' (demo)' : ''}</button>
       </form>
       <p class="small muted" style="margin-top:.6rem">Up to ${esc(kes(brand.maxPerTransaction))} per M-Pesa payment. Or pay on Paybill <b>${esc(brand.paybill)}</b>, account number <b>${esc(a.ref)}</b>; it shows here automatically.</p>` : ''}
-      ${canPay && !brand.mpesaDemo ? `<p class="small muted" style="margin-top:.8rem">Pay through Clik: ${brand.signInWithClik ? 'sign in with Clik to see what is due and pay it.' : 'the company will send you a Clik payment link. Call them if you have not had it.'}</p>` : ''}
+      ${canPay && !brand.mpesaPay ? `<p class="small muted" style="margin-top:.8rem">Pay through Clik: ${brand.signInWithClik ? 'sign in with Clik to see what is due and pay it.' : 'the company will send you a Clik payment link. Call them if you have not had it.'}</p>` : ''}
       ${a.stage === 'paid_in_full' || a.stage === 'title_processing' ? `<p style="margin-top:.8rem">🎉 Fully paid. Your title is processed within ${esc(a.project.titleDays)}. We'll call you to collect it.</p>` : ''}
       ${a.stage === 'title_issued' ? `<p style="margin-top:.8rem">🎉 Your title deed is ready.</p>` : ''}
     </div>

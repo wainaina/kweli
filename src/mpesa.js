@@ -18,6 +18,13 @@ export const MODE =(process.env.MPESA_MODE || 'simulate').toLowerCase();
 // production for development. Live M-Pesa set in production is switched off, loudly, rather than taking
 // the site down: see the warning in server.js.
 export const LIVE_ALLOWED = MODE === 'simulate' || process.env.NODE_ENV !== 'production';
+// In production even the simulator is only for Kweli's own demo companies: on a real company's site it
+// would let anyone hold real stock with a pretend payment.
+const DEMO_IDS = new Set(String(process.env.KWELI_DEMO_TENANTS ?? 'savanna,mlima').split(',').map((s) => s.trim()).filter(Boolean));
+/** May this company's buyers pay through Kweli's M-Pesa (or its simulator) at all? */
+export const allowedFor = (tenant) => process.env.NODE_ENV !== 'production' || (MODE === 'simulate' && DEMO_IDS.has(tenant?.id));
+/** …and is that the simulator (a demo: no money moves)? */
+export const demoFor = (tenant) => MODE === 'simulate' && allowedFor(tenant);
 export const CLIK_ONLY = 'Reserve with Clik: this company takes bookings and payments through Clik.';
 const HOST = MODE === 'production' ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
 // Callback URLs carry a secret path segment: Daraja does not sign its callbacks.

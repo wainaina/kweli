@@ -399,7 +399,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   // GOOGLE_MAPS_API_KEY is a browser key (Map Tiles API only, restricted to this site's address), so it is safe to hand to the page.
   app.get('/api/brand', wrap(async (req) => ({
-    ...tenants.publicBrand(req.tenant), mpesaMode: mpesa.MODE, mpesaDemo: mpesa.MODE === 'simulate', maxPerTransaction: mpesa.MAX_PER_TRANSACTION,
+    ...tenants.publicBrand(req.tenant), ...(!mpesa.allowedFor(req.tenant) && { paybill: '' }), mpesaMode: mpesa.MODE, mpesaPay: mpesa.allowedFor(req.tenant), mpesaDemo: mpesa.demoFor(req.tenant), maxPerTransaction: mpesa.MAX_PER_TRANSACTION,
     googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '', clik: await clik.links(req.tenant),
     signInWithClik: Boolean(req.tenant.oidc_client_id && clik.baseUrl()), clikConnected: clik.enabled(req.tenant),
   })));
@@ -474,7 +474,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.post('/api/site-visits', limit('visit', 10, 60000), wrap(async (req) => { mustConsent(req); return consented('site visit')(req, await sales.bookSiteVisit(req.tenant.id, req.body || {}, req.tenant.brand)); }));
 
   // Production takes no money through Kweli's own M-Pesa (SC-1): new payments are refused with 410.
-  const noLiveMpesa = (req, res, next) => (mpesa.LIVE_ALLOWED ? next() : res.status(410).json({ error: mpesa.CLIK_ONLY, reserveWithClik: true }));
+  const noLiveMpesa = (req, res, next) => (mpesa.allowedFor(req.tenant) ? next() : res.status(410).json({ error: mpesa.CLIK_ONLY, reserveWithClik: true }));
   app.post('/api/reservations', noLiveMpesa, limit('reserve', 6, 60000), wrap(async (req) => {
     const r = await sales.startReservation(req.tenant.id, req.body || {});
     await consented('reservation')(req, r);
@@ -584,7 +584,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   if (mpesa.MODE === 'simulate') {
     // Stands in for the customer's phone: approve or decline, then deliver a Daraja-shaped callback.
-    app.post('/api/mpesa/simulate/:checkoutId', needTenant, wrap(async (req) => {
+    app.post('/api/mpesa/simulate/:checkoutId', needTenant, noLiveMpesa, wrap(async (req) => {
       const cb = await mpesa.simulatedCallback(req.tenant.id, req.params.checkoutId, !!req.body?.approve);
       const pay = await sales.recordPaymentResult(mpesa.parseStkCallback(cb));
       return { status: pay.status };

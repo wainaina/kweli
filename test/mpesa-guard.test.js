@@ -18,9 +18,15 @@ function probe(env) {
     const plots = (await h.request(MLI, 'GET', '/api/projects/' + land.id)).body.plots;
     const plot = plots.find((p) => p.status === 'available');
     const out = { allowed: mpesa.LIVE_ALLOWED };
-    out.brand = (await h.request(MLI, 'GET', '/api/brand')).body.mpesaDemo;
+    const brand = (await h.request(MLI, 'GET', '/api/brand')).body;
+    out.brand = brand.mpesaDemo;
+    out.pays = brand.mpesaPay;
+    out.paybill = brand.paybill;
+    const deals0 = (await h.db.get("SELECT count(*)::int AS n FROM deals WHERE tenant_id = 'mlima'")).n;
     const r = await h.request(MLI, 'POST', '/api/reservations', { body: { plotId: plot.id, months: 0, name: 'Guard Buyer (test)', phone: '0712009901', consent: true } });
     out.reserve = [r.status, r.body.error || '', r.body.payment?.checkoutId || ''];
+    out.newDeals = (await h.db.get("SELECT count(*)::int AS n FROM deals WHERE tenant_id = 'mlima'")).n - deals0;
+    out.simRoute = (await h.request(MLI, 'POST', '/api/mpesa/simulate/nope', { body: { approve: true } })).status;
     out.pay = (await h.request(MLI, 'POST', '/api/account/pay', { body: { ref: 'NOPE', phone: '0712009901', amount: 10 } })).status;
     const s = mpesa.CALLBACK_SECRET;
     out.validation = (await h.request('localhost', 'POST', '/api/mpesa/c2b/validation/' + s, { body: { BillRefNumber: 'X' } })).body.ResultDesc;
@@ -44,11 +50,28 @@ test('production with live (or sandbox) M-Pesa set: no new money through Kweli, 
     assert.equal(r.reserve[0], 410, mode);
     assert.match(r.reserve[1], /Reserve with Clik/);
     assert.equal(r.pay, 410);
+    assert.equal(r.newDeals, 0, 'a refused reservation leaves no deal or hold behind');
+    assert.equal(r.paybill, '', 'buyers are not told to pay a Paybill');
     assert.match(r.validation, /Rejected: pay through Clik/, 'Paybill payments are turned away before money is taken');
   }
 });
 
-test('the simulator still works end to end, in production too (a demo: no money moves)', async () => {
+test('in production the simulator is only for Kweli\'s own demo companies', async () => {
+  const r = await probe({ NODE_ENV: 'production', MPESA_MODE: 'simulate', KWELI_SECRET_KEY: key, KWELI_DEMO_TENANTS: 'savanna' });
+  assert.equal(r.pays, false);
+  assert.equal(r.brand, false);
+  assert.equal(r.reserve[0], 410, 'a real company: no pretend payments that hold real stock');
+  assert.equal(r.simRoute, 410);
+  assert.equal(r.newDeals, 0);
+});
+
+test('development with Daraja sandbox: M-Pesa shows, not as a demo', async () => {
+  const r = await probe({ MPESA_MODE: 'sandbox' });
+  assert.equal(r.pays, true);
+  assert.equal(r.brand, false);
+});
+
+test('the simulator still works end to end for demo companies, in production too (no money moves)', async () => {
   const r = await probe({ NODE_ENV: 'production', MPESA_MODE: 'simulate', KWELI_SECRET_KEY: key });
   assert.equal(r.allowed, true);
   assert.equal(r.brand, true, 'the demo button shows, labelled demo');
