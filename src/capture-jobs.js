@@ -14,14 +14,16 @@ import path from 'node:path';
 import { db } from './db.js';
 import { SalesError } from './sales.js';
 import * as media from './media.js';
+import * as models from './models.js';
 
 export const LEASE_SECONDS = 10 * 60;
 export const MAX_ATTEMPTS = 3;
 export const SCAN_MAX_BYTES = 400 * 1024 * 1024;      // a compressed scan; typical 20 to 150 MB
 export const ONLINE_SECONDS = 120;                    // a worker seen this recently is "online"
-const STAGES = ['frames', 'cameras', 'train', 'compress', 'upload'];
+const STAGES = ['frames', 'cameras', 'train', 'compress', 'convert', 'optimize', 'upload'];
 // lite.sog: the same scan without view-dependent colour (spherical harmonics), for the free preview of a gated tour.
-const OUTPUTS = { 'scan.sog': 'application/x-sog', 'lite.sog': 'application/x-sog', 'preview.jpg': 'image/jpeg' };
+// model.glb / lod.glb: a 3D model optimized by the worker (jobs "model" and "ifc"), and its light copy.
+const OUTPUTS = { 'scan.sog': 'application/x-sog', 'lite.sog': 'application/x-sog', 'preview.jpg': 'image/jpeg', 'model.glb': 'model/gltf-binary', 'lod.glb': 'model/gltf-binary' };
 
 const uploadDir = () => path.resolve(process.env.UPLOAD_DIR || path.join(media.localDir(), '..', 'uploads'));
 /** The raw video of a capture: private, never served publicly; deleted after publishing (later: 30 days). */
@@ -150,7 +152,7 @@ export async function claim(worker, body) {
   await db.run("UPDATE captures SET status = 'processing', updated_at = now() WHERE tenant_id = ? AND id = ?", [j.tenant_id, j.capture_id]);
   const st = await fs.promises.stat(rawVideo(j.tenant_id, j.capture_id)).catch(() => null);
   if (!st) {
-    await finishFailed(j, 'The uploaded video is missing: upload it again', 'raw video not found');
+    await finishFailed(j, j.kind === 'splat' ? 'The uploaded video is missing: upload it again' : 'The uploaded model is missing: upload it again', 'raw input not found');
     return { job: null, wait: 1 };
   }
   return { job: { id: j.id, kind: j.kind, attempt: j.attempts, inputBytes: st.size } };
@@ -235,6 +237,7 @@ export function checkScanManifest(m, { forStaff = false } = {}) {
 /** The worker is done: store the scan with the company's media and put the capture up for review. */
 export async function done(worker, jobId, body) {
   const j = await held(worker, jobId);
+  if (j.kind === 'model' || j.kind === 'ifc') return doneModel(worker, j, body);
   const view = checkScanManifest(body?.manifest);
   const sogFile = jobFile(j.id, 'scan.sog');
   const sog = await fs.promises.readFile(sogFile).catch(() => null);
@@ -252,6 +255,44 @@ export async function done(worker, jobId, body) {
   const m = { ...before, ...view, file: scan.url, preview, scanBytes: sog.length, ...(lite && { lite: lite.url, liteBytes: liteBuf.length }) };
   await db.run("UPDATE captures SET manifest = ?, status = 'ready_for_review', updated_at = now() WHERE tenant_id = ? AND id = ?",
     [JSON.stringify(m), j.tenant_id, j.capture_id]);
+  await db.run("UPDATE capture_jobs SET status = 'done', stage = 'upload', progress = 1, finished_at = now(), stats = ? WHERE id = ?",
+    [JSON.stringify(body?.stats && typeof body.stats === 'object' ? body.stats : {}).slice(0, 4000), j.id]);
+  await db.run("UPDATE capture_workers SET current_job = '', last_seen_at = now(), last_job_at = now() WHERE id = ?", [worker.id]);
+  for (const n of Object.keys(OUTPUTS)) await fs.promises.rm(jobFile(j.id, n), { force: true });
+  return { ok: true, tenantId: j.tenant_id, captureId: j.capture_id };
+}
+
+/** A model the worker optimized (or converted from IFC): checked again, stored, up for placing and review. */
+async function doneModel(worker, j, body) {
+  const glb = await fs.promises.readFile(jobFile(j.id, 'model.glb')).catch(() => null);
+  if (!glb) throw new SalesError('Upload model.glb first');
+  let checked;
+  try {
+    checked = models.checkGlb(glb);
+  } catch (e) {
+    await finishFailed(j, `The optimized model failed its checks: ${e.message}`);
+    return { ok: false };
+  }
+  if (glb.length > models.PUBLISHED_MAX_BYTES) {
+    await finishFailed(j, `Even optimized, the model is ${Math.round(glb.length / 1048576)} MB (the most is ${models.PUBLISHED_MAX_BYTES / 1048576} MB): export it with fewer details or smaller textures`);
+    return { ok: false };
+  }
+  const by = `worker:${worker.name}`;
+  const file = await media.put(j.tenant_id, glb, 'model/gltf-binary', by, { maxBytes: models.PUBLISHED_MAX_BYTES, private: media.privateTours() });
+  const lodBuf = await fs.promises.readFile(jobFile(j.id, 'lod.glb')).catch(() => null);
+  let lod = null;
+  if (lodBuf && lodBuf.length < glb.length) {
+    try {
+      models.checkGlb(lodBuf);
+      lod = await media.put(j.tenant_id, lodBuf, 'model/gltf-binary', by, { maxBytes: models.PUBLISHED_MAX_BYTES });
+    } catch { lod = null; }
+  }
+  const c = await db.get('SELECT manifest FROM captures WHERE tenant_id = ? AND id = ?', [j.tenant_id, j.capture_id]);
+  const { lod: _old, parts: oldParts, ...before } = JSON.parse(c?.manifest || '{}');
+  // Mapped parts stay where the optimized model kept the same names.
+  const parts = Object.fromEntries(Object.entries(oldParts || {}).filter(([n]) => checked.nodes.includes(n)));
+  const m = { ...before, file: file.url, fileBytes: glb.length, nodes: checked.nodes, ...(Object.keys(parts).length && { parts }), ...(lod && { lod: lod.url }) };
+  await db.run("UPDATE captures SET manifest = ?, status = 'ready_for_review', updated_at = now() WHERE tenant_id = ? AND id = ?", [JSON.stringify(m), j.tenant_id, j.capture_id]);
   await db.run("UPDATE capture_jobs SET status = 'done', stage = 'upload', progress = 1, finished_at = now(), stats = ? WHERE id = ?",
     [JSON.stringify(body?.stats && typeof body.stats === 'object' ? body.stats : {}).slice(0, 4000), j.id]);
   await db.run("UPDATE capture_workers SET current_job = '', last_seen_at = now(), last_job_at = now() WHERE id = ?", [worker.id]);

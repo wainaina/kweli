@@ -1,8 +1,11 @@
 // Walk-through of a captured home. Two kinds of capture:
 //  - "splat": a 3D gaussian-splat scan; the buyer walks freely (drag to look, WASD / arrows / double-click to move).
 //  - "pano":  360° photos of each room, joined by hotspots (cheaper to capture with a 360 camera).
+//  - "model": the architect's 3D model (glTF); walked like a scan, at eye height, before it is built.
 import * as THREE from 'three';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { api, esc, kes, loadBrand } from './common.js';
 
 const $ = (id) => document.getElementById(id);
@@ -99,12 +102,14 @@ document.querySelectorAll('[data-move]').forEach((b) => {
   b.addEventListener('pointerleave', () => (padMove = 0));
 });
 
+// Scans and models are walked; 360° photos are looked around from where they were taken.
+const walks = () => tour?.kind === 'splat' || tour?.kind === 'model';
 function step(dist, strafe = 0) {
-  if (tour?.kind !== 'splat') return;
+  if (!walks()) return;
   const fwd = new THREE.Vector3(-Math.sin(view.yaw), 0, -Math.cos(view.yaw));
   const right = new THREE.Vector3(Math.cos(view.yaw), 0, -Math.sin(view.yaw));
   view.pos.addScaledVector(fwd, dist).addScaledVector(right, strafe);
-  view.pos.y = tour.eyeHeight;
+  if (tour.kind === 'splat') view.pos.y = tour.eyeHeight; // a model keeps the floor you are on
   clampToBounds(view.pos);
   glide = null;
 }
@@ -112,15 +117,16 @@ function step(dist, strafe = 0) {
 // Double-click (or double-tap) a spot to walk there.
 const raycaster = new THREE.Raycaster();
 canvas.addEventListener('dblclick', (e) => {
-  if (tour?.kind !== 'splat' || !splat) return;
+  const target = tour?.kind === 'splat' ? splat : tour?.kind === 'model' ? model : null;
+  if (!target) return;
   const r = canvas.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
-  const hit = raycaster.intersectObject(splat, false)[0];
+  const hit = raycaster.intersectObject(target, tour.kind === 'model')[0];
   if (!hit) return;
   const to = hit.point.clone();
   const back = new THREE.Vector3().subVectors(view.pos, to).setY(0);
   if (back.length() > 0.7) to.add(back.setLength(0.7)); // stop short of walls
-  to.y = tour.eyeHeight;
+  to.y = tour.kind === 'splat' ? tour.eyeHeight : view.pos.y;
   clampToBounds(to);
   glide = { t0: performance.now(), ms: 900, from: view.pos.clone(), to, yaw0: view.yaw, yaw1: view.yaw, p0: view.pitch, p1: view.pitch };
 });
@@ -143,6 +149,42 @@ async function loadSplat(t) {
   const s = t.stations[0];
   view.pos.set(...s.pos);
   Object.assign(view, lookAtYawPitch(view.pos, new THREE.Vector3(...s.look)));
+  markStation(s.name);
+  if (EDIT) parent.postMessage({ type: 'tour-room', room: s.name }, location.origin);
+  $('help').textContent = 'Drag to look around · W A S D or arrow keys to walk · double-click a spot to walk there';
+}
+
+// ---------- the architect's model ----------
+const UNITS = { m: 1, cm: 0.01, mm: 0.001, in: 0.0254, ft: 0.3048 };
+let model = null;
+async function loadModel(t) {
+  scene.background = new THREE.Color(0xdfe8ee);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8a80, 2.2));
+  const sun = new THREE.DirectionalLight(0xffffff, 2);
+  sun.position.set(30, 60, 20);
+  scene.add(sun);
+  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(t.file, (e) => e.total && ($('progress').textContent = e.loaded < e.total
+    ? `Loading the 3D model… ${Math.round((e.loaded / e.total) * 100)}%` : 'Preparing the 3D scene…'));
+  model = gltf.scene;
+  model.scale.setScalar((UNITS[t.placement?.units] || 1) * (t.placement?.scale || 1));
+  scene.add(model);
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new THREE.Vector3());
+  const mid = box.getCenter(new THREE.Vector3());
+  // Walk around the building and through it; the ground under it.
+  t.bounds = { min: [box.min.x - 30, box.min.y, box.min.z - 30], max: [box.max.x + 30, box.max.y, box.max.z + 30] };
+  t.eyeHeight = box.min.y + 1.6;
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(Math.max(200, size.length() * 3), 48), new THREE.MeshLambertMaterial({ color: 0xb9c4a5 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = box.min.y - 0.02;
+  scene.add(ground);
+  // No spots set yet: start outside, looking at the building.
+  if (!t.stations?.length) t.stations = [{ name: 'Outside', pos: [mid.x, box.min.y + 1.6, box.max.z + Math.max(size.x, size.z) * 0.8 + 5], look: [mid.x, mid.y, mid.z] }];
+  const s = t.stations[0];
+  view.pos.set(...s.pos);
+  Object.assign(view, lookAtYawPitch(view.pos, new THREE.Vector3(...s.look)));
+  renderChrome(lastBrand);
   markStation(s.name);
   if (EDIT) parent.postMessage({ type: 'tour-room', room: s.name }, location.origin);
   $('help').textContent = 'Drag to look around · W A S D or arrow keys to walk · double-click a spot to walk there';
@@ -216,8 +258,8 @@ if (EDIT) {
   addEventListener('message', async (e) => {
     if (e.origin !== location.origin || e.source !== parent || !tour) return;
     const m = e.data || {};
-    if (tour.kind === 'splat') {
-      // 3D scan: the editor names spots; "add a spot here" asks where the camera is and where it looks.
+    if (tour.kind === 'splat' || tour.kind === 'model') {
+      // 3D scan or model: the editor names spots; "add a spot here" asks where the camera is and where it looks.
       if (m.type === 'tour-update' && Array.isArray(m.stations)) {
         tour.stations = m.stations;
         renderChrome(lastBrand);
@@ -288,18 +330,18 @@ function renderChrome(brand) {
   $('title').textContent = unit ? `${unit.project.kind === 'apartments' ? 'Apartment' : 'Plot'} ${unit.number}` : t.title;
   $('sub').textContent = unit ? `${unit.project.name} · ${unit.project.location}` : brand.companyName;
   $('real').hidden = false;
-  $('real').textContent = `● ${t.kind === 'splat' ? 'Real 3D capture' : 'Real 360° photos'}`;
+  $('real').textContent = `● ${t.kind === 'splat' ? 'Real 3D capture' : t.kind === 'model' ? 'Architect\'s 3D model' : 'Real 360° photos'}`;
   $('real').title = t.capture;
   $('credit').textContent = t.credit || '';
   if (t.creditUrl) $('credit').href = t.creditUrl;
   else $('credit').removeAttribute('href');
   $('note').innerHTML = t.note ? esc(t.note) : '';
-  const list = (t.kind === 'splat' ? t.stations : t.rooms) || [];
+  const list = (t.kind === 'pano' ? t.rooms : t.stations) || [];
   // Rooms of a gated tour: named, locked, and a click asks for the sign-in.
   $('stations').innerHTML = list.map((s) => `<button class="t-btn" data-station="${esc(s.name)}">${esc(s.name)}</button>`).join('')
     + (t.locked || []).map((n) => `<button class="t-btn t-locked" data-locked aria-label="${esc(n)}: sign in to see it">🔒 ${esc(n)}</button>`).join('');
   $('stations').querySelectorAll('[data-station]').forEach((b) => (b.onclick = () =>
-    t.kind === 'splat' ? goTo(t.stations.find((s) => s.name === b.dataset.station)) : showRoom(b.dataset.station)));
+    t.kind === 'pano' ? showRoom(b.dataset.station) : goTo(t.stations.find((s) => s.name === b.dataset.station))));
   $('stations').querySelectorAll('[data-locked]').forEach((b) => (b.onclick = () => gateDialog()));
   if (!unit) return;
   const open = unit.status === 'available';
@@ -313,7 +355,9 @@ function renderChrome(brand) {
     ${open ? `<button class="btn btn-block" id="t-reserve">Reserve · ${esc(kes(unit.project.booking_fee))} booking fee</button>
       <button class="btn btn-ghost btn-block" id="t-visit">Book an in-person viewing</button>`
       : `<p class="small"><span class="badge b-${esc(unit.status)}">${esc(unit.status.replace(/_/g, ' '))}</span> This one is taken. Close the tour to pick another.</p>`}
-    <div class="wysiwyg">${esc(t.scope === 'unit'
+    <div class="wysiwyg">${esc(t.kind === 'model'
+      ? 'The architect’s 3D model: how the development is designed, before it is built. Finishes, colours and surroundings may differ.'
+      : t.scope === 'unit'
       ? 'What you see is what you get: this is a scan of this exact apartment, not an artist’s impression. Finishes, fittings and views are as captured.'
       : `Scan of the ${t.title.toLowerCase()}, not an artist’s impression. ${unit.number} has the same layout and finishes; the floor and the view differ.`)}</div>`;
   const send = (action) => (inFrame ? parent.postMessage({ type: 'tour-action', action, unit: unit.id }, location.origin)
@@ -344,7 +388,7 @@ resize();
 renderer.setAnimationLoop(() => {
   timer.update();
   const dt = Math.min(timer.getDelta(), 0.1);
-  if (tour?.kind === 'splat') {
+  if (walks()) {
     const speed = 1.4 * dt;
     let f = padMove, s = 0;
     if (keys.has('w') || keys.has('arrowup')) f += 1;
@@ -391,7 +435,7 @@ renderer.setAnimationLoop(() => {
     await api(`/api/tours/${id}/unlock`, { method: 'POST', body: { consent: true } });
     tour = await api(`/api/tours/${id}`);
   }
-  const posterOnly = !tour.full && ((tour.kind === 'pano' && !tour.rooms?.length) || (tour.kind === 'splat' && !tour.file) || tour.gate === 'all');
+  const posterOnly = !tour.full && ((tour.kind === 'pano' && !tour.rooms?.length) || (tour.kind !== 'pano' && !tour.file) || tour.gate === 'all');
   if (posterOnly) {
     document.title = `${tour.title} · walk-through`;
     renderChrome(brand);
@@ -409,10 +453,11 @@ renderer.setAnimationLoop(() => {
   }
   if (tour.kind === 'pano' && !tour.rooms?.length) throw new Error('Upload a 360° photo to see it here');
   if (tour.kind === 'splat' && !tour.file) throw new Error('The 3D scan is not ready yet');
+  if (tour.kind === 'model' && !tour.file) throw new Error('The 3D model is not ready yet');
   document.title = `${tour.title} · walk-through`;
   renderChrome(brand);
   if (tour.kind === 'pano') $('progress').textContent = 'Loading the 360° photos…';
-  await (tour.kind === 'splat' ? loadSplat(tour) : loadPano(tour));
+  await (tour.kind === 'splat' ? loadSplat(tour) : tour.kind === 'model' ? loadModel(tour) : loadPano(tour));
   $('loading').classList.add('done');
   window.__tourReady = true;
   if (!tour.full) gateBar();

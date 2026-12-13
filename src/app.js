@@ -452,8 +452,15 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       [req.tenant.id, p.id],
     )).map((x) => ({ ...x, polygon: JSON.parse(x.polygon), photos: JSON.parse(x.photos || '[]'), status: x.status === 'held' ? 'reserved' : x.status }));
     // Who sells a single listing and which agent has it are for staff only.
-    const { seller, agent_id, ...pub } = p;
-    return { ...pub, plots };
+    const { seller, agent_id, model, ...pub } = p;
+    // The project's published 3D model: the full one, or its light copy (or none) behind a gated sign-in.
+    let siteModel = null;
+    if (model) {
+      const b = await tourBuyer(req).catch(() => null);
+      const m = await captures.forBuyer(req.tenant, model, { signedIn: Boolean(b?.consented) }).catch(() => null);
+      if (m?.placement) siteModel = { id: m.id, title: m.title, file: m.file || '', full: m.full, placement: m.placement, parts: m.parts || {}, capture: m.capture };
+    }
+    return { ...pub, plots, siteModel };
   }));
 
   // One unit or plot with its project's headline terms (used by the walk-through page).

@@ -78,6 +78,10 @@ const centroid = (poly) => [poly.reduce((s, p) => s + p[0], 0) / poly.length, po
 function clearEstate() {
   state.entities.forEach((e) => viewer.entities.remove(e));
   state.entities = [];
+  state.massing = [];
+  if (state.siteModel) viewer.scene.primitives.remove(state.siteModel);
+  state.siteModel = null;
+  state.modelFor = null;
   state.city3d?.clippingPolygons?.removeAll();
 }
 
@@ -126,6 +130,15 @@ function drawOverview() {
 
 function plotStyle(plot) {
   const selected = state.plot?.id === plot.id;
+  // Over the architect's model the units are a light wash of their status colour, so the model shows through.
+  if (state.siteModel) {
+    return {
+      material: STATUS_COLOR[plot.status].withAlpha(selected ? 0.55 : 0.22),
+      outlineColor: selected ? Cesium.Color.WHITE : Cesium.Color.BLACK.withAlpha(0.2),
+      outlineWidth: selected ? 4 : 1,
+      show: plot.floor == null || state.floorCut == null || plot.floor <= state.floorCut,
+    };
+  }
   if (plot.floor != null) {
     return {
       material: STATUS_COLOR[plot.status].withAlpha(selected ? 0.95 : 0.6),
@@ -161,10 +174,11 @@ function drawBuilding(project, fly = true) {
     },
   });
   const top = b.podiumHeight + b.floors * b.floorHeight;
-  add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(b.footprint)), height: H(0), extrudedHeight: H(b.podiumHeight - 0.2),
-    material: Cesium.Color.fromCssColorString('#6d7a82').withAlpha(0.9), outline: true, outlineColor: Cesium.Color.WHITE.withAlpha(0.5) } });
-  add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(b.core)), height: H(b.podiumHeight), extrudedHeight: H(top + 3),
-    material: Cesium.Color.fromCssColorString('#d8d4cc').withAlpha(0.95), outline: true, outlineColor: Cesium.Color.BLACK.withAlpha(0.3) } });
+  state.massing = [];
+  state.massing.push(add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(b.footprint)), height: H(0), extrudedHeight: H(b.podiumHeight - 0.2),
+    material: Cesium.Color.fromCssColorString('#6d7a82').withAlpha(0.9), outline: true, outlineColor: Cesium.Color.WHITE.withAlpha(0.5) } }));
+  state.massing.push(add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(b.core)), height: H(b.podiumHeight), extrudedHeight: H(top + 3),
+    material: Cesium.Color.fromCssColorString('#d8d4cc').withAlpha(0.95), outline: true, outlineColor: Cesium.Color.BLACK.withAlpha(0.3) } }));
   state.roof = add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(b.footprint)), height: H(top), extrudedHeight: H(top + 0.5),
     material: Cesium.Color.fromCssColorString('#cfcac0').withAlpha(0.95) } });
   for (const u of project.plots) {
@@ -218,9 +232,44 @@ function viewFromUnit(u) {
   };
 }
 
+// ---------- the architect's model ----------
+const MODEL_UNITS = { m: 1, cm: 0.01, mm: 0.001, in: 0.0254, ft: 0.3048 };
+/** The project's published 3D model, placed where staff put it; it stands in for the drawn blocks. */
+async function drawSiteModel(project) {
+  const m = project.siteModel;
+  if (!m?.file || !m.placement) return;
+  const p = m.placement;
+  // Heights are above sea level; the map draws on the ground it measured, which can differ (or be a flat 0 with no
+  // 3D city), so the model keeps its height above the project's ground, like the drawn blocks.
+  const z = H(p.height - (project.elevation || 0));
+  const frame = Cesium.Transforms.headingPitchRollToFixedFrame(Cesium.Cartesian3.fromDegrees(p.lon, p.lat, z),
+    new Cesium.HeadingPitchRoll(Cesium.Math.toRadians(p.heading), 0, 0));
+  Cesium.Matrix4.multiplyByUniformScale(frame, (MODEL_UNITS[p.units] || 1) * (p.scale || 1), frame);
+  let model;
+  try {
+    // glTF as architects export it: +x east, +y up, -z north. Cesium's default would also turn +z to face east.
+    model = await Cesium.Model.fromGltfAsync({ url: m.file, modelMatrix: frame, upAxis: Cesium.Axis.Y, forwardAxis: Cesium.Axis.X });
+  } catch (e) {
+    console.warn('The 3D model could not be loaded; showing the drawn blocks', e);
+    return;
+  }
+  if (state.project?.id !== project.id) return model.destroy(); // the buyer moved on while it loaded
+  viewer.scene.primitives.add(model);
+  state.siteModel = model;
+  state.modelFor = project.id;
+  for (const e of state.massing || []) e.show = false;
+  if (state.roof) state.roof.show = false;
+  for (const plot of project.plots) if (plot.block) plot.block.show = false;
+  restyle();
+}
+
 function drawEstate(project, fly = true) {
   clearEstate();
-  if (isApt(project)) return drawBuilding(project, fly);
+  if (isApt(project)) {
+    drawBuilding(project, fly);
+    drawSiteModel(project);
+    return;
+  }
   const add = (e) => state.entities.push(viewer.entities.add(e));
   const ring = (poly) => Cesium.Cartesian3.fromDegreesArray(flat([...poly, poly[0]]));
   // Roads, boundary and plots are draped onto the real ground, so every plot shows at its true height on a slope.
@@ -262,6 +311,7 @@ function drawEstate(project, fly = true) {
       state.entities.push(plot.block);
     }
   }
+  drawSiteModel(project);
   const pts = project.boundary.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat, H(0)));
   const bs = Cesium.BoundingSphere.fromPoints(pts);
   if (fly) viewer.camera.flyToBoundingSphere(bs, { offset: new Cesium.HeadingPitchRange(Cesium.Math.toRadians(20), Cesium.Math.toRadians(-48), bs.radius * 3.0), duration: 2.2 });
@@ -276,7 +326,7 @@ function restyle() {
     if (s.show != null) plot.entity.show = s.show;
   }
   if (isApt() && state.roof) {
-    state.roof.show = state.floorCut == null;
+    state.roof.show = state.floorCut == null && !state.siteModel;
     const u = state.plot;
     state.unitLabel.show = !!u;
     if (u) {
@@ -289,6 +339,13 @@ function restyle() {
 
 viewer.screenSpaceEventHandler.setInputAction((click) => {
   const picked = viewer.scene.pick(click.position);
+  // A part of the architect's model that staff mapped to a unit opens that unit.
+  if (state.siteModel && picked?.primitive === state.siteModel) {
+    const name = picked.detail?.node?.name;
+    const plotId = name && state.project?.siteModel?.parts?.[name];
+    if (plotId) selectPlot(plotId);
+    return;
+  }
   const props = picked?.id?.properties;
   if (!props) return;
   if (props.projectId) openProject(props.projectId.getValue());
@@ -397,7 +454,7 @@ function renderApartmentSide(p) {
     <h3>Walk through the show apartments</h3>
     <div class="tourcards">${types.map((u) => `
       <button class="tourcard" data-tourtype="${esc(u.unit_type)}">
-        <span class="tc-play">▶</span><span><b>${esc(u.unit_type)}</b><br><span class="small muted">${esc(u.size_label.split('·')[1] || '')} · real ${u.tour_kind === 'splat' ? '3D scan' : '360° photos'}</span></span>
+        <span class="tc-play">▶</span><span><b>${esc(u.unit_type)}</b><br><span class="small muted">${esc(u.size_label.split('·')[1] || '')} · ${u.tour_kind === 'model' ? 'architect\'s 3D model' : u.tour_kind === 'splat' ? 'real 3D scan' : 'real 360° photos'}</span></span>
       </button>`).join('')}</div>
     <div class="spread" style="margin-top:1rem"><h3 style="margin:0">${avail.length} apartments available</h3>
       <label class="small check" style="margin:0"><input type="checkbox" id="cutaway" ${state.floorCut != null ? 'checked' : ''}/> Cut away floors above</label></div>

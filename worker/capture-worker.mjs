@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { makeScan, tools, missingTools, ScanError } from './pipeline.mjs';
+import { modelLibs, optimizeModel } from './models.mjs';
 
 const BASE = String(process.env.KWELI_URL || '').replace(/\/$/, '');
 const KEY = process.env.KWELI_WORKER_KEY || '';
@@ -115,9 +116,22 @@ async function runJob(job) {
   const beat = setInterval(() => report(...current, true), 60000);
   try {
     log(`job ${job.id}: downloading ${(job.inputBytes / 1048576).toFixed(0)} MB`);
-    await report('frames', 0, true);
+    await report(job.kind === 'splat' ? 'frames' : 'optimize', 0, true);
     await download(job, video);
     const t0 = Date.now();
+    if (job.kind === 'model') {
+      // An architect's model: optimize it (the input is a .glb).
+      const input = path.join(dir, 'input.glb');
+      fs.renameSync(video, input);
+      const r = await optimizeModel({ input, work: dir, stage: (s, f) => { current = [s, f || 0]; report(s, f || 0); } });
+      current = ['upload', 0];
+      await report('upload', 0, true);
+      await upload(job, 'model.glb', r.model);
+      if (r.lod) await upload(job, 'lod.glb', r.lod).catch((e) => log(`job ${job.id}: light copy not taken: ${e.message}`));
+      await call('POST', `/api/worker/jobs/${job.id}/done`, { json: { stats: { ...r.stats, minutes: (Date.now() - t0) / 60000, worker: NAME } } });
+      log(`job ${job.id}: model done`);
+      return;
+    }
     const r = await makeScan({
       video, work: dir, signal: ac.signal,
       stage: (s, f) => { current = [s, f || 0]; report(s, f || 0); },
@@ -148,11 +162,15 @@ async function runJob(job) {
 
 const t = tools();
 const missing = missingTools(t);
-const info = { os: `${os.platform()} ${os.arch()}`, cpus: os.cpus().length, memGb: Math.round(os.totalmem() / 1073741824), tools: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Boolean(v)])) };
-if (missing.length) {
-  console.error(`Missing tools: ${missing.join(', ')}. See worker/README.md.`);
+const canModels = Boolean(await modelLibs());
+// What this computer can do: 3D scans (all the scan tools), models (the packages in worker/package.json).
+const kinds = [...(missing.length ? [] : ['splat']), ...(canModels ? ['model'] : [])];
+const info = { os: `${os.platform()} ${os.arch()}`, cpus: os.cpus().length, memGb: Math.round(os.totalmem() / 1073741824), tools: { ...Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Boolean(v)])), models: canModels }, kinds };
+if (!kinds.length) {
+  console.error(`Missing tools: ${missing.join(', ')}, and the model packages (cd worker && npm install). See worker/README.md.`);
   process.exit(2);
 }
+if (missing.length) log(`3D scans skipped (missing ${missing.join(', ')}); taking model jobs only`);
 log(`Kweli capture worker "${NAME}" -> ${BASE}`);
 let idleSince = Date.now();
 let stop = false;
@@ -161,7 +179,7 @@ process.on('SIGTERM', () => { stop = true; });
 while (!stop) {
   let r;
   try {
-    r = await call('POST', '/api/worker/claim', { json: { kinds: ['splat'], info: { ...info, name: NAME } } });
+    r = await call('POST', '/api/worker/claim', { json: { kinds, info: { ...info, name: NAME } } });
   } catch (e) {
     if (e.status === 401) { console.error('Kweli does not know this worker key (revoked?)'); process.exit(3); }
     log('cannot reach Kweli:', e.message);
