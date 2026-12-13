@@ -632,6 +632,7 @@ ALTER TABLE projects ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT '';
 -- and the site entrance ([lon, lat] on the boundary, or '').
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS road_lines TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS entrance TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS geometry_edited BOOLEAN NOT NULL DEFAULT false;   -- roads or boundary changed by an owner after setup
 
 -- Tours: a free preview, and the full tour after a quick sign-in (per company: off | full | all; off until an owner turns it on).
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS tour_gate TEXT NOT NULL DEFAULT 'off';

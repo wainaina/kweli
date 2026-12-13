@@ -71,9 +71,19 @@ export function surfaces(roads, pr) {
   return roads.flatMap((r) => bufferLine(r.line.map(pr.toXY), r.width).map((piece) => piece.map(pr.toLL)));
 }
 
+// Plot sides × road segments measured at most per request: about a third of a second (big estates with
+// simple roads fit easily; a request built to stall the server does not).
+const MAX_WORK = 5_000_000;
+function checkWork(plots, roads) {
+  const sides = plots.reduce((n, p) => n + p.polygon.length, 0);
+  const segments = roads.reduce((n, r) => n + r.line.length - 1, 0);
+  if (sides * segments > MAX_WORK) throw new SalesError('Too many plot corners and road points to check at once: draw roads with fewer points, or add the estate in phases');
+}
+
 /** Refuse plots that cut into a road reserve, naming them (as overlapping plots are). plots: [{ number, polygon }]. */
 export function checkReserves(plots, roads, pr) {
   if (!roads.length || !plots.length) return;
+  checkWork(plots, roads);
   const clash = reserveClashes(plots.map((p) => openRing(p.polygon).map(pr.toXY)), roads.map((r) => ({ line: r.line.map(pr.toXY), reserve: r.reserve })));
   if (!clash.length) return;
   const name = (j) => roads[j].name || `road ${j + 1}`;
@@ -129,7 +139,7 @@ export async function updateRoads(tenantId, projectId, body = {}) {
   checkReserves(onGround, roads, pr);
   const surface = body.roads !== undefined ? surfaces(roads, pr) : p.roads;
   const frontages = await db.tx(async (q) => {
-    await q.run('UPDATE projects SET road_lines = ?, roads = ?, boundary = ?, entrance = ? WHERE tenant_id = ? AND id = ?',
+    await q.run('UPDATE projects SET road_lines = ?, roads = ?, boundary = ?, entrance = ?, geometry_edited = true WHERE tenant_id = ? AND id = ?',
       [JSON.stringify(roads), JSON.stringify(surface), JSON.stringify(boundary), entrance ? JSON.stringify(entrance) : '', tenantId, p.id]);
     let n = 0;
     for (const x of onGround) {

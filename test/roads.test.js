@@ -77,6 +77,12 @@ test('owners change roads after setup; plots stay put, frontage follows the road
   assert.match((await put({ roads: [road({ line: line([-5, 35], [65, 35], [25000, 35]) })] })).body.error, /20 km/);
   const many = Array.from({ length: 11 }, (_, k) => road({ line: Array.from({ length: 200 }, (_, i) => pr.toLL([-5 + i * 0.3, 36 + k])) }));
   assert.match((await put({ roads: many })).body.error, /road points/);
+  // Roads zigzagging over a big estate: refused before the check would stall the server.
+  const zig = Array.from({ length: 10 }, (_, k) => road({ line: Array.from({ length: 199 }, (_, i) => pr.toLL([-5 + i * 0.35, i % 2 ? 36 + k : 37 + k])) }));
+  const t0 = Date.now();
+  const r = await h.request('kweli.localhost', 'POST', '/api/platform/preview', { body: body({ roads: zig, plots: Array.from({ length: 800 }, (_, i) => ({ number: `Z${i}`, polygon: sq((i % 30) * 15, 60 + Math.floor(i / 30) * 31), price: 800000 })) }) });
+  assert.match(String(r.body.error), /Too many plot corners/);
+  assert.ok(Date.now() - t0 < 3000, 'quick');
   assert.equal(after.find((x) => x.number === 'RT002').frontage, 'Fronts Mkuyu Road (test)');
   // A changed boundary keeps an entrance still on it; clearing it works; the change is audited.
   assert.equal((await put({ entrance: null })).status, 200);

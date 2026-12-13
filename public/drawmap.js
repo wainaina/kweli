@@ -12,18 +12,27 @@ import { loadCesium, newViewer, placeSearch, sitePin, dragOnMap } from './sitema
 const SNAP_PX = 10;
 
 /** rect road polygon (from the layout tool) → { line, width } along its long side. */
+/** The line made longer by d at both ends. */
+function extendEnds(xy, d) {
+  if (xy.length < 2) return xy;
+  const out = xy.map((p) => [...p]);
+  const push = (a, b, i) => {
+    const L = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    if (L > 0) out[i] = [a[0] + ((a[0] - b[0]) / L) * d, a[1] + ((a[1] - b[1]) / L) * d];
+  };
+  push(xy[0], xy[1], 0);
+  push(xy[xy.length - 1], xy[xy.length - 2], xy.length - 1);
+  return out;
+}
+
 export function roadFromRect(poly, pr) {
   const [a, b, c, d] = poly.map(pr.toXY);
   const mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
   const ab = Math.hypot(b[0] - a[0], b[1] - a[1]);
   const ad = Math.hypot(d[0] - a[0], d[1] - a[1]);
   const line = ab >= ad ? [mid(a, d), mid(b, c)] : [mid(a, b), mid(d, c)];
-  const width = Math.min(ab, ad);
-  // Old surfaces were drawn half a width past each end of the road: take that back off.
-  const L = Math.max(ab, ad), cut = L > 2 * width ? width / 2 : 0;
-  const u = [(line[1][0] - line[0][0]) / L, (line[1][1] - line[0][1]) / L];
-  const ends = [[line[0][0] + u[0] * cut, line[0][1] + u[1] * cut], [line[1][0] - u[0] * cut, line[1][1] - u[1] * cut]];
-  return { line: ends.map(pr.toLL), width: +width.toFixed(1) };
+  // Laid-out roads run exactly to their ends (to the boundary, say): keep them that long.
+  return { line: line.map(pr.toLL), width: +Math.min(ab, ad).toFixed(1) };
 }
 
 /**
@@ -88,7 +97,8 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
       const rxy = r.line.map(p.toXY);
       if (reserveOf(r) > r.width) {
         // The road reserve: a faint band plots must keep out of.
-        for (const piece of bufferLine(rxy, reserveOf(r))) {
+        // Drawn reaching half the reserve past each end, as the check measures it (round there; square here).
+        for (const piece of bufferLine(extendEnds(rxy, reserveOf(r) / 2), reserveOf(r))) {
           add({ polygon: { hierarchy: piece.map(p.toLL).map(C), height: 0, material: Cesium.Color.fromCssColorString('#d9c9a6').withAlpha(0.25) }, properties: { kind: 'road', i } });
         }
       }
