@@ -117,7 +117,7 @@ async function runJob(job) {
   const beat = setInterval(() => report(...current, true), 60000);
   try {
     log(`job ${job.id}: downloading ${(job.inputBytes / 1048576).toFixed(0)} MB`);
-    await report(job.kind === 'splat' ? 'frames' : 'optimize', 0, true);
+    await report({ splat: 'frames', ifc: 'convert' }[job.kind] || 'optimize', 0, true);
     await download(job, video);
     const t0 = Date.now();
     if (job.kind === 'model' || job.kind === 'ifc') {

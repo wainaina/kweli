@@ -89,6 +89,8 @@ test('IFC size limits: 300 MB, and a .glb still 150 MB', async () => {
 test('the worker turns an IFC file into a model with named parts and rooms, which then maps and publishes', async (t) => {
   const { ifcLibs, convertIfc, ifcText } = await import('../worker/ifc.mjs');
   assert.equal(ifcText('Caf\\X2\\00E9\\X0\\ A3'), 'Café A3');
+  assert.ok(ifcText(`\\X2\\${'0041'.repeat(200000)}\\X0\\`).length <= 120, 'a huge escape is cut, not a crash');
+  assert.equal(models.isIfc(Buffer.from('\uFEFFISO-10303-21;\nHEADER;')), true, 'a UTF-8 BOM first is fine');
   const { modelLibs, optimizeModel } = await import('../worker/models.mjs');
   if (!(await ifcLibs()) || !(await modelLibs())) return t.skip('the worker packages are not installed (cd worker && npm install)');
   const flat = apt.plots.find((p) => p.floor != null);
@@ -105,7 +107,14 @@ test('the worker turns an IFC file into a model with named parts and rooms, whic
   const r = await optimizeModel({ input: path.join(work, 'input.glb'), work });
   const glb = fs.readFileSync(r.model);
   const checked = models.checkGlb(glb);
-  assert.deepEqual(checked.nodes.sort(), [`Flat ${flat.number}`, 'Wall 1'].sort());
+  // Rooms come first, so they are always among the parts staff can map.
+  assert.deepEqual(checked.nodes, [`Flat ${flat.number}`, 'Wall 1']);
+  // Standing on the ground (y = 0 is its lowest point), walls 3 m tall, centred across: the same way every time.
+  const raw = models.checkGlb(fs.readFileSync(path.join(work, 'input.glb'))).json;
+  const pos = raw.meshes.flatMap((m) => m.primitives.map((q) => raw.accessors[q.attributes.POSITION]));
+  const lo = [0, 1, 2].map((k) => Math.min(...pos.map((a) => a.min[k]))), hi = [0, 1, 2].map((k) => Math.max(...pos.map((a) => a.max[k])));
+  assert.ok(Math.abs(lo[1]) < 1e-3 && Math.abs(hi[1] - 3) < 1e-3, `height ${lo[1]}..${hi[1]}`);
+  assert.ok(Math.abs(lo[0] + hi[0]) < 1e-3 && Math.abs(lo[2] + hi[2]) < 1e-3, 'centred');
   await jobs.putOutput(worker, claimed.job.id, 'model.glb', glb, { start: 0, end: glb.length - 1, total: glb.length });
   assert.equal((await jobs.done(worker, claimed.job.id, { stats: r.stats })).ok, true);
   const cap = (await h.request(MLI, 'GET', `/api/admin/captures/${c}`, { token: sales })).body;

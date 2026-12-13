@@ -715,7 +715,7 @@ async function uploadModel(file) {
   try {
     if (/\.gltf$/i.test(file.name)) throw new Error('is a .gltf with separate files: export as a single .glb');
     const head = new TextDecoder('latin1').decode(await file.slice(0, 64).arrayBuffer());
-    const ifc = /^\s*ISO-10303-21;/.test(head);
+    const ifc = /^(?:\xEF\xBB\xBF)?\s*ISO-10303-21;/.test(head); // a UTF-8 BOM may come first
     if (!ifc && !head.startsWith('glTF')) throw new Error('isn\'t a .glb or IFC file');
     if (!ifc && file.size > 150 * 1048576) throw new Error('is over 150 MB: export with fewer details');
     if (ifc && file.size > 300 * 1048576) throw new Error('is over 300 MB: export only the buildings buyers need to see');

@@ -58,9 +58,11 @@ export async function latest(tenantId, captureId) {
   const j = await db.get('SELECT * FROM capture_jobs WHERE tenant_id = ? AND capture_id = ? ORDER BY created_at DESC LIMIT 1', [tenantId, captureId]);
   if (!j) return null;
   const ahead = j.status === 'queued'
-    ? (await db.get("SELECT count(*)::int AS n FROM capture_jobs WHERE status = 'queued' AND created_at < ?", [j.created_at])).n : 0;
+    ? (await db.get("SELECT count(*)::int AS n FROM capture_jobs WHERE status = 'queued' AND kind = ? AND created_at < ?", [j.kind, j.created_at])).n : 0;
+  // Only computers that can do this kind of job count (a worker that never said is a scan worker).
   const online = (await db.get(`SELECT count(*)::int AS n FROM capture_workers WHERE state IN ('active', 'running', 'starting')
-    AND (state = 'starting' OR last_seen_at > now() - interval '${ONLINE_SECONDS} seconds')`)).n;
+    AND (state = 'starting' OR last_seen_at > now() - interval '${ONLINE_SECONDS} seconds')
+    AND jsonb_exists(COALESCE(NULLIF(info, '')::jsonb -> 'kinds', '["splat"]'::jsonb), ?)`, [j.kind])).n;
   return {
     id: j.id, status: j.status, stage: j.stage, progress: j.progress, attempts: j.attempts, error: j.error,
     createdAt: j.created_at, startedAt: j.started_at, finishedAt: j.finished_at, ahead, workersOnline: online,

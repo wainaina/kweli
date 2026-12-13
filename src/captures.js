@@ -536,6 +536,8 @@ async function finishModel(tenantId, c, file, total) {
     delete m.lod;
     await db.run("UPDATE captures SET manifest = ?, status = 'ready_for_review', updated_at = now() WHERE tenant_id = ? AND id = ?", [JSON.stringify(m), tenantId, c.id]);
     for (const u of old) if (u && u !== stored.url) await media.removeByUrl(tenantId, u);
+    // A bigger file (or an IFC) uploaded before is replaced: its raw copy isn't needed.
+    await fs.promises.rm(jobs.rawVideo(tenantId, c.id), { force: true });
     return { done: true, queued: false, nodes: m.nodes.length };
   }
   const raw = jobs.rawVideo(tenantId, c.id);
