@@ -241,7 +241,8 @@ export async function done(worker, jobId, body) {
   if (!sog) throw new SalesError('Upload scan.sog first');
   const prev = await fs.promises.readFile(jobFile(j.id, 'preview.jpg')).catch(() => null);
   const by = `worker:${worker.name}`;
-  const scan = await media.put(j.tenant_id, sog, 'application/x-sog', by, { maxBytes: SCAN_MAX_BYTES });
+  // With private tours on, the full scan is kept private; the light copy and the picture stay public.
+  const scan = await media.put(j.tenant_id, sog, 'application/x-sog', by, { maxBytes: SCAN_MAX_BYTES, private: media.privateTours() });
   const preview = prev ? (await media.put(j.tenant_id, prev, 'image/jpeg', by, { maxBytes: 10 * 1024 * 1024 })).url : '';
   const liteBuf = await fs.promises.readFile(jobFile(j.id, 'lite.sog')).catch(() => null);
   const lite = liteBuf && liteBuf.length < sog.length ? await media.put(j.tenant_id, liteBuf, 'application/x-sog', by, { maxBytes: SCAN_MAX_BYTES }) : null;

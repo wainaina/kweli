@@ -1179,6 +1179,15 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.use('/vendor/three-addons', express.static(path.join(ROOT, 'node_modules/three/examples/jsm'), { maxAge: '7d' }));
   app.use('/vendor/spark', express.static(path.join(ROOT, 'node_modules/@sparkjsdev/spark/dist'), { maxAge: '7d' }));
   app.use('/tours', express.static(path.join(ROOT, 'public/tours'), { maxAge: '1d' }));
+  // Private tour files (KWELI_PRIVATE_TOURS, local store): only through a signed link, on the company's own host.
+  app.get('/media/private/:tenant/:file', (req, res) => {
+    const file = req.tenant?.id === req.params.tenant ? media.checkSigned(req.params.tenant, req.params.file, req.query.exp, req.query.sig) : null;
+    if (!file) return res.status(403).type('text').send('This link has expired. Open the walk-through again.');
+    res.set('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.set('Cache-Control', 'private, max-age=1800');
+    res.type(media.CONTENT_TYPE[req.params.file.split('.').pop()] || 'application/octet-stream');
+    res.sendFile(file, { dotfiles: 'allow' }, (e) => e && !res.headersSent && res.status(404).type('text').send('Not found'));
+  });
   // Locally stored media, only on the company's own host. Served so a file can never run as a page.
   app.get('/media/:tenant/:file', (req, res) => {
     const file = req.tenant?.id === req.params.tenant ? media.localFile(req.params.tenant, req.params.file) : null;
