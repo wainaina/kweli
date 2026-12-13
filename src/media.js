@@ -124,6 +124,9 @@ export function ownsUrl(tenantId, url) {
   return m[1] === undefined ? true : store() === 's3' && m[1] === String(process.env.S3_PUBLIC_URL || '').replace(/\/$/, '');
 }
 
+/** A photo of this company's: its own stored JPEG, PNG or WebP (not a logo SVG, not a 3D scan). */
+export const ownsPhoto = (tenantId, url) => ownsUrl(tenantId, url) && /\.(jpg|png|webp)$/.test(String(url));
+
 /** Local store: the path of a file to serve, or null. */
 export function localFile(tenantId, file) {
   if (!/^[0-9a-f]{32}\.(png|jpg|webp|svg|sog)$/.test(file) || !/^[a-z0-9-]+$/.test(tenantId)) return null;

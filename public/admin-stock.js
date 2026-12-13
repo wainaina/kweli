@@ -114,8 +114,10 @@ function projectView(p) {
         ${lets ? `<td>${own && ['available', 'not_for_sale'].includes(u.status) && !u.in_deal ? `<input class="stk-num" data-f="rent_monthly" type="number" min="0" value="${u.rent_monthly ?? ''}" placeholder="—" aria-label="Rent of ${esc(u.number)}">` : esc(u.rent_monthly == null ? '—' : kes(u.rent_monthly))}</td>` : ''}
         <td><span class="badge b-${esc(u.status)}">${esc(UNIT[u.status] || u.status)}</span>${u.in_deal ? ' <span class="xs muted">sale under way</span>' : ''}</td>
         <td>${own ? `<input data-f="title_no" value="${esc(u.title_no)}" style="width:9rem" aria-label="Title number of ${esc(u.number)}">` : esc(u.title_no)}</td>
-        ${own ? `<td>${!u.in_deal && u.status === 'available' ? '<button class="btn btn-ghost btn-sm" data-off>Take off sale</button>' : !u.in_deal && u.status === 'not_for_sale' ? '<button class="btn btn-ghost btn-sm" data-on>Put on sale</button>' : ''}</td>` : ''}
+        ${own ? `<td style="white-space:nowrap"><button class="btn btn-ghost btn-sm" data-photos>Photos${u.photos?.length ? ` (${u.photos.length})` : ''}</button>
+          ${!u.in_deal && u.status === 'available' ? '<button class="btn btn-ghost btn-sm" data-off>Take off sale</button>' : !u.in_deal && u.status === 'not_for_sale' ? '<button class="btn btn-ghost btn-sm" data-on>Put on sale</button>' : ''}</td>` : ''}
       </tr>`).join('') || `<tr><td colspan="8" class="muted">No units match.</td></tr>`}</tbody></table></div>
+      <div id="stk-photos"></div>
       ${own ? `<details style="margin-top:.8rem"><summary class="small"><b>Load a price list from a CSV</b></summary>
         <p class="small muted">Download the price list, change prices in Excel or Google Sheets, save as CSV and load it here. Units are matched by number. You see every change before it is made.</p>
         <input type="file" id="stk-file" accept=".csv,text/csv"><div id="stk-import"></div></details>` : ''}
@@ -191,6 +193,7 @@ function projectView(p) {
       };
     } catch (err) { toast(err.message, 'error'); }
   };
+  ctx.body.querySelectorAll('[data-photos]').forEach((b) => (b.onclick = () => photoEditor(p, p.units.find((u) => u.id === b.closest('tr').dataset.unit))));
   $('stk-file').onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -307,4 +310,65 @@ function newProjectForm() {
       };
     } catch (err) { $('np-msg').textContent = err.message; }
   };
+}
+
+// ---------- a unit's photos ----------
+/** A photo at most 2048 px on its long side, as a JPEG: phones take 12 MP photos, and a listing doesn't need them. */
+async function shrinkPhoto(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 2048 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * k);
+  canvas.height = Math.round(bmp.height * k);
+  const g = canvas.getContext('2d');
+  // JPEG has no transparency: a PNG's clear parts would come out black.
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  return new Promise((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error(`${file.name} could not be read`))), 'image/jpeg', 0.85));
+}
+
+function photoEditor(p, u) {
+  const list = (u.photos || []).map((x) => ({ ...x }));
+  const box = $('stk-photos');
+  const draw = () => {
+    box.innerHTML = `<div class="card card-quiet" style="margin-top:.8rem"><div class="spread"><b>Photos of ${esc(u.number)}</b><span class="xs muted">${list.length} of 20 · the first is the cover</span></div>
+      <div class="stk-photos">${list.map((x, i) => `<figure data-i="${i}"><img src="${esc(x.url)}" alt="">
+        <input data-cap value="${esc(x.caption)}" placeholder="Caption, e.g. Kitchen" maxlength="120" aria-label="Caption of photo ${i + 1}">
+        <div class="row" style="gap:.2rem">${i ? '<button type="button" class="btn btn-ghost btn-sm" data-up aria-label="Move earlier">←</button>' : ''}
+          <button type="button" class="btn btn-ghost btn-sm" data-rm aria-label="Remove photo ${i + 1}">Remove</button></div></figure>`).join('') || '<p class="small muted">No photos yet.</p>'}</div>
+      <div class="row" style="gap:.4rem;margin-top:.6rem"><label class="btn btn-ghost btn-sm">Add photos<input type="file" id="ph-add" accept="image/jpeg,image/png,image/webp" multiple hidden></label>
+        <button type="button" class="btn btn-sm" id="ph-save">Save the photos</button><button type="button" class="btn btn-ghost btn-sm" id="ph-close">Close</button><span id="ph-msg" class="small"></span></div></div>`;
+    box.querySelectorAll('figure').forEach((fig) => {
+      const i = Number(fig.dataset.i);
+      fig.querySelector('[data-cap]').oninput = (e) => (list[i].caption = e.target.value);
+      fig.querySelector('[data-rm]').onclick = () => (list.splice(i, 1), draw());
+      const up = fig.querySelector('[data-up]');
+      if (up) up.onclick = () => ([list[i - 1], list[i]] = [list[i], list[i - 1]], draw());
+    });
+    $('ph-add').onchange = async (e) => {
+      const files = [...e.target.files].slice(0, 20 - list.length);
+      for (const [n, f] of files.entries()) {
+        $('ph-msg').textContent = `Uploading ${n + 1} of ${files.length}…`;
+        try {
+          const blob = await shrinkPhoto(f);
+          const res = await fetch('/api/admin/media', { method: 'POST', headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${ctx.token()}` }, body: blob });
+          const out = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(out.error || `Upload failed (${res.status})`);
+          if (!list.some((x) => x.url === out.url)) list.push({ url: out.url, caption: '' });
+        } catch (err) { toast(`${f.name}: ${err.message}`, 'error'); }
+      }
+      draw();
+    };
+    $('ph-close').onclick = () => (box.innerHTML = '');
+    $('ph-save').onclick = async () => {
+      try {
+        await call(`/api/admin/units/${encodeURIComponent(u.id)}`, { method: 'PATCH', body: { photos: list } });
+        toast('Photos saved', 'ok');
+        renderStock(ctx, p.id);
+      } catch (err) { toast(err.message, 'error'); }
+    };
+  };
+  draw();
+  box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }

@@ -444,12 +444,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     await captures.ensureBuiltins(req.tenant.id);
     // A listing's walk-through shows only once it is published; tour_kind says which viewer it opens.
     const plots = (await db.all(
-      `SELECT pl.id, pl.number, pl.size_label, pl.area_m2, pl.price, pl.rent_monthly, pl.nightly_rate, pl.property_type, pl.polygon, pl.frontage, pl.status,
+      `SELECT pl.id, pl.number, pl.size_label, pl.area_m2, pl.price, pl.rent_monthly, pl.nightly_rate, pl.property_type, pl.polygon, pl.frontage, pl.status, pl.photos,
          pl.floor, pl.unit_type, pl.aspect, (pl.title_no <> '') AS has_title, CASE WHEN c.id IS NULL THEN '' ELSE pl.tour END AS tour, COALESCE(c.kind, '') AS tour_kind
        FROM plots pl LEFT JOIN captures c ON c.tenant_id = pl.tenant_id AND c.id = pl.tour AND c.status = 'published'
        WHERE pl.tenant_id = ? AND pl.project_id = ? ORDER BY pl.number`,
       [req.tenant.id, p.id],
-    )).map((x) => ({ ...x, polygon: JSON.parse(x.polygon), status: x.status === 'held' ? 'reserved' : x.status }));
+    )).map((x) => ({ ...x, polygon: JSON.parse(x.polygon), photos: JSON.parse(x.photos || '[]'), status: x.status === 'held' ? 'reserved' : x.status }));
     // Who sells a single listing and which agent has it are for staff only.
     const { seller, agent_id, ...pub } = p;
     return { ...pub, plots };
@@ -461,7 +461,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     const p = await sales.getProject(db, req.tenant.id, u.project_id);
     return {
       id: u.id, number: u.number, size_label: u.size_label, area_m2: u.area_m2, price: u.price, frontage: u.frontage, floor: u.floor,
-      unit_type: u.unit_type, aspect: u.aspect, tour: u.tour, status: u.status === 'held' ? 'reserved' : u.status,
+      unit_type: u.unit_type, aspect: u.aspect, tour: u.tour, status: u.status === 'held' ? 'reserved' : u.status, photos: JSON.parse(u.photos || '[]'),
       project: { id: p.id, name: p.name, location: p.location, kind: p.kind, deposit_pct: p.deposit_pct, booking_fee: p.booking_fee, completion: p.completion },
     };
   }));
@@ -1029,6 +1029,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.delete('/api/admin/media/:file', wrap(async (req) => {
     if (req.user.role !== 'owner') throw new sales.SalesError('Only an owner can do that', 403);
     const key = `${req.tenant.id}/${req.params.file}`;
+    const using = await db.get('SELECT number FROM plots WHERE tenant_id = ? AND photos LIKE ? LIMIT 1', [req.tenant.id, `%${key}"%`]);
+    if (using) throw new sales.SalesError(`Unit ${using.number} shows this photo: remove it there first`);
     const r = await media.remove(req.tenant.id, key);
     await audit.fromReq(req, 'media.delete', key);
     return r;
