@@ -1029,6 +1029,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.delete('/api/admin/media/:file', wrap(async (req) => {
     if (req.user.role !== 'owner') throw new sales.SalesError('Only an owner can do that', 403);
     const key = `${req.tenant.id}/${req.params.file}`;
+    const using = await db.get('SELECT number FROM plots WHERE tenant_id = ? AND photos LIKE ? LIMIT 1', [req.tenant.id, `%${key}"%`]);
+    if (using) throw new sales.SalesError(`Unit ${using.number} shows this photo: remove it there first`);
     const r = await media.remove(req.tenant.id, key);
     await audit.fromReq(req, 'media.delete', key);
     return r;

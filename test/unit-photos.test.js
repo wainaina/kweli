@@ -72,4 +72,18 @@ test('Clik gets the photos as listing media only when the site is public', async
   ]);
   const local = feedItem(plot, proj, { url: 'http://mlima.localhost:4300', public: false }, { live: false });
   assert.equal(local.media, undefined);
+  // A bucket on plain http is skipped: Clik only fetches over https.
+  const http = feedItem({ ...plot, photos: JSON.stringify([{ url: 'http://bucket.example.com/mlima/y.jpg' }]) }, proj, { url: 'https://homes.example.co.ke', public: true }, { live: true });
+  assert.deepEqual(http.media.filter((m) => m.kind === 'photo'), []);
+});
+
+test('a photo a unit shows can\'t be deleted until it is taken off', async () => {
+  const url = (await upload(MLI, own)).body.url;
+  await patch({ photos: [{ url }] });
+  const file = url.split('/').pop();
+  const del = await h.request(MLI, 'DELETE', `/api/admin/media/${file}`, { token: own });
+  assert.equal(del.status, 400);
+  assert.match(del.body.error, new RegExp(`Unit ${unit.number}`));
+  await patch({ photos: [] });
+  assert.equal((await h.request(MLI, 'DELETE', `/api/admin/media/${file}`, { token: own })).status, 200);
 });

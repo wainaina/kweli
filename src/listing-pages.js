@@ -63,7 +63,8 @@ export async function listing(tenantId, projectId, unitNumber) {
   const tm = tour ? JSON.parse(tour.manifest || '{}') : null;
   const tourPicture = tm ? tm.preview || tm.rooms?.[0]?.file || '' : '';
 
-  const firstPhoto = plots.find((x) => x.photos.length)?.photos[0].url || '';
+  // A project's picture: a photo of a unit still on offer if there is one, else of any unit.
+  const firstPhoto = (avail.find((x) => x.photos.length) || plots.find((x) => x.photos.length))?.photos[0].url || '';
   let price;
   let facts;
   if (unit) {
@@ -88,7 +89,8 @@ export async function listing(tenantId, projectId, unitNumber) {
   const description = clip(str(unit ? `${price} · ${facts.join(' · ')}. ${p.description}` : share.summary || `${price} · ${place}. ${p.description}`, 400), 200);
   // The card is made in the staff portal from these words; when they change it is out of date and not used.
   const card = { title: unit ? unitName(p, unit) : share.headline || p.name, project: p.name, place, price, facts: facts.slice(0, 3) };
-  const cardKey = crypto.createHash('sha256').update(JSON.stringify([card, share.photo || '', tourPicture, look])).digest('hex').slice(0, 16);
+  // The card is drawn on the picture the page uses, so a new cover photo makes it out of date too.
+  const cardKey = crypto.createHash('sha256').update(JSON.stringify([card, share.photo || firstPhoto || tourPicture, look])).digest('hex').slice(0, 16);
   return {
     project: p, unit, plots, avail, forSale, share, title, place, price, facts, description, card,
     priceKes: unit ? (unit.status === 'available' && unit.rent_monthly == null && unit.nightly_rate == null ? unit.price : null) : forSale.length ? lowest(forSale, 'price') : null,

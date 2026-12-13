@@ -320,7 +320,11 @@ async function shrinkPhoto(file) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(bmp.width * k);
   canvas.height = Math.round(bmp.height * k);
-  canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  const g = canvas.getContext('2d');
+  // JPEG has no transparency: a PNG's clear parts would come out black.
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
   return new Promise((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error(`${file.name} could not be read`))), 'image/jpeg', 0.85));
 }
 
