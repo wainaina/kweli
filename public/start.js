@@ -32,12 +32,30 @@ const bind = (form, obj) => form.querySelectorAll('[name]').forEach((el) => {
   el.addEventListener('change', set);
 });
 
+// ---------- the plan: the free trial and the prices ----------
+let offer = null;
+async function planPanel() {
+  try { offer ||= await api('/api/platform/plans'); } catch { return; }
+  const el = $('planpanel');
+  if (!el) return;
+  const n = (v) => Number(v).toLocaleString('en-KE');
+  el.innerHTML = `<b>Your plan</b>
+    <p class="small" style="margin:.3rem 0 .6rem">${esc(offer.trial.note || `Free for ${offer.trial.projects} project for ${offer.trial.days} days, for companies Clik has verified.`)}</p>
+    <div class="row" style="gap:.6rem;flex-wrap:wrap">${offer.plans.map((p) => `<div class="card card-quiet small" style="flex:1;min-width:150px">
+      <b>${esc(p.name)}</b><div>${esc(offer.currency)} ${esc(n(p.price_monthly))} a month</div>
+      <div class="muted xs">${p.limits.projects == null ? 'Any number of' : esc(n(p.limits.projects))} projects · ${esc(n(p.limits.listings))} listings on offer · ${esc(n(p.limits.staff))} staff</div></div>`).join('')}</div>
+    <p class="xs muted" style="margin:.5rem 0 0">Nothing to pay now. Connect your business to Clik after sign-up; once Clik has verified it, your trial starts and your site can go live.</p>`;
+  el.hidden = false;
+}
+
 // ---------- 1. company ----------
 function company() {
+  planPanel();
   const c = state.company;
   const o = state.owner;
   $('body').innerHTML = `
     <h2>Your company</h2>
+    <div id="planpanel" class="card" style="margin-bottom:1rem" hidden></div>
     <form id="f">
       <div class="grid2">
         <div><label>Company name</label><input name="name" required value="${esc(c.name)}" placeholder="e.g. Baraka Land (test)" /></div>

@@ -244,6 +244,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     return { tenant: r.tenant, site, admin: `${site}/admin.html#handoff=${r.handoff}`, listings: r.listings };
   }));
   // The wizard's site map: find a place by name (or pasted coordinates), and name the place under the pin.
+  // The sign-up page's plan step: the free trial in plain words and each plan's price (config/plans.json).
+  app.get('/api/platform/plans', (req, res) => res.json(billing.offer()));
   app.get('/api/platform/geocode', limit('geocode', 30, 60000), wrap((req) => geocode.search(req.query.q)));
   app.get('/api/platform/reverse', limit('geocode', 30, 60000), wrap((req) => geocode.reverse(req.query.lon, req.query.lat)));
   // For the TLS proxy in front of Kweli (Caddy on_demand_tls `ask`): certificates only for verified domains.
@@ -825,7 +827,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Clik (staff): sync listings, see connected customers, offer a deal, and chat on it.
   app.post('/api/admin/clik/sync', wrap(async (req) => {
     const r = await clik.syncChanged(req.tenant.id, { all: true });
-    if (r?.error) throw new sales.SalesError(r.error, 502);
+    if (r?.error) throw new sales.SalesError(r.error, r.unverified ? 409 : 502);
     return r;
   }));
   app.get('/api/admin/clik/listings', wrap((req) => clik.syncStatus(req.tenant)));

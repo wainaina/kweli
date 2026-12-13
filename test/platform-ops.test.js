@@ -191,6 +191,9 @@ test('billing: trial, invoice, suspension for an overdue invoice, staff can stil
   assert.equal((await signUp('baraka-bill')).status, 200);
   const host = 'baraka-bill.localhost';
   const tok = await h.login(host, 'owner@baraka-bill.test', owner.password);
+  // Not on trial (and not billed) until Clik verifies the business.
+  assert.equal((await h.request(host, 'GET', '/api/admin/billing', { token: tok })).body.state, 'pending');
+  assert.equal(await billing.markVerified('baraka-bill'), true);
   let b = (await h.request(host, 'GET', '/api/admin/billing', { token: tok })).body;
   assert.equal(b.state, 'trial');
   assert.equal(b.plan, 'growth');
@@ -253,6 +256,8 @@ test('billing: made active by hand before any invoice is still billed; voiding t
   const billing = await import('../src/billing.js');
   assert.equal((await signUp('baraka-void')).status, 200);
   const actor = { kind: 'super', name: 'super-admin' };
+  await assert.rejects(billing.setState('baraka-void', { state: 'active' }, actor), /not verified/, 'not before Clik verifies the business');
+  await billing.markVerified('baraka-void');
   await billing.setState('baraka-void', { state: 'active' }, actor);
   const now = new Date();
   const r = await billing.run(now);
@@ -288,6 +293,7 @@ test('billing: a first project bigger than the plan is refused at sign-up; plans
     config.plans.growth.limits.listings = old;
   }
   // Super-admin: extend the trial, or switch plan.
+  await (await import('../src/billing.js')).markVerified('baraka-big');
   const s = await h.request(P, 'POST', '/api/super/tenants/baraka-big/billing', { token: SUPER, body: { plan: 'scale', state: 'trial', trialDays: 30 } });
   assert.equal(s.status, 200, JSON.stringify(s.body));
   assert.equal(s.body.plan, 'scale');

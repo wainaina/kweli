@@ -374,9 +374,11 @@ export async function signUp(input = {}) {
   const built = input.project ? buildProject(input.project) : null;
   return db.tx(async (q) => {
     const id = await createTenant(q, { id: company.slug, name: company.name, brand });
+    // Not billed and not on trial until Clik verifies the business; meanwhile it can set up one project.
+    await q.run("UPDATE tenants SET billing_state = 'pending', kyb_verified = false WHERE id = ?", [id]);
     const userId = await addStaff(q, id, { email, name: owner.name, role: 'owner', password: owner.password });
     if (built) {
-      // A new company starts a free trial of the default plan; its first project must fit that plan.
+      // A new company's first project must fit the default plan (and the trial's one project).
       await billing.check(id, 'listings', built.plots.length, q);
       built.project.agent_id = built.project.single ? userId : null;   // the owner looks after their first listing
       await insertProject(q, id, built.project);

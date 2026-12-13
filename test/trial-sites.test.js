@@ -68,6 +68,11 @@ test('once paid and its DNS record exists, the super-admin moves a company to it
   const auth = { Authorization: `Bearer ${SUPER}` };
   const row = (await h.request(P, 'GET', '/api/super/tenants', { headers: auth })).body.find((r) => r.id === 'baraka');
   assert.equal(row.subdomain_live, false);
+  // Not before Clik has verified the business.
+  const early = await h.request(P, 'POST', '/api/super/tenants/baraka/subdomain', { headers: auth, body: { live: true } });
+  assert.equal(early.status, 400);
+  assert.match(early.body.error, /not verified/);
+  await (await import('../src/billing.js')).markVerified('baraka');
   const on = await h.request(P, 'POST', '/api/super/tenants/baraka/subdomain', { headers: auth, body: { live: true } });
   assert.equal(on.status, 200, JSON.stringify(on.body));
   assert.equal((await h.request('baraka.kweli.example.com', 'GET', '/api/brand')).body.companyName, 'Baraka Land (test)');

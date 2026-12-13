@@ -1000,7 +1000,8 @@ async function renderDomains() {
 const LIMIT_WORDS = { projects: 'Projects', listings: 'Listings', staff: 'Team members', media_mb: 'Photos and files (MB)', custom_domains: 'Own domains' };
 async function renderPlan() {
   const b = await call('/api/admin/billing');
-  const state = b.state === 'trial' ? `Free trial until ${date(b.trialEndsAt)}` : b.state === 'comp' ? 'Complimentary' : 'Active';
+  const state = b.state === 'pending' ? `Waiting for Clik to verify your business: your free trial (${b.trial?.projects ?? 1} project, until your first sale on Clik or ${b.trial?.days ?? 90} days) starts then`
+    : b.state === 'trial' ? `Free trial until ${date(b.trialEndsAt)} or your first sale on Clik, whichever comes first` : b.state === 'comp' ? 'Complimentary' : 'Active';
   $('tabbody').innerHTML = `<div class="settings-grid">
     <section class="card">
       <h3>${esc(b.planName)} plan</h3>

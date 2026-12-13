@@ -63,6 +63,8 @@ export async function siteOrigin(tenantId) {
 
 /** The super-admin switches a paid company to its own subdomain once its DNS record (and certificate) exist. */
 export async function setSubdomainLive(id, live) {
+  const t = await db.get('SELECT kyb_verified, billing_state FROM tenants WHERE id = ?', [id]);
+  if (live && t && !t.kyb_verified && t.billing_state !== 'comp') throw new SalesError('Clik has not verified this business yet: it goes live once it is verified');
   const r = await db.get('UPDATE tenants SET subdomain_live = ? WHERE id = ? RETURNING id, subdomain_live', [Boolean(live), id]);
   if (!r) throw new SalesError('Tenant not found', 404);
   return r;

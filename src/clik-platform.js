@@ -19,6 +19,7 @@ import { db } from './db.js';
 import * as secrets from './secrets.js';
 import { baseUrl } from './clik.js';
 import { SalesError } from './sales.js';
+import * as billing from './billing.js';
 
 const platformKey = () => String(process.env.CLIK_PLATFORM_KEY || '');
 export const GRANTABLE = ['listings:read', 'listings:write', 'deals:read', 'deals:write', 'chat:read', 'chat:write', 'customers:connect', 'customers:read'];
@@ -177,6 +178,8 @@ export async function refreshBusiness(tenant) {
   if (!w) return b;
   // Disconnected on Clik's side (Clik sends no event for it): the stored key is dead, so drop it.
   if (b.status === 'revoked') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', oidc_client_id = '', oidc_redirects = '[]' WHERE id = ?", [tenant.id]);
+  // Clik verified the business (KYB): it may publish, and its free trial starts (once; never taken back here).
+  if (b.verified === true) await billing.markVerified(tenant.id);
   return b;
 }
 

@@ -89,6 +89,9 @@ export async function setManualKey(tenant, key, { verify = true } = {}) {
   if (!KEY.test(key)) throw new SalesError('A Clik API key starts with clik_test_ or clik_live_');
   const sealed = secrets.seal(tenant.id, key);
   const next = { ...tenant, clik_key_enc: sealed, clik_link: 'manual_key' };
+  // A live key pasted by a company Clik hasn't verified would never be checked (pasted keys carry no
+  // business link): connect through Clik instead, which verifies the business.
+  if (/^clik_live_/.test(key) && !(await verified(tenant.id))) throw new SalesError('Connect with Clik (not a pasted key) so Clik can verify your business first', 409);
   if (verify) {
     if (!baseUrl()) throw new SalesError('Clik is not set up on this Kweli server (CLIK_URL)', 503);
     await call(next, 'GET', '/api/v1/listings?limit=1');
@@ -175,12 +178,17 @@ const hashOf = (item) => crypto.createHash('sha256').update(JSON.stringify(item)
  * Send a tenant's plots and units to Clik (100 per request), then store each listing's Clik id and link.
  * By default only what changed since the last sync (a new plot, a price, a status); `all` sends everything.
  */
+const WAITING = 'Waiting for Clik to verify your business: your listings go live on Clik once it is verified.';
+const verified = async (tenantId) => Boolean(await db.get("SELECT 1 FROM tenants WHERE id = ? AND (kyb_verified OR billing_state = 'comp')", [tenantId]));
+
 export async function syncListings(tenant, { all = true } = {}) {
   const t = tenant.id;
   const projects = new Map((await db.all('SELECT * FROM projects WHERE tenant_id = ?', [t])).map((p) => [p.id, p]));
   const plots = await db.all('SELECT * FROM plots WHERE tenant_id = ? ORDER BY project_id, number', [t]);
   const site = await siteOrigin(t);
   const live = /^clik_live_/.test(keyFor(tenant) || '');
+  // Listings go live on Clik only once Clik has verified the business (test keys work for setting up).
+  if (live && !(await verified(t))) throw Object.assign(new SalesError(WAITING, 409), { unverified: true });
   const items = plots.map((p) => ({ plot: p, item: feedItem(p, projects.get(p.project_id), site, { live }) })).map((x) => ({ ...x, hash: hashOf(x.item) }));
   const due = all ? items : items.filter((x) => x.hash !== x.plot.clik_hash || x.plot.clik_sync !== 'synced');
   const counts = {};
@@ -242,6 +250,7 @@ export async function syncChanged(tenantId, { all = false } = {}) {
       if (Object.keys(r).length) console.log(`Clik (${tenantId}): listings synced`, r);
       return r;
     } catch (e) {
+      if (e.unverified) return { error: e.message, unverified: true }; // expected until Clik verifies: not logged
       console.error(`Clik (${tenantId}): sync failed:`, e.message);
       return { error: e.message };
     }
