@@ -11,7 +11,6 @@ import { loadCesium, newViewer, placeSearch, sitePin, dragOnMap } from './sitema
 
 const SNAP_PX = 10;
 
-/** rect road polygon (from the layout tool) → { line, width } along its long side. */
 /** The line made longer by d at both ends. */
 function extendEnds(xy, d) {
   if (xy.length < 2) return xy;
@@ -25,6 +24,7 @@ function extendEnds(xy, d) {
   return out;
 }
 
+/** rect road polygon (from the layout tool) → { line, width } along its long side. */
 export function roadFromRect(poly, pr) {
   const [a, b, c, d] = poly.map(pr.toXY);
   const mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];

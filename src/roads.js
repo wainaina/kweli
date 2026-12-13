@@ -71,9 +71,10 @@ export function surfaces(roads, pr) {
   return roads.flatMap((r) => bufferLine(r.line.map(pr.toXY), r.width).map((piece) => piece.map(pr.toLL)));
 }
 
-// Plot sides × road segments measured at most per request: about a third of a second (big estates with
-// simple roads fit easily; a request built to stall the server does not).
-const MAX_WORK = 5_000_000;
+// Plot sides × road segments measured at most per request. The reserve check and the frontage each go over
+// them once: together under 0.2 s at the cap. Big estates with simple roads fit easily (500 plots and roads
+// of 400 segments in all); a request built to stall the server does not.
+const MAX_WORK = 1_000_000;
 function checkWork(plots, roads) {
   const sides = plots.reduce((n, p) => n + p.polygon.length, 0);
   const segments = roads.reduce((n, r) => n + r.line.length - 1, 0);
