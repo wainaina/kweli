@@ -628,6 +628,11 @@ ALTER TABLE projects ADD COLUMN IF NOT EXISTS seller TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS photos TEXT NOT NULL DEFAULT '[]';
 -- The project's published 3D model (a capture of kind "model"), shown on its map instead of the drawn blocks.
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT '';
+-- Roads as drawn ([{ line, width, name, reserve, buildingLine }]; roads keeps the surfaces made from them),
+-- and the site entrance ([lon, lat] on the boundary, or '').
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS road_lines TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS entrance TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS geometry_edited BOOLEAN NOT NULL DEFAULT false;   -- roads or boundary changed by an owner after setup
 
 -- Tours: a free preview, and the full tour after a quick sign-in (per company: off | full | all; off until an owner turns it on).
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS tour_gate TEXT NOT NULL DEFAULT 'off';

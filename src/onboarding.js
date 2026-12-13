@@ -16,7 +16,8 @@ import { SalesError } from './sales.js';
 import { createTenant, addStaff, cleanBrand, cleanEmail, issueToken, validPassword, initials } from './tenants.js';
 import { apartmentLayout, insertProject, insertPlot } from './seed.js';
 import * as billing from './billing.js';
-import { projector, open as openRing, area, selfIntersects, findOverlaps, bufferLine } from '../public/shapes.js';
+import { projector, open as openRing, area, selfIntersects, findOverlaps } from '../public/shapes.js';
+import * as roadsMod from './roads.js';
 
 const ROAD = 9;
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
@@ -192,24 +193,27 @@ function drawn(s, input) {
     const names = clash.slice(0, 5).map(([a, b]) => `${plots[a].number} and ${plots[b].number}`).join(', ');
     throw new SalesError(`These plots overlap: ${names}${clash.length > 5 ? ` and ${clash.length - 5} more` : ''}. Move a corner so they only touch.`);
   }
-  const roads = [];
-  for (const [i, r] of (Array.isArray(input.roads) ? input.roads : []).slice(0, 100).entries()) {
-    const line = ptList(r?.line, `road ${i + 1}`, 2);
-    const width = num(r.width ?? ROAD, { min: 2, max: 60, label: `width of road ${i + 1}` });
-    for (const piece of bufferLine(line.map(pr.toXY), width)) roads.push(piece.map(pr.toLL));
-  }
+  // Roads keep their centre lines, names, reserves and building lines; plots must stay out of the reserves.
+  const roadLines = roadsMod.cleanRoads((Array.isArray(input.roads) ? input.roads : []).slice(0, roadsMod.MAX_ROADS), pr);
+  roadsMod.checkReserves(plots, roadLines, pr);
+  const roads = roadsMod.surfaces(roadLines, pr);
+  for (const p of plots) p.frontage ||= roadsMod.frontageOf(p.polygon, roadLines, pr);
   let boundary;
   if (input.boundary?.length) {
     boundary = openRing(ptList(input.boundary, 'the boundary', 3));
     if (selfIntersects(boundary.map(pr.toXY))) throw new SalesError('The boundary crosses itself');
+    roadsMod.nearSite(boundary, pr, 'the boundary');
   }
   const all = [...plots.flatMap((p) => p.polygon), ...roads.flat(), ...(boundary || [])];
   const lons = all.map((p) => p[0]);
   const lats = all.map((p) => p[1]);
   const pad = 0.00002;
   const [w, e, so, no] = [Math.min(...lons) - pad, Math.max(...lons) + pad, Math.min(...lats) - pad, Math.max(...lats) + pad];
+  boundary ||= [[w, so], [e, so], [e, no], [w, no]];
+  // The gate goes on the boundary as drawn, or on the box around everything when none was drawn.
+  const entrance = roadsMod.cleanEntrance(input.entrance, boundary, pr);
   for (const p of plots) delete p.xy;
-  return { plots, roads, boundary: boundary || [[w, so], [e, so], [e, no], [w, no]], center: [(w + e) / 2, (so + no) / 2] };
+  return { plots, roads, roadLines, entrance, boundary, center: [(w + e) / 2, (so + no) / 2] };
 }
 
 /**
@@ -347,7 +351,7 @@ export function buildProject(input = {}) {
       p.unit_type ||= fallback[0].toUpperCase() + fallback.slice(1);
     }
     return {
-      project: { id, ...s, kind, center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, building: { height: kind === 'houses' ? 6.5 : 4.5 },
+      project: { id, ...s, kind, center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, road_lines: l.roadLines, entrance: l.entrance, building: { height: kind === 'houses' ? 6.5 : 4.5 },
         ...landTerms(input), deposit_pct: num(input.deposit_pct ?? 10, { min: 0, max: 100, int: true, label: 'deposit %' }), plans: [0, 12],
         title_days: '60 days', completion: str(input.completion, 60) || 'Ready to move in' },
       plots: l.plots,
@@ -357,7 +361,7 @@ export function buildProject(input = {}) {
     p.property_type = '';
     p.rent_monthly = p.nightly_rate = null; // land is sold, not let
   }
-  return { project: { id, ...s, kind: 'land', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, ...landTerms(input) }, plots: l.plots };
+  return { project: { id, ...s, kind: 'land', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, road_lines: l.roadLines, entrance: l.entrance, ...landTerms(input) }, plots: l.plots };
 }
 
 /** Create the tenant, its owner, its brand and its first project in one transaction. */

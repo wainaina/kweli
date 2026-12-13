@@ -22,6 +22,7 @@ import * as captureJobs from './capture-jobs.js';
 import * as compute from './compute.js';
 import * as listings from './listing-pages.js';
 import * as inventory from './inventory.js';
+import * as roads from './roads.js';
 import * as reports from './reports.js';
 import * as documents from './documents.js';
 import * as messages from './messages.js';
@@ -452,7 +453,9 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       [req.tenant.id, p.id],
     )).map((x) => ({ ...x, polygon: JSON.parse(x.polygon), photos: JSON.parse(x.photos || '[]'), status: x.status === 'held' ? 'reserved' : x.status }));
     // Who sells a single listing and which agent has it are for staff only.
-    const { seller, agent_id, model, ...pub } = p;
+    const { seller, agent_id, model, road_lines, entrance, ...pub } = p;
+    pub.roadLines = roads.linesOf(p).map(({ line, width, name, reserve, buildingLine }) => ({ line, width, name, reserve, buildingLine }));
+    pub.entrance = roads.entranceOf(p);
     // The project's published 3D model: the full one, or its light copy (or none) behind a gated sign-in.
     let siteModel = null;
     if (model) {
@@ -874,6 +877,13 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     ownerOnly(req);
     const r = await inventory.updateProject(req.tenant.id, req.params.id, req.body || {});
     if (Object.keys(r.changed).length) await audit.fromReq(req, 'project.update', req.params.id, r.changed);
+    return r;
+  }));
+  // Roads, boundary and entrance after setup (plots stay as they are).
+  app.put('/api/admin/projects/:id/roads', wrap(async (req) => {
+    ownerOnly(req);
+    const r = await roads.updateRoads(req.tenant.id, req.params.id, req.body || {});
+    await audit.fromReq(req, 'project.roads', req.params.id, r);
     return r;
   }));
   app.patch('/api/admin/units/:id', wrap(async (req) => {

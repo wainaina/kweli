@@ -143,8 +143,10 @@ export function bufferLine(xy, width) {
     if (len < EPS) continue;
     const [ux, uy] = [(x2 - x1) / len, (y2 - y1) / len];
     const [nx, ny] = [-uy * h, ux * h];
-    // Stretch each piece by half the width at both ends so bends have no gaps.
-    const [ax, ay, bx, by] = [x1 - ux * h, y1 - uy * h, x2 + ux * h, y2 + uy * h];
+    // Stretch each piece by half the width where it meets the next, so bends have no gaps; a road's own ends stay
+    // square at its end points (inside its reserve, which is measured from the centre line).
+    const s0 = i > 0 ? h : 0, s1 = i < xy.length - 2 ? h : 0;
+    const [ax, ay, bx, by] = [x1 - ux * s0, y1 - uy * s0, x2 + ux * s1, y2 + uy * s1];
     out.push([[ax + nx, ay + ny], [bx + nx, by + ny], [bx - nx, by - ny], [ax - nx, ay - ny]]);
   }
   return out;
@@ -206,3 +208,77 @@ export const insertCorner = (xy, i) => {
 
 /** Remove corner i (a shape keeps at least 3). */
 export const removeCorner = (xy, i) => (xy.length > 3 ? xy.filter((_, k) => k !== i) : xy);
+
+// ---------- roads: reserves and frontage (local metres) ----------
+/** Distance from p to the segment a–b, unsigned. */
+export function segmentDistance(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const L2 = dx * dx + dy * dy;
+  const t = L2 < EPS ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2));
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+/** How far a plot (closed ring) is from a road's centre line (open polyline): 0 if the line enters it. */
+export function ringLineDistance(xy, line) {
+  let d = Infinity;
+  for (let i = 0; i < line.length - 1; i++) {
+    for (let j = 0; j < xy.length; j++) {
+      const a = xy[j], b = xy[(j + 1) % xy.length];
+      if (segmentsCross(line[i], line[i + 1], a, b)) return 0;
+      d = Math.min(d, segmentDistance(a, line[i], line[i + 1]), segmentDistance(line[i], a, b), segmentDistance(line[i + 1], a, b));
+    }
+  }
+  if (line.some((p) => inside(p, xy))) return 0;
+  return d;
+}
+
+/** The nearest point on a closed ring to p, and how far it is: { point, distance, side }. */
+export function nearestOnRing(p, xy) {
+  let best = { point: xy[0], distance: Infinity, side: 0 };
+  for (let i = 0; i < xy.length; i++) {
+    const a = xy[i], b = xy[(i + 1) % xy.length];
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const L2 = dx * dx + dy * dy;
+    const t = L2 < EPS ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2));
+    const q = [a[0] + t * dx, a[1] + t * dy];
+    const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+    if (d < best.distance) best = { point: q, distance: d, side: i };
+  }
+  return best;
+}
+
+/**
+ * Roads a plot cuts into: its outline comes nearer a road's centre line than half the road reserve.
+ * plots and roads in local metres: plots [[x, y]…], roads [{ line, reserve }]. Returns [[plotIndex, roadIndex]].
+ */
+const bbox = (pts, pad = 0) => {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of pts) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  return [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
+};
+const apart = (a, b) => a[2] < b[0] || b[2] < a[0] || a[3] < b[1] || b[3] < a[1];
+
+export function reserveClashes(plots, roads) {
+  const out = [];
+  // Only pairs whose boxes (the road's widened by half its reserve) touch are measured: big estates stay quick.
+  const rb = roads.map((r) => bbox(r.line, r.reserve / 2));
+  plots.forEach((xy, i) => {
+    const pb = bbox(xy);
+    roads.forEach((r, j) => {
+      if (!apart(pb, rb[j]) && ringLineDistance(xy, r.line) < r.reserve / 2 - TOL) out.push([i, j]);
+    });
+  });
+  return out;
+}
+
+/** The road a plot faces: the nearest within `near` metres of its reserve edge, or null. { index, distance } */
+export function facingRoad(xy, roads, near = 3) {
+  let best = null;
+  const pb = bbox(xy);
+  roads.forEach((r, j) => {
+    if (apart(pb, bbox(r.line, r.reserve / 2 + near))) return;
+    const d = ringLineDistance(xy, r.line) - r.reserve / 2;
+    if (d <= near && (!best || d < best.distance)) best = { index: j, distance: d };
+  });
+  return best;
+}
