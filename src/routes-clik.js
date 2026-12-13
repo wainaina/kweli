@@ -14,11 +14,8 @@ import { syncDeal } from './clik-webhooks.js';
 import { check as clikCheck } from './clik-check.js';
 import { SalesError, logEvent } from './sales.js';
 
-const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
-const COOKIE = 'kweli_buyer';
-const BUYER_DAYS = 14;
+import { COOKIE, sha, cookies, startSession, sessionOf } from './buyer-auth.js';
 
-const cookies = (req) => Object.fromEntries(String(req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((x) => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 
 /** The company's link to Clik, as one of: not_connected | waiting | connected | suspended | revoked. */
 export function linkState(t) {
@@ -236,10 +233,8 @@ export function mountClik(app, { wrap, limit, origin }) {
         await db.run("UPDATE customers SET clik_customer = ?, name = CASE WHEN ? <> '' THEN ? ELSE name END, email = CASE WHEN ? <> '' THEN ? ELSE email END WHERE tenant_id = ? AND id = ?",
           [c.sub, c.name, c.name.slice(0, 120), c.email, c.email.slice(0, 200), req.tenant.id, cust.id]);
       }
-      const token = crypto.randomBytes(24).toString('base64url');
-      await db.run(`INSERT INTO buyer_sessions (token_hash, tenant_id, customer_id, clik_customer, expires_at) VALUES (?, ?, ?, ?, now() + make_interval(days => ?::int))`,
-        [sha(token), req.tenant.id, cust.id, c.sub, BUYER_DAYS]);
-      res.setHeader('Set-Cookie', `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${BUYER_DAYS * 86400}${req.secure ? '; Secure' : ''}`);
+      await db.run('UPDATE customers SET phone_verified_at = COALESCE(phone_verified_at, now()) WHERE tenant_id = ? AND id = ?', [req.tenant.id, cust.id]);
+      await startSession(req, res, { customerId: cust.id, clikCustomer: c.sub });
       return res.redirect(303, r.returnTo || '/account.html');
     } catch (e) {
       return res.redirect(303, `${purpose === 'staff' ? '/admin.html' : '/account.html'}#error=${encodeURIComponent(e.message)}`);
@@ -253,12 +248,10 @@ export function mountClik(app, { wrap, limit, origin }) {
     next();
   });
   async function buyer(req) {
-    const token = cookies(req)[COOKIE];
-    if (!token) throw new SalesError('Please sign in', 401);
-    const s = await db.get('SELECT * FROM buyer_sessions WHERE token_hash = ? AND tenant_id = ? AND expires_at > now()', [sha(token), req.tenant.id]);
-    if (!s) throw new SalesError('Please sign in again', 401);
-    const ids = (await db.all("SELECT id FROM customers WHERE tenant_id = ? AND (clik_customer = ? OR phone = ?)", [req.tenant.id, s.clik_customer, `clik:${s.clik_customer}`])).map((r) => r.id);
-    return { session: s, customerIds: ids.length ? ids : [s.customer_id] };
+    if (!cookies(req)[COOKIE]) throw new SalesError('Please sign in', 401);
+    const b = await sessionOf(req);
+    if (!b) throw new SalesError('Please sign in again', 401);
+    return b;
   }
   const buyerDeals = async (req, b) => db.all(
     `SELECT d.*, p.name AS project, p.location, p.kind, pl.number AS plot_number, pl.unit_type, pl.property_type, pl.rent_monthly, pl.nightly_rate, pl.tour
@@ -307,6 +300,33 @@ export function mountClik(app, { wrap, limit, origin }) {
     await logEvent(db, req.tenant.id, d.id, 'support', `[${topic}] ${text}`);
     await clikDeals.notify(db, { tenantId: req.tenant.id, audience: 'staff', dealId: d.id, customerId: d.customer_id, kind: 'support', title: `Help asked on ${d.plot_number || d.ref} (${topic})`, body: text });
     return { ok: true };
+  }));
+
+  // Homes the buyer saved (from a walk-through or the map), on their account page.
+  app.get('/api/me/saved', limit('me', 60, 60000), wrap(async (req) => {
+    const b = await buyer(req);
+    return db.all(`SELECT pl.id, pl.number, pl.unit_type, pl.size_label, pl.price, pl.rent_monthly, pl.nightly_rate, pl.status, pl.tour, p.id AS project_id, p.name AS project, p.location
+      FROM saved_homes s JOIN plots pl ON pl.tenant_id = s.tenant_id AND pl.id = s.plot_id JOIN projects p ON p.tenant_id = pl.tenant_id AND p.id = pl.project_id
+      WHERE s.tenant_id = ? AND s.customer_id IN (${b.customerIds.map(() => '?').join(',')}) ORDER BY s.created_at DESC LIMIT 100`, [req.tenant.id, ...b.customerIds]);
+  }));
+  app.post('/api/me/saved', limit('me-save', 30, 60000), wrap(async (req) => {
+    const b = await buyer(req);
+    const plot = await db.get('SELECT id, project_id, number FROM plots WHERE tenant_id = ? AND id = ?', [req.tenant.id, String(req.body?.unit || '')]);
+    if (!plot) throw new SalesError('Listing not found', 404);
+    if (req.body?.saved === false) {
+      await db.run(`DELETE FROM saved_homes WHERE tenant_id = ? AND plot_id = ? AND customer_id IN (${b.customerIds.map(() => '?').join(',')})`, [req.tenant.id, plot.id, ...b.customerIds]);
+      return { saved: false };
+    }
+    const n = await db.get('SELECT count(*)::int AS n FROM saved_homes WHERE tenant_id = ? AND customer_id = ?', [req.tenant.id, b.customerId]);
+    if (n.n >= 100) throw new SalesError('You have saved 100 homes: remove some first');
+    const fresh = await db.get('INSERT INTO saved_homes (tenant_id, customer_id, plot_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING plot_id', [req.tenant.id, b.customerId, plot.id]);
+    // Saving is a strong sign of interest: the buyer's lead says so (when they agreed to be contacted).
+    const c = await db.get('SELECT consent_at FROM customers WHERE tenant_id = ? AND id = ?', [req.tenant.id, b.customerId]);
+    if (fresh && c?.consent_at) {
+      const lead = await db.get(`SELECT id FROM deals WHERE tenant_id = ? AND customer_id = ? AND project_id = ? AND stage IN ('enquiry','visit_booked','visited') ORDER BY id DESC LIMIT 1`, [req.tenant.id, b.customerId, plot.project_id]);
+      if (lead) await logEvent(db, req.tenant.id, lead.id, 'saved', `Saved ${plot.number} to their account`);
+    }
+    return { saved: true };
   }));
 
   app.post('/api/me/notifications/read', wrap(async (req) => {

@@ -190,6 +190,7 @@ let mine = null;
 async function loadMine() {
   try {
     mine = await api('/api/me');
+    mine.saved = await api('/api/me/saved').catch(() => []);
   } catch (e) {
     if (e.status === 401) return false;
     throw e;
@@ -215,7 +216,7 @@ function renderMine() {
   const onClik = m.deals.filter((d) => d.onClik);
   const other = m.deals.filter((d) => !d.onClik);
   $('page').innerHTML = `
-    <div class="page-head"><div><div class="eyebrow">Signed in with Clik</div><h1>Karibu, ${esc((m.customer.name || 'there').replace(/ \(test\)$/, '').split(' ')[0])}</h1></div>
+    <div class="page-head"><div><div class="eyebrow">Signed in</div><h1>Karibu, ${esc((m.customer.name || 'there').replace(/ \(test\)$/, '').split(' ')[0])}</h1></div>
       <button class="btn btn-ghost btn-sm" id="signout">Sign out</button></div>
     ${unread.length ? `<section class="card" style="margin-bottom:1rem" aria-label="What's new"><div class="spread"><h4 style="margin:0">What's new</h4><button class="btn btn-quiet btn-sm" id="readall">Mark all read</button></div>
       ${unread.slice(0, 4).map((n) => `<div class="row" style="padding:.45rem 0;border-bottom:1px solid var(--line);flex-wrap:nowrap"><span class="dot" style="color:var(--brand)"></span><div><b class="small">${esc(n.title)}</b>${n.body ? `<div class="xs muted">${esc(n.body)}</div>` : ''}</div></div>`).join('')}</section>` : ''}
@@ -230,8 +231,16 @@ function renderMine() {
     : `<div class="card empty"><div class="icon">${icon('home', 22)}</div><h3>No deals on Clik yet</h3><p class="small">When you commit to a plot, rent a home or book a stay with Clik, it shows here with every step.</p><a class="btn" href="./">Browse homes and land</a></div>`}
     ${other.length ? `<div class="section-title"><h3>Other bookings</h3></div><div class="card"><table><tbody>${other.map((d) => `<tr><td><b>${esc(d.project)}</b>${d.plot ? ` · ${esc(d.plot)}` : ''}</td><td>${esc(STAGE_WORDS[d.stage] || d.stage)}</td><td class="num"><span class="refbox" style="font-size:.85rem">${esc(d.ref)}</span></td></tr>`).join('')}</tbody></table>
       <p class="hint">Open one of these with its reference and your phone number to pay with M-Pesa.</p></div>` : ''}
+    ${m.saved.length ? `<div class="section-title"><h3>Saved homes</h3><span class="small muted">${m.saved.length}</span></div>
+      <div class="card"><table><tbody>${m.saved.map((h) => `<tr><td><a href="./?project=${encodeURIComponent(h.project_id)}&unit=${encodeURIComponent(h.id)}"><b>${esc(h.project)}</b> · ${esc(h.unit_type || h.size_label)} ${esc(h.number)}</a></td>
+        <td>${h.status === 'available' ? esc(h.rent_monthly ? `${kes(h.rent_monthly)} a month` : h.nightly_rate ? `${kes(h.nightly_rate)} a night` : kes(h.price)) : '<span class="muted">Taken</span>'}</td>
+        <td class="num">${h.tour ? `<a class="btn btn-ghost btn-sm" href="./tour.html?unit=${encodeURIComponent(h.id)}">Walk through</a>` : ''} <button class="btn btn-quiet btn-sm" data-unsave="${esc(h.id)}">Remove</button></td></tr>`).join('')}</tbody></table></div>` : ''}
     <div style="margin-top:1rem">${contact()}</div>`;
   $('signout').onclick = signOut;
+  document.querySelectorAll('[data-unsave]').forEach((b) => (b.onclick = async () => {
+    await api('/api/me/saved', { method: 'POST', body: { unit: b.dataset.unsave, saved: false } }).catch(() => {});
+    loadMine();
+  }));
   if ($('readall')) $('readall').onclick = async () => {
     await api('/api/me/notifications/read', { method: 'POST', body: {} }).catch(() => {});
     loadMine();

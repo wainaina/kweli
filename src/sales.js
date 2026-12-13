@@ -459,6 +459,30 @@ export async function enquire(t, { projectId, plotId, name, phone, email, messag
   });
 }
 
+/**
+ * A signed-in buyer opened a full walk-through: their open lead for the project (one is made if they have
+ * none, looked after by the project's agent), with a note in its history. Returns the deal id.
+ */
+export async function tourLead(t, { customerId, customerIds = [customerId], projectId, plotId = null, title = '' }) {
+  const project = await getProject(db, t, projectId);
+  return tx(async (q) => {
+    // One buyer at a time (the row lock), so two tours opened at once make one lead.
+    await q.get('SELECT id FROM customers WHERE tenant_id = ? AND id = ? FOR UPDATE', [t, customerId]);
+    let deal = await q.get(
+      `SELECT * FROM deals WHERE tenant_id = ? AND customer_id IN (${customerIds.map(() => '?').join(',')}) AND project_id = ? AND stage IN ('enquiry','visit_booked','visited') ORDER BY id DESC`,
+      [t, ...customerIds, project.id]);
+    if (!deal) {
+      deal = await q.get(
+        "INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, stage, source, assigned_to) VALUES (?, ?, ?, ?, ?, 'enquiry', 'tour', ?) RETURNING *",
+        [t, newRef(), customerId, project.id, plotId, project.agent_id ?? null]);
+      await logEvent(q, t, deal.id, 'created', `Lead from the walk-through${title ? `: ${title}` : ''}`);
+    } else {
+      await logEvent(q, t, deal.id, 'tour', `Opened the full walk-through${title ? `: ${title}` : ''}`);
+    }
+    return deal.id;
+  });
+}
+
 /** Who looks after a lead, and when to call them next. */
 export async function setFollowUp(t, dealId, { assignedTo, followUpOn, followUpNote } = {}, by = '', role = 'owner') {
   const deal = await getDeal(db, t, dealId);

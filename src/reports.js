@@ -158,7 +158,7 @@ const sourceOf = (d) => {
   const c = (() => { try { return JSON.parse(d.campaign || 'null'); } catch { return null; } })();
   const s = c?.source || (c?.click ? `${c.click} ad` : '');
   if (s) return s.charAt(0).toUpperCase() + s.slice(1);
-  const known = { clik: 'Clik', web: 'Website (direct)', online_reservation: 'Website (reserved online)', enquiry_form: 'Website (question form)', site_visit_form: 'Website (site-visit form)', staff: 'Added by staff', walk_in: 'Walk-in', phone: 'Phone call' }[d.source];
+  const known = { clik: 'Clik', web: 'Website (direct)', online_reservation: 'Website (reserved online)', enquiry_form: 'Website (question form)', tour: 'Website (walk-through)', site_visit_form: 'Website (site-visit form)', staff: 'Added by staff', walk_in: 'Walk-in', phone: 'Phone call' }[d.source];
   if (known) return known;
   const raw = String(d.source || '').replace(/_/g, ' ');
   return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : 'Not known';

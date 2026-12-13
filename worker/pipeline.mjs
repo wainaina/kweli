@@ -303,6 +303,21 @@ export async function compress(t, ply, a, sog, opts) {
   return sog;
 }
 
+/**
+ * A light copy for the free preview of a gated tour: the same splats with view-dependent colour (spherical
+ * harmonic bands) removed, roughly half the size. Not needed for the scan, so a failure only skips it.
+ */
+export async function compressLite(t, ply, a, lite, opts) {
+  fs.rmSync(lite, { force: true });
+  try {
+    await run(t.splatTransform, ['-q', '-w', ply, ...transformArgs(a), '-H', '0', lite], opts);
+    return fs.existsSync(lite) && fs.statSync(lite).size > 1000 ? lite : null;
+  } catch (e) {
+    opts.log?.(`light copy skipped: ${e.message}`);
+    return null;
+  }
+}
+
 /** The whole job. stage(name, fraction) reports progress. Returns the files and the manifest. */
 export async function makeScan({ video, work, signal, log, stage = () => {}, steps }) {
   const t = tools();
@@ -326,9 +341,10 @@ export async function makeScan({ video, work, signal, log, stage = () => {}, ste
   const ply = await wrapStep('Building the 3D scan failed', () => train(t, cams.dense, path.join(work, 'train'), { steps, signal, log, onProgress: (f) => stage('train', f) }));
   stage('compress', 0);
   const sog = await wrapStep('Compressing the scan failed', () => compress(t, ply, a, path.join(work, 'scan.sog'), opts));
+  const lite = await compressLite(t, ply, a, path.join(work, 'lite.sog'), opts);
   const preview = path.join(work, 'frames', a.previewFrame);
   return {
-    sog, preview,
+    sog, lite, preview,
     manifest: { kind: 'splat', rotation: [0, 0, 0], eyeHeight: a.eyeHeight, bounds: a.bounds, stations: a.stations },
     stats: { seconds: info.seconds, frames: info.frames, placed: cams.placed, scale: a.scale, floorGuessed: a.floorGuessed },
   };

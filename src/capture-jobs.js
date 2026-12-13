@@ -20,7 +20,8 @@ export const MAX_ATTEMPTS = 3;
 export const SCAN_MAX_BYTES = 400 * 1024 * 1024;      // a compressed scan; typical 20 to 150 MB
 export const ONLINE_SECONDS = 120;                    // a worker seen this recently is "online"
 const STAGES = ['frames', 'cameras', 'train', 'compress', 'upload'];
-const OUTPUTS = { 'scan.sog': 'application/x-sog', 'preview.jpg': 'image/jpeg' };
+// lite.sog: the same scan without view-dependent colour (spherical harmonics), for the free preview of a gated tour.
+const OUTPUTS = { 'scan.sog': 'application/x-sog', 'lite.sog': 'application/x-sog', 'preview.jpg': 'image/jpeg' };
 
 const uploadDir = () => path.resolve(process.env.UPLOAD_DIR || path.join(media.localDir(), '..', 'uploads'));
 /** The raw video of a capture: private, never served publicly; deleted after publishing (later: 30 days). */
@@ -242,8 +243,12 @@ export async function done(worker, jobId, body) {
   const by = `worker:${worker.name}`;
   const scan = await media.put(j.tenant_id, sog, 'application/x-sog', by, { maxBytes: SCAN_MAX_BYTES });
   const preview = prev ? (await media.put(j.tenant_id, prev, 'image/jpeg', by, { maxBytes: 10 * 1024 * 1024 })).url : '';
+  const liteBuf = await fs.promises.readFile(jobFile(j.id, 'lite.sog')).catch(() => null);
+  const lite = liteBuf && liteBuf.length < sog.length ? await media.put(j.tenant_id, liteBuf, 'application/x-sog', by, { maxBytes: SCAN_MAX_BYTES }) : null;
   const c = await db.get('SELECT manifest FROM captures WHERE tenant_id = ? AND id = ?', [j.tenant_id, j.capture_id]);
-  const m = { ...JSON.parse(c?.manifest || '{}'), ...view, file: scan.url, preview, scanBytes: sog.length };
+  // A new scan replaces the old light copy too (none, if this run made none).
+  const { lite: _oldLite, liteBytes: _oldLiteBytes, ...before } = JSON.parse(c?.manifest || '{}');
+  const m = { ...before, ...view, file: scan.url, preview, scanBytes: sog.length, ...(lite && { lite: lite.url, liteBytes: liteBuf.length }) };
   await db.run("UPDATE captures SET manifest = ?, status = 'ready_for_review', updated_at = now() WHERE tenant_id = ? AND id = ?",
     [JSON.stringify(m), j.tenant_id, j.capture_id]);
   await db.run("UPDATE capture_jobs SET status = 'done', stage = 'upload', progress = 1, finished_at = now(), stats = ? WHERE id = ?",

@@ -30,6 +30,7 @@ import * as privacy from './privacy.js';
 import * as lettings from './lettings.js';
 import { campaignLabel } from './campaign.js';
 import * as geocode from './geocode.js';
+import * as buyerAuth from './buyer-auth.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -467,7 +468,78 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   }));
 
   // A published walk-through (what tour.html plays).
-  app.get('/api/tours/:id', wrap((req) => captures.publicManifest(req.tenant.id, req.params.id)));
+  // ---------------- tours: a free preview, and the full tour after a quick sign-in ----------------
+  // The company's gate (tenants.tour_gate) is off until an owner turns it on: then the full tour needs a
+  // signed-in buyer who agreed to be contacted about it. Opening it makes a lead (source "tour").
+  const tourBuyer = async (req) => {
+    const b = await buyerAuth.sessionOf(req);
+    if (!b) return null;
+    const c = await db.get('SELECT consent_at FROM customers WHERE tenant_id = ? AND id = ?', [req.tenant.id, b.customerId]);
+    return { ...b, consented: Boolean(c?.consent_at) };
+  };
+  // Cookie-authenticated writes take JSON only, so a form on another site can't post them.
+  app.use(['/api/tours', '/api/buyer'], (req, res, next) => (req.method !== 'GET' && !req.is('application/json') ? res.status(415).json({ error: 'Send JSON' }) : next()));
+  const signInWays = async (req) => ({ clik: Boolean(req.tenant.oidc_client_id && clik.baseUrl()), code: await buyerAuth.codesAvailable(req.tenant.id) });
+  // Generous: many buyers share one mobile-network address.
+  app.get('/api/tours/:id', limit('tour', 600, 60000), wrap(async (req) => {
+    const b = await tourBuyer(req);
+    const m = await captures.forBuyer(req.tenant, req.params.id, { signedIn: Boolean(b?.consented) });
+    return { ...m, signedIn: Boolean(b), ...(!m.full && { signIn: await signInWays(req), company: req.tenant.name }) };
+  }));
+  app.post('/api/tours/:id/unlock', limit('tour-full', 20, 60000), wrap(async (req) => {
+    const b = await buyerAuth.sessionOf(req);
+    if (!b) throw new sales.SalesError('Please sign in to see the full tour', 401);
+    if (req.body?.consent !== true) throw new sales.SalesError(`Please tick the box to agree that ${req.tenant.name} may contact you about this home`);
+    await privacy.recordConsentFor(req.tenant.id, b.customerId, 'tour');
+    return { ok: true };
+  }));
+  // The full tour is open: note it on the buyer's lead, and how far they get (beats every 30 s).
+  const TOURS_A_DAY = 30;
+  app.post('/api/tours/:id/view', limit('tour-full', 20, 60000), wrap(async (req) => {
+    const b = await tourBuyer(req);
+    if (!b) throw new sales.SalesError('Please sign in', 401);
+    // Nothing is noted unless the company gates its tours and the buyer agreed to it.
+    if (!req.tenant.tour_gate || req.tenant.tour_gate === 'off') return { viewId: null };
+    if (!b.consented) throw new sales.SalesError('Agree to be contacted first', 403);
+    const today = await db.get("SELECT count(*)::int AS n FROM tour_views WHERE tenant_id = ? AND customer_id = ? AND started_at > now() - interval '1 day'", [req.tenant.id, b.customerId]);
+    if (today.n >= TOURS_A_DAY) throw new sales.SalesError('That is a lot of tours for one day. Please come back tomorrow, or call us.', 429);
+    const c = await captures.publishedRow(req.tenant.id, req.params.id);
+    const m = await captures.publicManifest(req.tenant.id, c.id);
+    const asked = req.body?.unit ? await db.get('SELECT id, project_id, tour FROM plots WHERE tenant_id = ? AND id = ?', [req.tenant.id, String(req.body.unit)]) : null;
+    const plot = asked && (asked.tour === c.id || asked.project_id === c.project_id) ? asked
+      : await db.get('SELECT id, project_id FROM plots WHERE tenant_id = ? AND tour = ? ORDER BY number LIMIT 1', [req.tenant.id, c.id]);
+    const projectId = plot?.project_id || c.project_id || '';
+    const dealId = projectId ? await sales.tourLead(req.tenant.id, { customerId: b.customerId, customerIds: b.customerIds, projectId, plotId: plot?.id || null, title: c.title }) : null;
+    const total = (m.kind === 'pano' ? m.rooms : m.stations)?.length || 0;
+    const v = await db.get('INSERT INTO tour_views (tenant_id, customer_id, deal_id, capture_id, rooms_total) VALUES (?, ?, ?, ?, ?) RETURNING id', [req.tenant.id, b.customerId, dealId, c.id, total]);
+    return { viewId: v.id };
+  }));
+  app.post('/api/tours/:id/progress', limit('tour-beat', 30, 60000), wrap(async (req) => {
+    const b = await buyerAuth.sessionOf(req);
+    if (!b) throw new sales.SalesError('Please sign in', 401);
+    const v = await db.get(`SELECT * FROM tour_views WHERE tenant_id = ? AND id = ? AND capture_id = ? AND customer_id = ? AND started_at > now() - interval '12 hours'`,
+      [req.tenant.id, Number(req.body?.viewId) || 0, String(req.params.id), b.customerId]);
+    if (!v) throw new sales.SalesError('Not found', 404);
+    const seen = new Set(JSON.parse(v.rooms_seen || '[]'));
+    for (const r of (Array.isArray(req.body?.rooms) ? req.body.rooms : []).slice(0, 40)) if (seen.size < 40) seen.add(String(r).slice(0, 60));
+    // Seconds can't run ahead of the clock since the tour opened.
+    const elapsed = Math.floor((Date.now() - new Date(v.started_at).getTime()) / 1000) + 5;
+    const seconds = Math.max(v.seconds, Math.min(Number(req.body?.seconds) || 0, elapsed, 6 * 3600));
+    await db.run('UPDATE tour_views SET rooms_seen = ?, seconds = ?, last_at = now() WHERE tenant_id = ? AND id = ?', [JSON.stringify([...seen]), Math.floor(seconds), req.tenant.id, v.id]);
+    return { ok: true };
+  }));
+
+  // A sign-in code by text (when the company's SMS is live; KWELI_DEMO_CODES=1 shows it on screen in the demo).
+  app.post('/api/buyer/code', limit('buyer-code', 30, 60 * 60000), wrap(async (req) => {
+    if (req.body?.consent !== true) throw new sales.SalesError(`Please tick the box to agree that ${req.tenant.name} may contact you about this home`);
+    return buyerAuth.requestCode(req.tenant.id, req.body?.phone, { brandName: req.tenant.name });
+  }));
+  app.post('/api/buyer/verify', limit('buyer-verify', 60, 10 * 60000), wrap(async (req, res) => {
+    const r = await buyerAuth.verifyCode(req.tenant.id, req.body?.phone, req.body?.code, { name: req.body?.name });
+    if (req.body?.consent === true) await privacy.recordConsentFor(req.tenant.id, r.customerId, 'tour');
+    await buyerAuth.startSession(req, res, { customerId: r.customerId });
+    return { ok: true };
+  }));
 
   app.get('/api/quote', wrap(async (req) => {
     const plot = await sales.getPlot(db, req.tenant.id, req.query.plotId);
@@ -641,7 +713,18 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     brand: tenants.publicBrand(req.tenant),
     clik: { ...clik.status(req.tenant), platformAvailable: clikPlatform.available() },
     staff: await db.all('SELECT id, email, name, role, created_at FROM staff_users WHERE tenant_id = ? ORDER BY id', [req.tenant.id]),
+    tours: { gate: req.tenant.tour_gate || 'off', codes: await buyerAuth.codesAvailable(req.tenant.id), clikSignIn: Boolean(req.tenant.oidc_client_id && clik.baseUrl()) },
   })));
+  // Who may see a full walk-through: everyone (off), signed-in buyers after a free preview (full), or signed-in only (all).
+  app.put('/api/admin/settings/tours', wrap(async (req) => {
+    const gate = String(req.body?.gate || '');
+    if (!captures.GATES.includes(gate)) throw new sales.SalesError('Pick who sees the full tour');
+    // Buyers must have a way in before the tours close behind a sign-in.
+    if (gate !== 'off' && !Object.values(await signInWays(req)).some(Boolean)) throw new sales.SalesError('Buyers have no way to sign in yet: connect Clik with sign-in, or switch on your SMS provider, first');
+    await db.run('UPDATE tenants SET tour_gate = ? WHERE id = ?', [gate, req.tenant.id]);
+    await audit.fromReq(req, 'settings.tours', 'tours', { gate });
+    return { gate };
+  }));
   app.put('/api/admin/settings/brand', wrap(async (req) => {
     const b = tenants.cleanBrand(req.body || {}, req.tenant.brand, { ownLogo: (u) => media.ownsUrl(req.tenant.id, u) });
     await db.run('UPDATE tenants SET brand = ? WHERE id = ?', [JSON.stringify(b), req.tenant.id]);
@@ -968,6 +1051,9 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       id: deal.id, ...(await sales.dealSummary(deal)), clikDeal: deal.clik_deal || '', cameFrom: campaignLabel(JSON.parse(deal.campaign || 'null')),
       assignedTo: deal.assigned_to, followUpOn: deal.follow_up_day || '', followUpNote: deal.follow_up_note,
       events: await db.all('SELECT kind, note, created_at FROM events WHERE tenant_id = ? AND deal_id = ? ORDER BY id DESC', [req.tenant.id, deal.id]),
+      tourViews: (await db.all(`SELECT v.capture_id, c.title, v.rooms_seen, v.rooms_total, v.seconds, v.started_at FROM tour_views v
+        LEFT JOIN captures c ON c.tenant_id = v.tenant_id AND c.id = v.capture_id WHERE v.tenant_id = ? AND v.deal_id = ? ORDER BY v.id DESC LIMIT 20`, [req.tenant.id, deal.id]))
+        .map((v) => ({ title: v.title || 'Walk-through', seen: JSON.parse(v.rooms_seen || '[]').length, total: v.rooms_total, seconds: v.seconds, at: v.started_at })),
     };
   }));
 
