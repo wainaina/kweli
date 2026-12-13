@@ -246,7 +246,10 @@ export async function syncChanged(tenantId, { all = false } = {}) {
     const t = await db.get("SELECT * FROM tenants WHERE id = ? AND status = 'active'", [tenantId]);
     if (!t || !enabled(t)) return {};
     try {
-      const r = await syncListings(t, { all });
+      // One sync per company across every Kweli process (a web copy's nudge, the worker's loop).
+      const locked = await db.tryLock(`clik-sync:${tenantId}`, () => syncListings(t, { all }));
+      if (!locked.ran) return { busy: true };
+      const r = locked.value;
       if (Object.keys(r).length) console.log(`Clik (${tenantId}): listings synced`, r);
       return r;
     } catch (e) {
@@ -258,13 +261,13 @@ export async function syncChanged(tenantId, { all = false } = {}) {
   running.set(tenantId, p);
   return p;
 }
-/** Every minute: every active, connected tenant's changes (a safety net behind nudge). */
+/** Every active, connected tenant's changes (the worker runs this every minute: a safety net behind nudge). */
+export async function syncAll() {
+  for (const { id } of await db.all("SELECT id FROM tenants WHERE status = 'active' AND clik_key_enc <> ''")) await syncChanged(id);
+}
 export function startSyncLoop(everyMs = 60000) {
-  const tick = async () => {
-    for (const { id } of await db.all("SELECT id FROM tenants WHERE status = 'active' AND clik_key_enc <> ''")) await syncChanged(id);
-  };
-  tick().catch(() => {});
-  return setInterval(() => tick().catch(() => {}), everyMs).unref();
+  syncAll().catch(() => {});
+  return setInterval(() => syncAll().catch(() => {}), everyMs).unref();
 }
 
 /** Sync state of a tenant's listings for staff: counts, and the ones Clik refused. */

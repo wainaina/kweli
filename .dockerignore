@@ -1,0 +1,15 @@
+# Only what the Kweli server needs goes into the image.
+.git
+.github
+.claude
+node_modules
+data
+.env
+.env.*
+!.env.example
+deploy
+docs
+test
+worker
+target
+*.log

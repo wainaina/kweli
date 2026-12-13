@@ -7,6 +7,7 @@
 // Queries are written with `?` placeholders (turned into $1, $2, … here) and return plain rows.
 // Every table carries tenant_id; every query in src/ filters on it. Composite foreign keys
 // (tenant_id, id) make it impossible to point one tenant's row at another tenant's row.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -63,7 +64,9 @@ async function openPglite(dir) {
     kind: 'pglite',
     ...api((text, params) => exclusive(() => raw(text, params))),
     exec: (sql) => exclusive(() => pg.exec(sql)),
-    tx: (fn) => exclusive(() => pg.transaction((t) => fn({ ...api(async (text, params) => (await t.query(text, params)).rows) }))),
+    tx: (fn) => exclusive(() => pg.transaction((t) => fn({ ...api(async (text, params) => (await t.query(text, params)).rows), exec: (sql) => t.exec(sql) }))),
+    // One process owns an embedded database, so the in-process guard in withLock/tryLock is the whole lock.
+    lockSession: () => ({ lock: async () => true, tryLock: async () => true, unlock: async () => {}, end: async () => {} }),
     close: () => pg.close(),
   };
 }
@@ -81,7 +84,7 @@ async function openPg(url) {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        const out = await fn(api(async (text, params) => (await client.query(text, params)).rows));
+        const out = await fn({ ...api(async (text, params) => (await client.query(text, params)).rows), exec: (sql) => client.query(sql) });
         await client.query('COMMIT');
         return out;
       } catch (e) {
@@ -91,8 +94,83 @@ async function openPg(url) {
         client.release();
       }
     },
+    // Advisory locks live on one connection of their own (not the pool): a job holding a lock while it runs
+    // must never take a pool connection its own queries need. If that connection drops, Postgres frees its locks.
+    lockSession() {
+      let client = null;
+      const conn = async () => {
+        if (client) return client;
+        const c = new pgmod.Client({ connectionString: url });
+        c.on('error', () => { if (client === c) client = null; });
+        await c.connect();
+        return (client = c);
+      };
+      // One query at a time on this connection (a blocking lock() is only used at start-up: schema and seed).
+      let tail = Promise.resolve();
+      const q = (sql, key) => {
+        const run = tail.then(async () => (await (await conn()).query(sql, key)).rows[0]?.ok);
+        tail = run.catch(() => {});
+        return run;
+      };
+      return {
+        lock: (key) => q('SELECT pg_advisory_lock($1::int, $2::int)::text AS ok', key).then(() => true),
+        tryLock: (key) => q('SELECT pg_try_advisory_lock($1::int, $2::int) AS ok', key),
+        unlock: (key) => q('SELECT pg_advisory_unlock($1::int, $2::int) AS ok', key).catch(() => false),
+        end: async () => { const c = client; client = null; await c?.end().catch(() => {}); },
+      };
+    },
     close: () => pool.end(),
   };
+}
+
+// ---- advisory locks: one name → one lock across every Kweli process on this database ----
+const LOCK_SPACE = 0x4b57_4c49; // 'KWLI': Kweli's own key space, so its locks never collide with anyone else's
+export const lockKey = (name) => [LOCK_SPACE, crypto.createHash('sha256').update(String(name)).digest().readInt32BE(0)];
+
+/** Add withLock (wait for the lock) and tryLock (skip if another process holds it) to an adapter. A name is
+ *  also held in this process while its holder runs: Postgres would let the same connection take it twice. */
+function withLocks(d) {
+  const session = d.lockSession();
+  const held = new Set();
+  const queue = new Map();
+  const local = (name, fn) => {
+    const prev = queue.get(name) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.catch(() => {});
+    queue.set(name, tail);
+    tail.then(() => queue.get(name) === tail && queue.delete(name));
+    return run;
+  };
+  return Object.assign(d, {
+    /** Run fn while holding the named lock, waiting for it if another process has it. */
+    withLock: (name, fn) => local(name, async () => {
+      const key = lockKey(name);
+      await session.lock(key);
+      held.add(name);
+      try {
+        return await fn();
+      } finally {
+        held.delete(name);
+        await session.unlock(key);
+      }
+    }),
+    /** Run fn only if nobody holds the named lock: { ran: true, value } or { ran: false }. */
+    async tryLock(name, fn) {
+      if (held.has(name) || queue.has(name)) return { ran: false };
+      held.add(name);
+      const key = lockKey(name);
+      let got = false;
+      try {
+        got = await session.tryLock(key);
+        if (!got) return { ran: false };
+        return { ran: true, value: await fn() };
+      } finally {
+        if (got) await session.unlock(key);
+        held.delete(name);
+      }
+    },
+    close: ((close) => async () => { await session.end(); await close(); })(d.close),
+  });
 }
 
 const SCHEMA = `
@@ -684,10 +762,52 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS trial_started_at TIMESTAMPTZ;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS trial_end_reason TEXT NOT NULL DEFAULT '';   -- '' | trial_days | first_sale
 `;
 
-/** Open the database named by the environment and create the schema. */
-export async function open(target = process.env.DATABASE_URL || process.env.KWELI_DB || path.join(DATA_DIR, 'pg')) {
-  const d = /^postgres(ql)?:\/\//.test(target) ? await openPg(target) : await openPglite(target);
-  await d.exec(SCHEMA);
+// ---- schema versions ----
+// Step 1 is the idempotent script above. It runs on every start, as it always has, so databases made before
+// versions existed (and additions to it) keep working. Every later change is a new numbered step at the end of
+// STEPS: it runs once, in order, inside a transaction, and is recorded in schema_versions. Never edit or
+// renumber a step that has shipped. All of this runs under one advisory lock, so two processes starting
+// together (web and worker, or several web copies) never race: the second waits, then finds nothing to do.
+export const STEPS = [
+  { version: 1, name: 'base schema (idempotent script)', sql: SCHEMA, everyStart: true },
+];
+export const SCHEMA_VERSION = STEPS.at(-1).version;
+
+/** Bring the schema up to the last step. Returns the versions applied by this call. */
+export async function migrate(d, steps = STEPS) {
+  return d.withLock('schema', async () => {
+    await d.exec(`CREATE TABLE IF NOT EXISTS schema_versions (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+    const done = new Set((await d.all('SELECT version FROM schema_versions')).map((r) => Number(r.version)));
+    const applied = [];
+    let last = 0;
+    for (const step of steps) {
+      if (!(step.version > last)) throw new Error(`schema step ${step.version} is out of order`);
+      last = step.version;
+      if (done.has(step.version) && !step.everyStart) continue;
+      await d.tx(async (q) => {
+        await q.exec(step.sql);
+        await q.run('INSERT INTO schema_versions (version, name) VALUES (?, ?) ON CONFLICT (version) DO NOTHING', [step.version, step.name]);
+      });
+      if (!done.has(step.version)) applied.push(step.version);
+    }
+    return applied;
+  });
+}
+
+/** The highest schema version recorded in this database (0 if none). */
+export async function schemaVersion(d = db) {
+  const r = await d.get('SELECT max(version) AS v FROM schema_versions').catch(() => null);
+  return Number(r?.v || 0);
+}
+
+/** Open the database named by the environment and bring its schema up to date. */
+export async function open(target = process.env.DATABASE_URL || process.env.KWELI_DB || path.join(DATA_DIR, 'pg'), { steps } = {}) {
+  const d = withLocks(/^postgres(ql)?:\/\//.test(target) ? await openPg(target) : await openPglite(target));
+  await migrate(d, steps);
   return d;
 }
 

@@ -1,0 +1,99 @@
+# Kweli on one box: Postgres, the website, the background worker, and Caddy for HTTPS.
+#
+#   cp deploy/.env.example deploy/.env     # then fill it in (see deploy/README.md)
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#
+# More website copies: docker compose -f deploy/docker-compose.yml up -d --scale web=3
+# (background jobs take a Postgres lock each, so extra workers are safe too, just not needed).
+name: kweli
+
+x-kweli: &kweli
+  image: ${KWELI_IMAGE:-kweli:local}
+  restart: unless-stopped
+  init: true
+  env_file: .env
+  depends_on:
+    db:
+      condition: service_healthy
+  volumes:
+    # Media (MEDIA_STORE=local) and capture uploads. Set MEDIA_STORE=s3 and the S3_* names to use a bucket instead.
+    - kweli-data:/app/data
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kweli
+      POSTGRES_USER: kweli
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kweli -d kweli"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  web:
+    <<: *kweli
+    # Built once here (from the repo root); the worker runs the same image.
+    build:
+      context: ..
+    environment:
+      KWELI_ROLE: web
+      DATABASE_URL: postgres://kweli:${POSTGRES_PASSWORD}@db:5432/kweli
+      HOST: 0.0.0.0
+      PORT: "4300"
+      KWELI_TRUST_PROXY: "1"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4300/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  worker:
+    <<: *kweli
+    pull_policy: missing
+    depends_on:
+      db:
+        condition: service_healthy
+      web:
+        condition: service_started
+    environment:
+      KWELI_ROLE: worker
+      DATABASE_URL: postgres://kweli:${POSTGRES_PASSWORD}@db:5432/kweli
+      HOST: 0.0.0.0
+      PORT: "4300"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4300/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in deploy/.env}
+      KWELI_PLATFORM_HOST: ${KWELI_PLATFORM_HOST:?set KWELI_PLATFORM_HOST in deploy/.env}
+      CADDY_GLOBAL_EXTRA: ${CADDY_GLOBAL_EXTRA:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  pg-data:
+  kweli-data:
+  caddy-data:
+  caddy-config:
