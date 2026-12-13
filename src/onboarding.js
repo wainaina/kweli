@@ -306,7 +306,8 @@ export function buildProject(input = {}) {
       project: { id, ...s, kind: one.kind, single: true, center_lat: s.origin.lat, center_lon: s.origin.lon, boundary: one.plot.polygon, roads: [],
         building: one.kind === 'land' ? null : { height: { houses: 6.5, apartments: 3, commercial: 4.5 }[one.kind] },
         deposit_pct: num(input.deposit_pct ?? 10, { min: 0, max: 100, int: true, label: 'deposit %' }),
-        booking_fee: num(input.booking_fee ?? 0, { min: 0, max: 10_000_000, int: true, label: 'booking fee' }),
+        // A sale online starts with an M-Pesa booking fee, so a listing for sale needs one: 1% of the price, rounded.
+        booking_fee: num(input.booking_fee ?? (one.plot.price ? Math.max(1000, Math.round(one.plot.price * 0.01 / 1000) * 1000) : 0), { min: 0, max: 10_000_000, int: true, label: 'booking fee' }),
         title_fee: num(input.title_fee ?? 0, { min: 0, max: 10_000_000, int: true, label: 'title fee' }),
         plans, title_days: one.kind === 'land' ? '30 working days' : '60 days',
         completion: str(input.completion, 60), agent_id: input.agent_id ? num(input.agent_id, { min: 1, int: true, label: 'agent' }) : null,

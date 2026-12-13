@@ -135,6 +135,7 @@ function projectView(p) {
   $('stk-terms').onsubmit = async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target));
+    if (!team.length) delete body.agent_id;   // the team list didn't load: don't clear who has the leads
     if (p.single) {
       body.seller = { name: body.seller_name, phone: body.seller_phone, agreement: body.seller_agreement };
       delete body.seller_name; delete body.seller_phone; delete body.seller_agreement;

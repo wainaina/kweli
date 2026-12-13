@@ -183,7 +183,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
       if (req.params.unit === undefined) {
         const one = await db.get(`SELECT pl.number FROM projects p JOIN plots pl ON pl.tenant_id = p.tenant_id AND pl.project_id = p.id
           WHERE p.tenant_id = ? AND p.id = ? AND p.single LIMIT 1`, [req.tenant.id, req.params.project]);
-        if (one) return res.redirect(302, `/p/${encodeURIComponent(req.params.project)}/${encodeURIComponent(one.number)}${req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''}`);
+        if (one) return res.redirect(302, `${req.siteTenant ? `/s/${req.siteTenant.id}` : ''}/p/${encodeURIComponent(req.params.project)}/${encodeURIComponent(one.number)}${req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''}`);
       }
       const l = await listings.listing(req.tenant.id, req.params.project, req.params.unit);
       res.set('Cache-Control', 'public, max-age=300');
@@ -772,7 +772,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   // Projects and prices. Everyone signed in can look; owners change prices, terms and what is on sale.
   const ownerOnly = (req, what = 'change prices and terms') => { if (req.user.role !== 'owner') throw new sales.SalesError(`Only an owner can ${what}`, 403); };
-  app.get('/api/admin/stock', wrap((req) => inventory.list(req.tenant.id)));
+  app.get('/api/admin/stock', wrap((req) => inventory.list(req.tenant.id, { seller: req.user.role !== 'viewer' })));
   app.post('/api/admin/projects', wrap(async (req) => {
     ownerOnly(req);
     const preview = req.body?.preview === true;

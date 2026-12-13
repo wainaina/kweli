@@ -29,7 +29,7 @@ function int(v, label, min, max) {
 const locked = async (tenantId, u) => !['available', 'not_for_sale'].includes(u.status) || Boolean(await db.get(LIVE_DEAL, [tenantId, u.id]));
 const LIVE_DEAL = "SELECT 1 FROM deals WHERE tenant_id = ? AND plot_id = ? AND stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost') LIMIT 1";
 
-export async function list(tenantId) {
+export async function list(tenantId, { seller = true } = {}) {
   const projects = await db.all('SELECT * FROM projects WHERE tenant_id = ? ORDER BY seq', [tenantId]);
   const plots = await db.all(`SELECT id, project_id, number, size_label, area_m2, price, rent_monthly, nightly_rate, status, floor, unit_type, aspect, frontage, title_no,
       EXISTS (SELECT 1 FROM deals d WHERE d.tenant_id = plots.tenant_id AND d.plot_id = plots.id AND d.stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost')) AS in_deal
@@ -38,7 +38,7 @@ export async function list(tenantId) {
     id: p.id, name: p.name, location: p.location, county: p.county, description: p.description, amenities: JSON.parse(p.amenities), directions: p.directions,
     kind: p.kind, status: p.status, completion: p.completion, deposit_pct: p.deposit_pct, booking_fee: p.booking_fee, title_fee: p.title_fee,
     instalment_markup_pct: p.instalment_markup_pct, plans: JSON.parse(p.plans), reservation_days: p.reservation_days, title_days: p.title_days,
-    single: p.single, agent_id: p.agent_id, seller: JSON.parse(p.seller || '{}'),
+    single: p.single, agent_id: p.agent_id, ...(seller && { seller: JSON.parse(p.seller || '{}') }),
     units: plots.filter((u) => u.project_id === p.id),
   }));
 }

@@ -74,10 +74,13 @@ test('staff add a listing: seller private, leads to the agent, the project page 
   assert.equal(list.single, true);
   assert.equal(list.from_price, 14500000);
 
-  // Staff see the seller (viewers too: it is the company's own record).
-  const stock = (await req('GET', '/api/admin/stock', undefined, view)).body.find((p) => p.id === r.body.id);
+  // Staff see the seller; view-only staff don't.
+  const stock = (await req('GET', '/api/admin/stock', undefined, sales)).body.find((p) => p.id === r.body.id);
   assert.equal(stock.seller.name, 'Jane Seller (test)');
   assert.equal(stock.agent_id, agent.id);
+  assert.equal((await req('GET', '/api/admin/stock', undefined, view)).body.find((p) => p.id === r.body.id).seller, undefined);
+  // A sale online needs a booking fee: 1% of the price by default.
+  assert.equal((await h.db.get('SELECT booking_fee FROM projects WHERE tenant_id = ? AND id = ?', ['mlima', r.body.id])).booking_fee, 145000);
 
   // The project page sends you to the unit's page, keeping the ad tags.
   const page = await h.request(MLI, 'GET', `/p/${r.body.id}?utm_source=test`);
@@ -104,9 +107,12 @@ test('staff add a listing: seller private, leads to the agent, the project page 
 
 test('a single listing counts as a listing, not a project, and Clik gets the right action', async () => {
   const before = (await req('GET', '/api/admin/stock')).body.length;
+  const { usage } = await import('../src/billing.js');
+  const used = (await usage('mlima')).projects;
   const r = await req('POST', '/api/admin/projects', { ...base, name: 'Flat to let (test)', property_type: 'apartment', bedrooms: 2, rent_monthly: 55000 });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal((await req('GET', '/api/admin/stock')).body.length, before + 1);
+  assert.equal((await usage('mlima')).projects, used, 'single listings are not counted as projects');
   const { feedItem, listingClass } = await import('../src/clik.js');
   const { getProject, getPlot } = await import('../src/sales.js');
   const p = await getProject(h.db, 'mlima', r.body.id);
@@ -130,4 +136,13 @@ test('signing up with one property: the owner is its agent', async () => {
   const u = await h.db.get("SELECT id FROM staff_users WHERE tenant_id = ? AND role = 'owner'", [r.body.tenant]);
   assert.equal(p.single, true);
   assert.equal(Number(p.agent_id), Number(u.id));
+});
+
+test('a for-sale listing with no booking fee is refused before the unit is taken', async () => {
+  const r = await req('POST', '/api/admin/projects', { ...base, name: 'No fee (test)', property_type: 'house', price: 3000000, booking_fee: 0 });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const id = `${r.body.id}-1`;
+  const res = await h.request(MLI, 'POST', '/api/reservations', { body: { plotId: id, months: 0, name: 'Buyer (test)', phone: '0712000113' } });
+  assert.match(res.body.error, /talking to us/);
+  assert.equal((await h.db.get('SELECT status FROM plots WHERE tenant_id = ? AND id = ?', ['mlima', id])).status, 'available');
 });

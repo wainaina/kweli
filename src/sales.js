@@ -188,6 +188,7 @@ export async function startReservation(t, { plotId, months, name, phone, email, 
   const project = await getProject(db, t, plot.project_id);
   if (project.status !== 'for_sale') throw new SalesError('This project is not open for sale');
   if (plot.rent_monthly || plot.nightly_rate) throw new SalesError('This one is to let, not for sale. Book a viewing or take it on Clik.');
+  if (!(project.booking_fee > 0)) throw new SalesError('This one is reserved by talking to us: book a viewing or send a question.');
   phone = normalizePhone(phone);
   if (!isMpesaPhone(phone)) throw new SalesError('Enter a Safaricom M-Pesa number (07… or 01…) to pay the booking fee');
   const now = new Date().toISOString();

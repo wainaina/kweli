@@ -27,7 +27,7 @@ const addMonth = (d) => {
 /** What a company is using, against its plan's limits. */
 export async function usage(tenantId, q = db) {
   const row = await q.get(
-    `SELECT (SELECT COUNT(*) FROM projects WHERE tenant_id = ?) AS projects,
+    `SELECT (SELECT COUNT(*) FROM projects WHERE tenant_id = ? AND NOT single) AS projects,   -- a single listing counts as a listing only
             (SELECT COUNT(*) FROM plots WHERE tenant_id = ?) AS listings,
             (SELECT COUNT(*) FROM staff_users WHERE tenant_id = ?) AS staff,
             (SELECT COALESCE(SUM(bytes), 0) FROM media WHERE tenant_id = ?) AS media_bytes,
