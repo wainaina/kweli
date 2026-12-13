@@ -81,6 +81,7 @@ function clearEstate() {
   state.massing = [];
   if (state.siteModel) viewer.scene.primitives.remove(state.siteModel);
   state.siteModel = null;
+  state.modelLoad = null; // a load still in flight is dropped when it lands
   state.modelFor = null;
   state.city3d?.clippingPolygons?.removeAll();
 }
@@ -245,6 +246,7 @@ async function drawSiteModel(project) {
   const frame = Cesium.Transforms.headingPitchRollToFixedFrame(Cesium.Cartesian3.fromDegrees(p.lon, p.lat, z),
     new Cesium.HeadingPitchRoll(Cesium.Math.toRadians(p.heading), 0, 0));
   Cesium.Matrix4.multiplyByUniformScale(frame, (MODEL_UNITS[p.units] || 1) * (p.scale || 1), frame);
+  const load = (state.modelLoad = {});
   let model;
   try {
     // glTF as architects export it: +x east, +y up, -z north. Cesium's default would also turn +z to face east.
@@ -253,7 +255,8 @@ async function drawSiteModel(project) {
     console.warn('The 3D model could not be loaded; showing the drawn blocks', e);
     return;
   }
-  if (state.project?.id !== project.id) return model.destroy(); // the buyer moved on while it loaded
+  // The buyer moved on, or the estate was redrawn (the ground was measured) while it loaded.
+  if (state.modelLoad !== load || state.project?.id !== project.id) return model.destroy();
   viewer.scene.primitives.add(model);
   state.siteModel = model;
   state.modelFor = project.id;
@@ -261,6 +264,20 @@ async function drawSiteModel(project) {
   if (state.roof) state.roof.show = false;
   for (const plot of project.plots) if (plot.block) plot.block.show = false;
   restyle();
+}
+
+/** The unit a clicked shape of the model belongs to: the shape's own part, or the nearest part above it. */
+function modelPartUnit(m, node) {
+  if (!m?.parts || !node) return null;
+  const mapped = (name) => (name && Object.hasOwn(m.parts, name) ? m.parts[name] : null);
+  if (mapped(node.name)) return mapped(node.name);
+  const t = m.tree;
+  let i = node.index;
+  for (let hops = 0; t && Number.isInteger(i) && i >= 0 && i < t.parent.length && hops < 64; hops++, i = t.parent[i]) {
+    const id = mapped(t.name[i]);
+    if (id) return id;
+  }
+  return null;
 }
 
 function drawEstate(project, fly = true) {
@@ -341,8 +358,7 @@ viewer.screenSpaceEventHandler.setInputAction((click) => {
   const picked = viewer.scene.pick(click.position);
   // A part of the architect's model that staff mapped to a unit opens that unit.
   if (state.siteModel && picked?.primitive === state.siteModel) {
-    const name = picked.detail?.node?.name;
-    const plotId = name && state.project?.siteModel?.parts?.[name];
+    const plotId = modelPartUnit(state.project?.siteModel, picked.detail?.node?.node);
     if (plotId) selectPlot(plotId);
     return;
   }

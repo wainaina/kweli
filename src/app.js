@@ -458,7 +458,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (model) {
       const b = await tourBuyer(req).catch(() => null);
       const m = await captures.forBuyer(req.tenant, model, { signedIn: Boolean(b?.consented) }).catch(() => null);
-      if (m?.placement) siteModel = { id: m.id, title: m.title, file: m.file || '', full: m.full, placement: m.placement, parts: m.parts || {}, capture: m.capture };
+      if (m?.placement) siteModel = { id: m.id, title: m.title, file: m.file || '', full: m.full, placement: m.placement, parts: m.parts || {}, tree: m.tree || null, capture: m.capture };
     }
     return { ...pub, plots, siteModel };
   }));

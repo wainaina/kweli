@@ -6,6 +6,8 @@ import * as THREE from 'three';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { api, esc, kes, loadBrand } from './common.js';
 
 const $ = (id) => document.getElementById(id);
@@ -163,7 +165,11 @@ async function loadModel(t) {
   const sun = new THREE.DirectionalLight(0xffffff, 2);
   sun.position.set(30, 60, 20);
   scene.add(sun);
-  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(t.file, (e) => e.total && ($('progress').textContent = e.loaded < e.total
+  // Models come compressed in any of the ways the server accepts: meshopt, Draco, or KTX2 textures.
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+    .setDRACOLoader(new DRACOLoader().setDecoderPath('/vendor/three-addons/libs/draco/'))
+    .setKTX2Loader(new KTX2Loader().setTranscoderPath('/vendor/three-addons/libs/basis/').detectSupport(renderer));
+  const gltf = await loader.loadAsync(t.file, (e) => e.total && ($('progress').textContent = e.loaded < e.total
     ? `Loading the 3D model… ${Math.round((e.loaded / e.total) * 100)}%` : 'Preparing the 3D scene…'));
   model = gltf.scene;
   model.scale.setScalar((UNITS[t.placement?.units] || 1) * (t.placement?.scale || 1));

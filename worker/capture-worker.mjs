@@ -128,10 +128,11 @@ async function runJob(job) {
       await report('upload', 0, true);
       await upload(job, 'model.glb', r.model);
       if (r.lod) await upload(job, 'lod.glb', r.lod).catch((e) => log(`job ${job.id}: light copy not taken: ${e.message}`));
-      await call('POST', `/api/worker/jobs/${job.id}/done`, { json: { stats: { ...r.stats, minutes: (Date.now() - t0) / 60000, worker: NAME } } });
-      log(`job ${job.id}: model done`);
+      const res = await call('POST', `/api/worker/jobs/${job.id}/done`, { json: { stats: { ...r.stats, minutes: (Date.now() - t0) / 60000, worker: NAME } } });
+      log(res?.refused ? `job ${job.id}: Kweli refused the model: ${res.error}` : `job ${job.id}: model done`);
       return;
     }
+    if (job.kind !== 'splat') throw new ScanError(`This computer doesn't know how to do "${job.kind}" jobs: update the worker`, { retry: true });
     const r = await makeScan({
       video, work: dir, signal: ac.signal,
       stage: (s, f) => { current = [s, f || 0]; report(s, f || 0); },

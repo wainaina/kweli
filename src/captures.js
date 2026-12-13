@@ -163,8 +163,8 @@ export function previewOf(m, gate) {
   }
   if (m.kind === 'model') {
     // The light copy if the worker made one; else no model until they sign in (the map keeps its blocks).
-    const { file, lod, fileBytes, upload, nodes, stations, ...view } = m;
-    return { ...view, ...base, ...(lod && { file: lod }), stations: (stations || []).slice(0, 1), locked: locked(names.slice(1)) };
+    const { file, lod, lodTree, tree, fileBytes, upload, nodes, stations, ...view } = m;
+    return { ...view, ...base, ...(lod && { file: lod, tree: lodTree || null }), stations: (stations || []).slice(0, 1), locked: locked(names.slice(1)) };
   }
   if (m.kind === 'splat') {
     const { file, lite, scanBytes, liteBytes, stations, ...view } = m;
@@ -181,7 +181,7 @@ export async function forBuyer(tenant, id, { signedIn = false } = {}) {
   const m = manifestOf(await publishedRow(tenant.id, id));
   const gate = GATES.includes(tenant.tour_gate) ? tenant.tour_gate : 'off';
   if (gate === 'off' || signedIn) {
-    const { lite, liteBytes, upload, nodes, ...rest } = m;
+    const { lite, liteBytes, lod, lodTree, upload, nodes, ...rest } = m;
     return media.signRefs({ ...rest, full: true, gate }, { tenantId: tenant.id });
   }
   return media.signRefs(previewOf(m, gate), { tenantId: tenant.id });
@@ -261,6 +261,13 @@ export async function update(tenantId, id, body) {
     const used = await usage(tenantId, [c.id]);
     if (used[c.id]?.length) throw new SalesError('Take it off its listings before moving it to another project');
     set.project_id = await projectOf(tenantId, body.projectId);
+    if (c.kind === 'model' && set.project_id !== c.project_id) {
+      // Its position and units belong to the old project.
+      if (c.status === 'published') throw new SalesError('Take the model back to review before moving it to another project');
+      delete m.placement;
+      delete m.parts;
+      set.manifest = JSON.stringify(m);
+    }
   }
   if (body?.stations !== undefined) {
     if (c.kind !== 'splat' || !m.file) throw new SalesError('Spots can be set once the 3D scan is ready');
@@ -316,7 +323,12 @@ export async function publish(tenantId, id, body, actor) {
   // The scan or model is what buyers see; the raw upload isn't needed any more.
   if (c.kind === 'splat' || c.kind === 'model') await fs.promises.rm(jobs.rawVideo(tenantId, c.id), { force: true });
   // A project shows one model at a time: the newest published.
-  if (c.kind === 'model') await db.run('UPDATE projects SET model = ? WHERE tenant_id = ? AND id = ?', [c.id, tenantId, c.project_id]);
+  if (c.kind === 'model') {
+    await db.run('UPDATE projects SET model = ? WHERE tenant_id = ? AND id = ?', [c.id, tenantId, c.project_id]);
+    // The model it replaces goes back to review, so staff see which one buyers get.
+    await db.run(`UPDATE captures SET status = 'ready_for_review', updated_at = now()
+      WHERE tenant_id = ? AND kind = 'model' AND project_id = ? AND id <> ? AND status = 'published'`, [tenantId, c.project_id, c.id]);
+  }
   return get(tenantId, c.id);
 }
 
@@ -454,19 +466,34 @@ async function putModelPart(tenantId, c, uploadId, buf, range, type) {
   if (['queued', 'processing'].includes(c.status) && start === 0) throw new SalesError('This model is being processed: wait for it, or archive it and start again');
   if (c.status === 'published') throw new SalesError('This model is published: take it back to review before replacing it');
   if (!Buffer.isBuffer(buf) || buf.length !== end - start + 1) throw new SalesError('The part is not the size its range says');
+  // Every part carries the whole size: it must stay what the first part said, and under the limit.
+  if (total > models.GLB_MAX_BYTES) throw new SalesError(`A model can be up to ${models.GLB_MAX_BYTES / 1048576} MB: export with fewer details`);
+  const sizeFile = `${partFile(tenantId, c.id, uploadId)}.size`;
+  if (start > 0 && Number(await fs.promises.readFile(sizeFile, 'utf8').catch(() => NaN)) !== total) {
+    throw new SalesError('The parts of this upload disagree about its size: start the upload again');
+  }
   if (start === 0) {
     if (models.isIfc(buf)) throw new SalesError('IFC files can\'t be converted yet: export the model as .glb');
     if (!models.isGlb(buf)) throw new SalesError('That isn\'t a .glb file. Export the model as binary glTF (.glb)');
-    if (total > models.GLB_MAX_BYTES) throw new SalesError(`A model can be up to ${models.GLB_MAX_BYTES / 1048576} MB: export with fewer details`);
+    // Big models wait as raw files: a few per company at a time, as for videos.
+    if (total > models.PUBLISHED_MAX_BYTES) {
+      const open = (await db.get(`SELECT count(*)::int AS n FROM captures WHERE tenant_id = ? AND kind = 'model' AND id <> ?
+        AND status IN ('queued', 'processing', 'failed') AND manifest LIKE '%"upload"%'`, [tenantId, c.id])).n;
+      if (open >= MAX_OPEN_VIDEOS) throw new SalesError(`${open} models are waiting to be processed or failed: publish or archive some first`, 429);
+    }
     await billing.check(tenantId, 'media_mb', total / 1048576);
   }
   const file = partFile(tenantId, c.id, uploadId);
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
   const have = (await fs.promises.stat(file).catch(() => null))?.size || 0;
-  if (start === 0 && have === 0) await makeRoom(path.dirname(file));
+  if (start === 0 && have === 0) {
+    await makeRoom(path.dirname(file));
+    await fs.promises.writeFile(sizeFile, String(total));
+  }
   if (start !== have) throw Object.assign(new SalesError(`Expected the part starting at byte ${have}`, 409), { received: have });
   await fs.promises.appendFile(file, buf);
   if (end + 1 < total) return { done: false, received: end + 1 };
+  await fs.promises.rm(sizeFile, { force: true });
   return finishModel(tenantId, c, file, total);
 }
 
@@ -488,8 +515,14 @@ async function finishModel(tenantId, c, file, total) {
     throw e;
   }
   const m = JSON.parse(c.manifest || '{}');
-  delete m.parts; // a new model has new parts
+  // A new version keeps the mappings of parts that still have the same names; its position and spots stay.
+  const kept = Object.entries(m.parts || {}).filter(([n]) => checked.nodes.includes(n));
+  if (kept.length) m.parts = Object.fromEntries(kept);
+  else delete m.parts;
   m.nodes = checked.nodes;
+  m.tree = checked.tree;
+  delete m.lodTree;
+  const old = [m.file, m.lod];
   m.upload = { format: 'glb', bytes: total, at: new Date().toISOString() };
   if (total <= models.PUBLISHED_MAX_BYTES) {
     await fs.promises.rm(file, { force: true });
@@ -497,6 +530,7 @@ async function finishModel(tenantId, c, file, total) {
     Object.assign(m, { file: stored.url, fileBytes: total });
     delete m.lod;
     await db.run("UPDATE captures SET manifest = ?, status = 'ready_for_review', updated_at = now() WHERE tenant_id = ? AND id = ?", [JSON.stringify(m), tenantId, c.id]);
+    for (const u of old) if (u && u !== stored.url) await media.removeByUrl(tenantId, u);
     return { done: true, queued: false, nodes: m.nodes.length };
   }
   const raw = jobs.rawVideo(tenantId, c.id);

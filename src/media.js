@@ -123,6 +123,12 @@ export async function remove(tenantId, key) {
   return { ok: true };
 }
 
+/** Delete a stored file by its address or private ref, if it is one of this company's (a file replaced by a new one). */
+export async function removeByUrl(tenantId, url) {
+  const row = url && await db.get('SELECT key FROM media WHERE tenant_id = ? AND url = ?', [tenantId, String(url)]);
+  if (row) await remove(tenantId, row.key).catch(() => {});
+}
+
 export const list = async (tenantId) => (await db.all('SELECT key, url, content_type, bytes, created_by, created_at FROM media WHERE tenant_id = ? ORDER BY created_at DESC', [tenantId]))
   .map((r) => (isPrivate(r.url) ? { ...r, url: signedUrl(r.url, { tenantId }), private: true } : r));
 

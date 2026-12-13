@@ -36,7 +36,10 @@ export function checkGlb(buf) {
   } catch {
     throw new SalesError('The .glb file\'s model description can\'t be read: export it again');
   }
-  if (String(json?.asset?.version || '') !== '2.0') throw new SalesError('Export as glTF 2.0');
+  if (!json || typeof json !== 'object' || String(json.asset?.version || '') !== '2.0') throw new SalesError('Export as glTF 2.0');
+  for (const k of ['extensionsUsed', 'extensionsRequired', 'buffers', 'images', 'meshes', 'nodes']) {
+    if (json[k] !== undefined && !Array.isArray(json[k])) throw new SalesError('The .glb file\'s model description is damaged: export it again');
+  }
   const used = [...new Set([...(json.extensionsUsed || []), ...(json.extensionsRequired || [])].map(String))];
   const odd = used.filter((e) => !ALLOWED.some((r) => r.test(e)));
   if (odd.length) throw new SalesError(`The model uses ${odd.join(', ')}, which buyers' browsers can't show: export without ${odd.length > 1 ? 'them' : 'it'}`);
@@ -47,14 +50,33 @@ export function checkGlb(buf) {
   if (!(json.meshes || []).length) throw new SalesError('The model has no shapes in it');
   const names = [];
   const seen = new Set();
-  for (const n of json.nodes || []) {
+  const all = json.nodes || [];
+  for (const n of all) {
     const name = text(n?.name, 200);
-    if (!name || seen.has(name) || (n.mesh === undefined && !(n.children || []).length)) continue;
+    if (!name || RESERVED_NAMES.has(name) || seen.has(name) || (n.mesh === undefined && !(Array.isArray(n.children) && n.children.length))) continue;
     seen.add(name);
     names.push(name);
     if (names.length >= MAX_NODES) break;
   }
-  return { json, nodes: names };
+  return { json, nodes: names, tree: tree(all, seen) };
+}
+
+// Part names a browser would confuse with an object's own workings.
+const RESERVED_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_TREE = 50000;
+
+/**
+ * Which part a clicked shape belongs to: each node's parent and its name if it can be mapped (else ''), by its
+ * index in the file. The map walks up from the shape clicked to the nearest part mapped to a unit.
+ */
+function tree(all, named) {
+  if (!all.length || all.length > MAX_TREE) return null;
+  const parent = new Array(all.length).fill(-1);
+  all.forEach((n, i) => {
+    for (const c of Array.isArray(n?.children) ? n.children : []) if (Number.isInteger(c) && c >= 0 && c < all.length && c !== i) parent[c] = i;
+  });
+  const name = all.map((n) => { const s = text(n?.name, 200); return named.has(s) ? s : ''; });
+  return { parent, name };
 }
 
 /** Metres between two points (haversine). */
@@ -97,7 +119,7 @@ export function checkParts(parts, nodes, plotIds) {
   const known = new Set(nodes || []);
   const inProject = new Set(plotIds);
   const used = new Map();
-  const out = {};
+  const out = Object.create(null);
   for (const [node, plot] of entries) {
     if (!known.has(node)) throw new SalesError(`The model has no part called "${text(node, 60)}"`);
     const id = String(plot);

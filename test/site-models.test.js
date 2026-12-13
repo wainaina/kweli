@@ -179,3 +179,52 @@ test('the demo model script makes a box per flat, named so "Match by name" finds
   for (const u of flats) assert.ok(nodes.includes(`Flat ${u.number}`), u.number);
   assert.equal(nodes.length, flats.length + 3);
 });
+
+test('damaged model descriptions are refused with a message, not a crash; odd part names are left out', () => {
+  for (const extraJson of [{ nodes: {} }, { buffers: 5 }, { extensionsUsed: 'abc' }, { meshes: 'x' }]) {
+    assert.throws(() => models.checkGlb(buildGlb([box('A', 0)], { extraJson })), /damaged|glTF 2\.0/, JSON.stringify(extraJson));
+  }
+  const c = models.checkGlb(buildGlb([box('__proto__', 0), box('constructor', 8), box('Flat 1', 16)]));
+  assert.deepEqual(c.nodes, ['Flat 1']);
+  assert.equal(c.tree.name.filter(Boolean).length, 1);
+  assert.equal(c.tree.parent.length, c.json.nodes.length);
+});
+
+test('a part upload can\'t grow past the size its first part declared, or past the limit', async () => {
+  const c = (await create()).capture.id;
+  const glb = buildGlb([box('A', 0)]);
+  const url = `/api/admin/captures/${c}/uploads/sizecheck0000000001`;
+  const part = (buf, start, total) => h.request(MLI, 'PUT', url, { token: sales, raw: buf,
+    headers: { 'Content-Type': 'model/gltf-binary', 'Content-Range': `bytes ${start}-${start + buf.length - 1}/${total}`, 'Content-Length': buf.length } });
+  const head = glb.subarray(0, 100);
+  assert.equal((await part(head, 0, glb.length)).status, 200);
+  assert.match((await part(glb.subarray(100, 200), 100, glb.length * 1000)).body.error, /disagree/);
+  assert.match((await part(glb.subarray(100, 200), 100, models.GLB_MAX_BYTES + 1)).body.error, /up to/);
+  const done = await part(glb.subarray(100), 100, glb.length);
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.equal(done.body.done, true);
+});
+
+test('one published model per project; a moved model loses the old project\'s position and units', async () => {
+  const pub = async (glbNames) => {
+    const c = (await create()).capture.id;
+    assert.equal((await upload(MLI, sales, c, buildGlb(glbNames.map((n, i) => box(n, i * 8))))).status, 200);
+    assert.equal((await patch(c, { placement: { lat: apt.center_lat, lon: apt.center_lon } })).status, 200);
+    const r = await h.request(MLI, 'POST', `/api/admin/captures/${c}/publish`, { token: own, body: { noFacesOrPlates: true, occupantsAgreed: true } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return c;
+  };
+  const a = await pub(['Old A']);
+  const b = await pub(['New B']);
+  const get = async (c) => (await h.request(MLI, 'GET', `/api/admin/captures/${c}`, { token: sales })).body;
+  assert.equal((await get(a)).capture.status, 'ready_for_review');
+  assert.equal((await get(b)).capture.status, 'published');
+  assert.equal((await h.request(MLI, 'GET', `/api/projects/${apt.id}`)).body.siteModel.id, b);
+  // Moving a published model is refused; a model in review moves without its placement and units.
+  const other = (await h.request(MLI, 'GET', '/api/projects')).body.find((p) => p.id !== apt.id);
+  assert.match((await patch(b, { projectId: other.id })).body.error, /back to review/);
+  const moved = await patch(a, { projectId: other.id });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(moved.body.manifest.placement, undefined);
+  await h.request(MLI, 'POST', `/api/admin/captures/${b}/unpublish`, { token: own });
+});
