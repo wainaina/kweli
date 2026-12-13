@@ -246,7 +246,9 @@ export async function done(worker, jobId, body) {
   const liteBuf = await fs.promises.readFile(jobFile(j.id, 'lite.sog')).catch(() => null);
   const lite = liteBuf && liteBuf.length < sog.length ? await media.put(j.tenant_id, liteBuf, 'application/x-sog', by, { maxBytes: SCAN_MAX_BYTES }) : null;
   const c = await db.get('SELECT manifest FROM captures WHERE tenant_id = ? AND id = ?', [j.tenant_id, j.capture_id]);
-  const m = { ...JSON.parse(c?.manifest || '{}'), ...view, file: scan.url, preview, scanBytes: sog.length, ...(lite && { lite: lite.url, liteBytes: liteBuf.length }) };
+  // A new scan replaces the old light copy too (none, if this run made none).
+  const { lite: _oldLite, liteBytes: _oldLiteBytes, ...before } = JSON.parse(c?.manifest || '{}');
+  const m = { ...before, ...view, file: scan.url, preview, scanBytes: sog.length, ...(lite && { lite: lite.url, liteBytes: liteBuf.length }) };
   await db.run("UPDATE captures SET manifest = ?, status = 'ready_for_review', updated_at = now() WHERE tenant_id = ? AND id = ?",
     [JSON.stringify(m), j.tenant_id, j.capture_id]);
   await db.run("UPDATE capture_jobs SET status = 'done', stage = 'upload', progress = 1, finished_at = now(), stats = ? WHERE id = ?",

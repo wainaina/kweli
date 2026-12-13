@@ -480,7 +480,8 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Cookie-authenticated writes take JSON only, so a form on another site can't post them.
   app.use(['/api/tours', '/api/buyer'], (req, res, next) => (req.method !== 'GET' && !req.is('application/json') ? res.status(415).json({ error: 'Send JSON' }) : next()));
   const signInWays = async (req) => ({ clik: Boolean(req.tenant.oidc_client_id && clik.baseUrl()), code: await buyerAuth.codesAvailable(req.tenant.id) });
-  app.get('/api/tours/:id', limit('tour', 60, 60000), wrap(async (req) => {
+  // Generous: many buyers share one mobile-network address.
+  app.get('/api/tours/:id', limit('tour', 600, 60000), wrap(async (req) => {
     const b = await tourBuyer(req);
     const m = await captures.forBuyer(req.tenant, req.params.id, { signedIn: Boolean(b?.consented) });
     return { ...m, signedIn: Boolean(b), ...(!m.full && { signIn: await signInWays(req), company: req.tenant.name }) };
@@ -497,7 +498,9 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.post('/api/tours/:id/view', limit('tour-full', 20, 60000), wrap(async (req) => {
     const b = await tourBuyer(req);
     if (!b) throw new sales.SalesError('Please sign in', 401);
-    if (!b.consented && req.tenant.tour_gate !== 'off') throw new sales.SalesError('Agree to be contacted first', 403);
+    // Nothing is noted unless the company gates its tours and the buyer agreed to it.
+    if (!req.tenant.tour_gate || req.tenant.tour_gate === 'off') return { viewId: null };
+    if (!b.consented) throw new sales.SalesError('Agree to be contacted first', 403);
     const today = await db.get("SELECT count(*)::int AS n FROM tour_views WHERE tenant_id = ? AND customer_id = ? AND started_at > now() - interval '1 day'", [req.tenant.id, b.customerId]);
     if (today.n >= TOURS_A_DAY) throw new sales.SalesError('That is a lot of tours for one day. Please come back tomorrow, or call us.', 429);
     const c = await captures.publishedRow(req.tenant.id, req.params.id);
@@ -506,7 +509,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     const plot = asked && (asked.tour === c.id || asked.project_id === c.project_id) ? asked
       : await db.get('SELECT id, project_id FROM plots WHERE tenant_id = ? AND tour = ? ORDER BY number LIMIT 1', [req.tenant.id, c.id]);
     const projectId = plot?.project_id || c.project_id || '';
-    const dealId = projectId && b.consented ? await sales.tourLead(req.tenant.id, { customerId: b.customerId, projectId, plotId: plot?.id || null, title: c.title }) : null;
+    const dealId = projectId ? await sales.tourLead(req.tenant.id, { customerId: b.customerId, customerIds: b.customerIds, projectId, plotId: plot?.id || null, title: c.title }) : null;
     const total = (m.kind === 'pano' ? m.rooms : m.stations)?.length || 0;
     const v = await db.get('INSERT INTO tour_views (tenant_id, customer_id, deal_id, capture_id, rooms_total) VALUES (?, ?, ?, ?, ?) RETURNING id', [req.tenant.id, b.customerId, dealId, c.id, total]);
     return { viewId: v.id };
@@ -531,7 +534,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (req.body?.consent !== true) throw new sales.SalesError(`Please tick the box to agree that ${req.tenant.name} may contact you about this home`);
     return buyerAuth.requestCode(req.tenant.id, req.body?.phone, { brandName: req.tenant.name });
   }));
-  app.post('/api/buyer/verify', limit('buyer-verify', 20, 10 * 60000), wrap(async (req, res) => {
+  app.post('/api/buyer/verify', limit('buyer-verify', 60, 10 * 60000), wrap(async (req, res) => {
     const r = await buyerAuth.verifyCode(req.tenant.id, req.body?.phone, req.body?.code, { name: req.body?.name });
     if (req.body?.consent === true) await privacy.recordConsentFor(req.tenant.id, r.customerId, 'tour');
     await buyerAuth.startSession(req, res, { customerId: r.customerId });

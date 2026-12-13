@@ -11,6 +11,7 @@ import { db } from './db.js';
 import { SalesError, normalizePhone } from './sales.js';
 import * as providers from './providers.js';
 import * as messages from './messages.js';
+import * as secrets from './secrets.js';
 
 export const COOKIE = 'kweli_buyer';
 export const BUYER_DAYS = 14;
@@ -22,12 +23,11 @@ export const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('
 export const cookies = (req) => Object.fromEntries(String(req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((x) => x[0])
   .map(([k, ...v]) => { try { return [k, decodeURIComponent(v.join('='))]; } catch { return [k, '']; } }));
 
-// The pepper keeps a stolen database from being enough to brute-force live codes offline.
-let pepper = null;
-const codeHash = (tenantId, phone, code) => {
-  pepper ||= process.env.KWELI_SECRET || process.env.CLIK_KEY_SECRET || crypto.randomBytes(32).toString('hex');
-  return crypto.createHmac('sha256', pepper).update(`${tenantId}:${phone}:${code}`).digest('hex');
-};
+// The pepper (from KWELI_SECRET_KEY) keeps a stolen database from being enough to brute-force live codes offline.
+const codeHash = (tenantId, phone, code) => crypto.createHmac('sha256', secrets.derive('buyer-codes')).update(`${tenantId}:${phone}:${code}`).digest('hex');
+const PER_COMPANY_DAY = 500;
+// Demo codes (shown on screen) are never allowed on a production server, nor once real SMS is on.
+const demoCodes = () => process.env.KWELI_DEMO_CODES === '1' && process.env.NODE_ENV !== 'production' && !providers.liveOnServer();
 
 /** Start a buyer's session on this site: the cookie, and the row behind it. */
 export async function startSession(req, res, { customerId, clikCustomer = '' }) {
@@ -59,7 +59,7 @@ export async function sessionOf(req) {
 
 /** Can this company's site text a code now? */
 export async function codesAvailable(tenantId) {
-  if (process.env.KWELI_DEMO_CODES === '1') return true;
+  if (demoCodes()) return true;
   if (!providers.liveOnServer()) return false;
   const s = await messages.settings(tenantId);
   return messages.isLive(s, s.textVia);
@@ -68,15 +68,19 @@ export async function codesAvailable(tenantId) {
 /** Send a sign-in code to a phone. */
 export async function requestCode(tenantId, rawPhone, { brandName = '' } = {}) {
   const phone = normalizePhone(rawPhone);
+  // Kenyan mobiles only: no texts to premium or foreign numbers on the company's account.
+  if (!/^254[17]\d{8}$/.test(phone)) throw new SalesError('Enter a Kenyan mobile number (07… or 01…)');
   if (!(await codesAvailable(tenantId))) throw new SalesError('Codes by text are not switched on for this site. Sign in with Clik instead.', 409);
   const sentLastHour = (await db.get("SELECT count(*)::int AS n FROM outbox WHERE tenant_id = ? AND to_addr = ? AND kind = 'code' AND created_at > now() - interval '1 hour'", [tenantId, phone]))?.n || 0;
   if (sentLastHour >= PER_PHONE_HOUR) throw new SalesError('Too many codes for this number. Please wait an hour, or sign in with Clik.', 429);
+  const today = (await db.get("SELECT count(*)::int AS n FROM outbox WHERE tenant_id = ? AND kind = 'code' AND created_at > now() - interval '1 day'", [tenantId]))?.n || 0;
+  if (today >= PER_COMPANY_DAY) throw new SalesError('Sign-in by text is busy right now. Please try again later, or call us.', 429);
   const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
   await db.run(`INSERT INTO buyer_codes (tenant_id, phone, code_hash, tries, expires_at, created_at) VALUES (?, ?, ?, 0, now() + make_interval(mins => ?::int), now())
     ON CONFLICT (tenant_id, phone) DO UPDATE SET code_hash = EXCLUDED.code_hash, tries = 0, expires_at = EXCLUDED.expires_at, created_at = now()`,
   [tenantId, phone, codeHash(tenantId, phone, code), CODE_MINUTES]);
   const text = `${code} is your ${brandName || 'sign-in'} code. It works for ${CODE_MINUTES} minutes. Don't share it.`;
-  if (process.env.KWELI_DEMO_CODES === '1' && !providers.liveOnServer()) {
+  if (demoCodes()) {
     await messages.logCode(tenantId, phone, 'simulated');
     return { sent: false, demoCode: code };
   }
@@ -90,15 +94,18 @@ export async function requestCode(tenantId, rawPhone, { brandName = '' } = {}) {
  */
 export async function verifyCode(tenantId, rawPhone, code, { name = '' } = {}) {
   const phone = normalizePhone(rawPhone);
-  const row = await db.get('SELECT * FROM buyer_codes WHERE tenant_id = ? AND phone = ?', [tenantId, phone]);
-  if (!row || new Date(row.expires_at) < new Date()) throw new SalesError('That code has expired. Ask for a new one.', 400);
+  // Each try is claimed before the check, so guesses sent at once still count one by one.
+  const row = await db.get('UPDATE buyer_codes SET tries = tries + 1 WHERE tenant_id = ? AND phone = ? AND tries < ? AND expires_at > now() RETURNING code_hash, tries',
+    [tenantId, phone, MAX_TRIES]);
+  if (!row) throw new SalesError('That code has expired. Ask for a new one.', 400);
   const good = crypto.timingSafeEqual(Buffer.from(row.code_hash, 'hex'), Buffer.from(codeHash(tenantId, phone, String(code || '').replace(/\D/g, '')), 'hex'));
   if (!good) {
-    const t = await db.get('UPDATE buyer_codes SET tries = tries + 1 WHERE tenant_id = ? AND phone = ? RETURNING tries', [tenantId, phone]);
-    if (t.tries >= MAX_TRIES) await db.run('DELETE FROM buyer_codes WHERE tenant_id = ? AND phone = ?', [tenantId, phone]);
-    throw new SalesError(t.tries >= MAX_TRIES ? 'Too many wrong codes. Ask for a new one.' : 'That code is not right. Check the text and try again.', 400);
+    if (row.tries >= MAX_TRIES) await db.run('DELETE FROM buyer_codes WHERE tenant_id = ? AND phone = ? AND code_hash = ?', [tenantId, phone, row.code_hash]);
+    throw new SalesError(row.tries >= MAX_TRIES ? 'Too many wrong codes. Ask for a new one.' : 'That code is not right. Check the text and try again.', 400);
   }
-  await db.run('DELETE FROM buyer_codes WHERE tenant_id = ? AND phone = ?', [tenantId, phone]);
+  // Used once: only the request that deletes it signs in.
+  const used = await db.get('DELETE FROM buyer_codes WHERE tenant_id = ? AND phone = ? AND code_hash = ? RETURNING phone', [tenantId, phone, row.code_hash]);
+  if (!used) throw new SalesError('That code has expired. Ask for a new one.', 400);
   let c = await db.get('SELECT * FROM customers WHERE tenant_id = ? AND phone = ? ORDER BY id LIMIT 1', [tenantId, phone]);
   if (!c) {
     c = await db.get('INSERT INTO customers (tenant_id, name, phone, email) VALUES (?, ?, ?, ?) RETURNING *', [tenantId, String(name || '').trim().slice(0, 120) || 'Buyer', phone, '']);

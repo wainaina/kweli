@@ -398,7 +398,7 @@ renderer.setAnimationLoop(() => {
   $('loading').classList.add('done');
   window.__tourReady = true;
   if (!tour.full) gateBar();
-  else if (tour.signedIn && !PREVIEW) startBeats(id);
+  else if (tour.signedIn && !PREVIEW && tour.gate && tour.gate !== 'off') startBeats(id);
 })().catch((e) => {
   $('progress').textContent = e.message;
   document.querySelector('.t-spinner')?.remove();
@@ -481,6 +481,7 @@ function gateDialog() {
 async function startBeats(id) {
   let viewId;
   try { viewId = (await api(`/api/tours/${id}/view`, { method: 'POST', body: { unit: unitId || undefined } })).viewId; } catch { return; }
+  if (!viewId) return;
   const t0 = Date.now();
   const beat = () => api(`/api/tours/${id}/progress`, { method: 'POST', body: { viewId, rooms: [...seen], seconds: Math.round((Date.now() - t0) / 1000) } }).catch(() => {});
   setInterval(() => document.visibilityState === 'visible' && beat(), 30000);

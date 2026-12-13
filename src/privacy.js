@@ -57,6 +57,9 @@ export async function exportFor(deal) {
     payments: await db.all(`SELECT d.ref, p.amount, p.method, p.receipt, p.status, p.completed_at FROM payments p JOIN deals d ON d.tenant_id = p.tenant_id AND d.id = p.deal_id WHERE p.tenant_id = ? AND p.deal_id IN ${inIds} ORDER BY p.id`, [t, ...ids]),
     siteVisits: await db.all(`SELECT v.visit_date, v.pickup, v.status FROM site_visits v WHERE v.tenant_id = ? AND v.deal_id IN ${inIds} ORDER BY v.id`, [t, ...ids]),
     messages: await db.all(`SELECT o.channel, o.subject, o.body, o.status, o.created_at FROM outbox o WHERE o.tenant_id = ? AND o.deal_id IN ${inIds} ORDER BY o.id`, [t, ...ids]),
+    savedHomes: await db.all('SELECT s.plot_id AS listing, s.created_at FROM saved_homes s WHERE s.tenant_id = ? AND s.customer_id = ? ORDER BY s.created_at', [t, c.id]),
+    walkThroughsWatched: (await db.all(`SELECT v.capture_id, cp.title, v.rooms_seen, v.seconds, v.started_at FROM tour_views v LEFT JOIN captures cp ON cp.tenant_id = v.tenant_id AND cp.id = v.capture_id
+      WHERE v.tenant_id = ? AND v.customer_id = ? ORDER BY v.id`, [t, c.id])).map((v) => ({ title: v.title || v.capture_id, rooms: JSON.parse(v.rooms_seen || '[]'), seconds: v.seconds, at: v.started_at })),
   };
 }
 
@@ -104,6 +107,11 @@ export async function erase(t, requestId, user) {
     await q.run("UPDATE deal_changes SET words = '(erased)', detail = '{}', note = '' WHERE tenant_id = ? AND kind = 'move_buyer' AND (words LIKE ? OR detail LIKE ?)", [t, named, `%"phone":"${c.phone}"%`]);
     await q.run("UPDATE events SET note = '(erased)' WHERE tenant_id = ? AND kind = 'change' AND note LIKE ?", [t, named]);
     await q.run("UPDATE events SET note = '(erased)' WHERE tenant_id = ? AND deal_id IN (SELECT id FROM deals WHERE tenant_id = ? AND customer_id = ?) AND kind IN ('enquiry', 'note', 'message')", [t, t, r.customer_id]);
+    // Signed-in traces: sessions (signed out at once), codes, saved homes and the walk-throughs watched.
+    await q.run('DELETE FROM buyer_sessions WHERE tenant_id = ? AND customer_id = ?', [t, r.customer_id]);
+    await q.run('DELETE FROM buyer_codes WHERE tenant_id = ? AND phone = ?', [t, c.phone]);
+    await q.run('DELETE FROM saved_homes WHERE tenant_id = ? AND customer_id = ?', [t, r.customer_id]);
+    await q.run('DELETE FROM tour_views WHERE tenant_id = ? AND customer_id = ?', [t, r.customer_id]);
     await q.run("UPDATE privacy_requests SET status = 'done', closed_by = ?, outcome = 'Erased', closed_at = now() WHERE id = ?", [user.name || user.email, r.id]);
     return { ok: true };
   });

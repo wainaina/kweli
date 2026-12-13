@@ -33,6 +33,9 @@ function key() {
   }
 }
 
+/** A key for one purpose (signing codes, links), from the master key: the same in every process and restart. */
+export const derive = (label) => crypto.createHmac('sha256', key()).update(`kweli:${label}`).digest();
+
 /** Encrypt `plain` for one tenant. Empty in, empty out. */
 export function seal(tenantId, plain) {
   if (!plain) return '';

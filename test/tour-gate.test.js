@@ -184,3 +184,41 @@ test('gate "all": signed-out buyers get the title and picture only', async () =>
   await gate('off');
   assert.equal((await h.request(MLI, 'GET', `/api/tours/${tourId}`)).body.full, true);
 });
+
+test('with the gate off, a signed-in buyer is not tracked and no lead is made', async () => {
+  const cookie = await signIn('0712 001 111', 'Mutua Test (test)');
+  const v = await h.request(MLI, 'POST', `/api/tours/${tourId}/view`, { body: { unit: unit.id }, ...as(cookie) });
+  assert.equal(v.status, 200);
+  assert.equal(v.body.viewId, null);
+  assert.equal((await h.db.get("SELECT count(*)::int AS n FROM deals d JOIN customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id WHERE c.name = 'Mutua Test (test)'")).n, 0);
+});
+
+test('codes go only to Kenyan mobiles', async () => {
+  for (const phone of ['+44 7700 900123', '0201234567', '+254 20 1234567']) {
+    const r = await h.request(MLI, 'POST', '/api/buyer/code', { body: { phone, consent: true } });
+    assert.equal(r.status, 400, phone);
+  }
+});
+
+test('guesses sent at once still count one by one', async () => {
+  const phone = '0712 001 222';
+  const code = (await h.request(MLI, 'POST', '/api/buyer/code', { body: { phone, consent: true } })).body.demoCode;
+  const wrong = String((Number(code) + 3) % 1_000_000).padStart(6, '0');
+  const all = await Promise.all(Array.from({ length: 8 }, () => h.request(MLI, 'POST', '/api/buyer/verify', { body: { phone, code: wrong } })));
+  assert.ok(all.every((r) => r.status === 400 || r.status === 429), all.map((r) => r.status).join());
+  assert.equal((await h.request(MLI, 'POST', '/api/buyer/verify', { body: { phone, code } })).status, 400, 'the code is gone after 5 tries');
+});
+
+test('erasing a buyer signs them out and removes their saved homes and tour views', async () => {
+  const cookie = await signIn('0712 001 333', 'Wafula Test (test)');
+  await h.request(MLI, 'POST', '/api/me/saved', { body: { unit: unit.id }, ...as(cookie) });
+  const cust = await h.db.get("SELECT id FROM customers WHERE tenant_id = 'mlima' AND name = 'Wafula Test (test)'");
+  await h.db.run("INSERT INTO tour_views (tenant_id, customer_id, capture_id) VALUES ('mlima', ?, ?)", [cust.id, tourId]);
+  const req = await h.db.get("INSERT INTO privacy_requests (tenant_id, customer_id, kind, status) VALUES ('mlima', ?, 'erase', 'open') RETURNING id", [cust.id]);
+  const r = await h.request(MLI, 'POST', `/api/admin/privacy/${req.id}/erase`, { token: own, body: {} });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((await h.request(MLI, 'GET', '/api/me/saved', as(cookie))).status, 401);
+  for (const table of ['saved_homes', 'tour_views', 'buyer_sessions']) {
+    assert.equal((await h.db.get(`SELECT count(*)::int AS n FROM ${table} WHERE tenant_id = 'mlima' AND customer_id = ?`, [cust.id])).n, 0, table);
+  }
+});
