@@ -623,7 +623,9 @@ CREATE TABLE IF NOT EXISTS capture_workers (
 -- Single listings: a project with one unit (one house, flat or plot), listed by an agent or the owner.
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS single BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS agent_id BIGINT;                        -- staff_users.id: new leads on this project go to them
-ALTER TABLE projects ADD COLUMN IF NOT EXISTS seller TEXT NOT NULL DEFAULT '{}';      -- JSON, private: { name, phone, agreement } of the owner selling through the agency
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS seller TEXT NOT NULL DEFAULT '{}';
+-- A unit's own photos: JSON [{ url, caption }], the company's own media only, up to 20. Shown on its page and sent to Clik.
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS photos TEXT NOT NULL DEFAULT '[]';      -- JSON, private: { name, phone, agreement } of the owner selling through the agency
 
 CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (tenant_id, deal_id);

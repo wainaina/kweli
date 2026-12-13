@@ -544,6 +544,7 @@ async function renderDrawer() {
     <button class="btn btn-ghost btn-sm" data-share="/p/${encodeURIComponent(state.project.id)}/${encodeURIComponent(plot.number)}" data-title="${esc(`${noun()} ${plot.number}, ${state.project.name}`)}">Share this ${noun().toLowerCase()}</button>
     <div class="row" style="margin-bottom:.6rem"><span class="badge b-${esc(plot.status)}">${esc(plot.status.replace(/_/g, ' '))}</span>
       <span class="small muted">${esc(plot.size_label)}${isApt() || isRow() ? '' : ` · ${Math.round(plot.area_m2)} m²`}</span></div>
+    ${plot.photos?.length ? `<div class="unit-photos">${plot.photos.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.caption || `${noun()} ${plot.number}`)}" loading="lazy"></a>`).join('')}</div>` : ''}
     <p class="small">${esc(plot.frontage)}</p>
     ${isApt() ? `<div class="row" style="gap:.4rem;margin-bottom:.6rem">
       ${plot.tour ? `<button class="btn btn-sm" id="walkbtn">▶ Walk through it</button>` : ''}

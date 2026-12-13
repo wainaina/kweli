@@ -525,3 +525,11 @@ body.has-nav .card > table { min-width: 34rem; }
 .filters .f-check input { width: auto; }
 .filters .f-end { display: flex; align-items: center; gap: .5rem; margin-left: auto; white-space: nowrap; }
 @media (max-width: 640px) { .filters .f-select { max-width: none; flex-basis: 45%; } .filters .f-end { margin-left: 0; width: 100%; justify-content: space-between; } }
+
+/* A unit's photos (staff) and the gallery in the buyer's unit panel */
+.stk-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(9rem,1fr));gap:.6rem;margin-top:.6rem}
+.stk-photos figure{margin:0;display:grid;gap:.3rem}
+.stk-photos img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:.4rem;background:#eee}
+.unit-photos{display:flex;gap:.4rem;overflow-x:auto;margin:.4rem 0 .6rem;scroll-snap-type:x mandatory}
+.unit-photos a{flex:0 0 auto;scroll-snap-align:start}
+.unit-photos img{height:6.5rem;width:auto;border-radius:.4rem;display:block}

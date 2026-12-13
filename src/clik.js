@@ -131,7 +131,9 @@ export function siteLinks(plot, project, site, { live = false } = {}) {
   const out = {};
   if (site.public || !live) out.return_url = unit;
   if (site.public) {
+    const photos = (() => { try { return JSON.parse(plot.photos || '[]'); } catch { return []; } })();
     out.media = [
+      ...photos.slice(0, 20).map((x) => ({ url: /^https?:\/\//.test(x.url) ? x.url : `${site.url}${x.url}`, kind: 'photo', ...(x.caption && { caption: x.caption }) })),
       ...(plot.tour ? [{ url: `${site.url}/tour.html?unit=${encodeURIComponent(plot.id)}`, kind: 'tour', caption: `3D walk-through of ${plot.number}` }] : []),
       { url: unit, kind: 'plan', caption: `Site plan: where ${plot.number} sits in ${project.name}` },
     ];

@@ -8,6 +8,22 @@ import { parseCsv, buildProject, cleanSeller } from './onboarding.js';
 import { insertProject, insertPlot } from './seed.js';
 import * as billing from './billing.js';
 import * as clik from './clik.js';
+import * as media from './media.js';
+
+export const MAX_PHOTOS = 20;
+/** A unit's photos: the company's own pictures, with a short caption each, in the order shown. */
+export function cleanPhotos(tenantId, v) {
+  if (!Array.isArray(v)) throw new SalesError('photos must be a list');
+  if (v.length > MAX_PHOTOS) throw new SalesError(`Up to ${MAX_PHOTOS} photos a unit`);
+  const seen = new Set();
+  return v.map((x, i) => {
+    const url = String(x?.url || '');
+    if (!media.ownsPhoto(tenantId, url)) throw new SalesError(`Photo ${i + 1} must be one you uploaded (JPEG, PNG or WebP)`);
+    if (seen.has(url)) throw new SalesError(`Photo ${i + 1} is in the list twice`);
+    seen.add(url);
+    return { url, caption: String(x?.caption ?? '').replace(/\s+/g, ' ').trim().slice(0, 120) };
+  });
+}
 
 const str = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const STATUSES = ['for_sale', 'coming_soon', 'sold_out'];
@@ -31,7 +47,7 @@ const LIVE_DEAL = "SELECT 1 FROM deals WHERE tenant_id = ? AND plot_id = ? AND s
 
 export async function list(tenantId, { seller = true } = {}) {
   const projects = await db.all('SELECT * FROM projects WHERE tenant_id = ? ORDER BY seq', [tenantId]);
-  const plots = await db.all(`SELECT id, project_id, number, size_label, area_m2, price, rent_monthly, nightly_rate, status, floor, unit_type, aspect, frontage, title_no,
+  const plots = await db.all(`SELECT id, project_id, number, size_label, area_m2, price, rent_monthly, nightly_rate, status, floor, unit_type, aspect, frontage, title_no, photos,
       EXISTS (SELECT 1 FROM deals d WHERE d.tenant_id = plots.tenant_id AND d.plot_id = plots.id AND d.stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost')) AS in_deal
     FROM plots WHERE tenant_id = ? ORDER BY project_id, floor NULLS FIRST, number`, [tenantId]);
   return projects.map((p) => ({
@@ -39,7 +55,7 @@ export async function list(tenantId, { seller = true } = {}) {
     kind: p.kind, status: p.status, completion: p.completion, deposit_pct: p.deposit_pct, booking_fee: p.booking_fee, title_fee: p.title_fee,
     instalment_markup_pct: p.instalment_markup_pct, plans: JSON.parse(p.plans), reservation_days: p.reservation_days, title_days: p.title_days,
     single: p.single, agent_id: p.agent_id, ...(seller && { seller: JSON.parse(p.seller || '{}') }),
-    units: plots.filter((u) => u.project_id === p.id),
+    units: plots.filter((u) => u.project_id === p.id).map((u) => ({ ...u, photos: JSON.parse(u.photos || '[]') })),
   }));
 }
 
@@ -102,6 +118,7 @@ export async function updateUnit(tenantId, plotId, b = {}) {
   if (b.size_label !== undefined) next.size_label = str(b.size_label, 80);
   if (b.area_m2 !== undefined) { next.area_m2 = Number(b.area_m2); if (!(next.area_m2 > 0 && next.area_m2 < 10_000_000)) throw new SalesError('Check the area'); }
   for (const k of ['unit_type', 'aspect', 'frontage', 'title_no']) if (b[k] !== undefined) next[k] = str(b[k], k === 'frontage' ? 200 : 80);
+  if (b.photos !== undefined) next.photos = JSON.stringify(cleanPhotos(tenantId, b.photos));
   if (b.status !== undefined && b.status !== u.status) {
     const move = `${u.status}>${b.status}`;
     if (!['available>not_for_sale', 'not_for_sale>available'].includes(move)) throw new SalesError('Units can only be taken off sale or put back on sale here; sales move them along the pipeline');
@@ -112,7 +129,10 @@ export async function updateUnit(tenantId, plotId, b = {}) {
   if (!keys.length) return { changed: {} };
   await db.run(`UPDATE plots SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE tenant_id = ? AND id = ?`, [...keys.map((k) => next[k]), tenantId, u.id]);
   const changed = {};
-  for (const k of keys) if (String(u[k]) !== String(next[k])) changed[k] = { from: u[k], to: next[k] };
+  for (const k of keys) {
+    if (String(u[k]) === String(next[k])) continue;
+    changed[k] = k === 'photos' ? { from: `${JSON.parse(u.photos || '[]').length} photos`, to: `${JSON.parse(next.photos).length} photos` } : { from: u[k], to: next[k] };
+  }
   clik.nudge(tenantId);
   return { changed, unit: u.number };
 }
