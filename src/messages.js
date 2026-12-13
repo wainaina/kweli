@@ -114,7 +114,7 @@ const saveRaw = (tenantId, s) => db.run('UPDATE tenants SET messaging = ? WHERE 
 const channelOf = (ch) => (ch === 'email' ? 'email' : 'sms');
 /** Whether this company's messages on a channel really go out now. `s` is the stored settings. */
 const isLiveRaw = (s, ch) => providers.liveOnServer() && Boolean(s.providers?.[channelOf(ch)]?.enabled) && s.providers[channelOf(ch)].type !== 'none';
-const isLive = (s, ch) => (ch === 'email' ? s.live.email : s.live.text);
+export const isLive = (s, ch) => (ch === 'email' ? s.live.email : s.live.text);
 
 export async function settings(tenantId) {
   const s = await raw(tenantId);
@@ -429,6 +429,30 @@ export async function sendTest(tenantId, { channel, to, kind = 'payment_received
     await ins('failed', { provider: p.type, error: e.message });
     throw new SalesError(`The test failed: ${e.message}`);
   }
+}
+
+/**
+ * A buyer's sign-in code (src/buyer-auth.js): sent at once, not queued, and kept in the outbox with the
+ * code blanked out, so nobody reading the outbox can sign in as the buyer.
+ */
+export async function sendCode(tenantId, phone, text) {
+  const s = await raw(tenantId);
+  const set = await settings(tenantId);
+  const channel = set.textVia;
+  const p = s.providers?.[channelOf(channel)];
+  if (!isLiveRaw(s, channel)) throw new SalesError('Codes by text are not switched on for this site. Sign in with Clik instead.', 409);
+  try {
+    const r = await providers.send(tenantId, p, { channel, to: phone, text, kind: 'code', ref: '' });
+    await logCode(tenantId, phone, 'sent', { provider: r.provider, id: r.id, channel });
+  } catch (e) {
+    await logCode(tenantId, phone, 'failed', { provider: p?.type, error: e.message, channel });
+    throw new SalesError("We couldn't text the code just now. Please try again, or sign in with Clik.", 502);
+  }
+}
+export async function logCode(tenantId, phone, status, { provider = '', id = '', error = '', channel = 'sms' } = {}) {
+  await db.run(`INSERT INTO outbox (tenant_id, channel, to_addr, kind, subject, body, status, provider, provider_id, error, sent_at, created_by)
+    VALUES (?, ?, ?, 'code', '', ?, ?, ?, ?, ?, ?, 'sign-in')`,
+  [tenantId, channel, phone, 'Sign-in code: ••••••', status, provider, id, String(error).slice(0, 500), status === 'sent' ? new Date().toISOString() : null]);
 }
 
 /** Hand queued messages to each company's provider. Failures are tried again later, up to 4 times. */

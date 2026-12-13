@@ -50,6 +50,7 @@ function clampToBounds(p) {
 }
 
 function goTo(station, ms = 1300) {
+  if (station?.name) seen.add(station.name);
   const to = new THREE.Vector3(...station.pos);
   const ang = lookAtYawPitch(to, new THREE.Vector3(...station.look));
   // Turn the short way round.
@@ -162,6 +163,7 @@ async function loadPano(t) {
 async function showRoom(name, first = false) {
   const r = tour.rooms.find((x) => x.name === name);
   if (!r) return;
+  seen.add(r.name);
   if (!first) $('fade').classList.add('on');
   const [tex] = await Promise.all([texLoader.loadAsync(r.file), new Promise((ok) => setTimeout(ok, first ? 0 : 350))]);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -274,10 +276,13 @@ function renderChrome(brand) {
   if (t.creditUrl) $('credit').href = t.creditUrl;
   else $('credit').removeAttribute('href');
   $('note').innerHTML = t.note ? esc(t.note) : '';
-  const list = t.kind === 'splat' ? t.stations : t.rooms;
-  $('stations').innerHTML = list.map((s) => `<button class="t-btn" data-station="${esc(s.name)}">${esc(s.name)}</button>`).join('');
+  const list = (t.kind === 'splat' ? t.stations : t.rooms) || [];
+  // Rooms of a gated tour: named, locked, and a click asks for the sign-in.
+  $('stations').innerHTML = list.map((s) => `<button class="t-btn" data-station="${esc(s.name)}">${esc(s.name)}</button>`).join('')
+    + (t.locked || []).map((n) => `<button class="t-btn t-locked" data-locked aria-label="${esc(n)}: sign in to see it">🔒 ${esc(n)}</button>`).join('');
   $('stations').querySelectorAll('[data-station]').forEach((b) => (b.onclick = () =>
     t.kind === 'splat' ? goTo(t.stations.find((s) => s.name === b.dataset.station)) : showRoom(b.dataset.station)));
+  $('stations').querySelectorAll('[data-locked]').forEach((b) => (b.onclick = () => gateDialog()));
   if (!unit) return;
   const open = unit.status === 'available';
   $('cta').hidden = false;
@@ -286,6 +291,7 @@ function renderChrome(brand) {
     <h2>${esc(unit.project.kind === 'apartments' ? 'Apartment' : 'Plot')} ${esc(unit.number)}</h2>
     <div class="price">${esc(kes(unit.price))}</div>
     <div class="small muted">${unit.project.deposit_pct}% deposit · ${esc(unit.project.completion || '')}</div>
+    ${tour.signedIn && tour.full ? `<button class="btn btn-ghost btn-sm" id="t-save">♡ Save this home</button>` : ''}
     ${open ? `<button class="btn btn-block" id="t-reserve">Reserve · ${esc(kes(unit.project.booking_fee))} booking fee</button>
       <button class="btn btn-ghost btn-block" id="t-visit">Book an in-person viewing</button>`
       : `<p class="small"><span class="badge b-${esc(unit.status)}">${esc(unit.status.replace(/_/g, ' '))}</span> This one is taken. Close the tour to pick another.</p>`}
@@ -294,6 +300,13 @@ function renderChrome(brand) {
       : `Scan of the ${t.title.toLowerCase()}, not an artist’s impression. ${unit.number} has the same layout and finishes; the floor and the view differ.`)}</div>`;
   const send = (action) => (inFrame ? parent.postMessage({ type: 'tour-action', action, unit: unit.id }, location.origin)
     : (location.href = `./?project=${encodeURIComponent(unit.project.id)}&unit=${encodeURIComponent(unit.id)}&action=${action}`));
+  if ($('t-save')) $('t-save').onclick = async () => {
+    try {
+      await api('/api/me/saved', { method: 'POST', body: { unit: unit.id } });
+      $('t-save').textContent = '♥ Saved to your account';
+      $('t-save').disabled = true;
+    } catch (e) { $('t-save').textContent = e.message; }
+  };
   if (open) {
     $('t-reserve').onclick = () => send('reserve');
     $('t-visit').onclick = () => send('visit');
@@ -352,8 +365,30 @@ renderer.setAnimationLoop(() => {
   const id = tourId || unit?.tour;
   if (!/^[a-z0-9_-]+$/.test(id || '')) throw new Error('No walk-through for this listing yet');
   tour = PREVIEW
-    ? (await api(`/api/admin/captures/${id}`, { token: sessionStorage.getItem('kweli-staff') || '' })).manifest
+    ? { ...(await api(`/api/admin/captures/${id}`, { token: sessionStorage.getItem('kweli-staff') || '' })).manifest, full: true }
     : await api(`/api/tours/${id}`);
+  // Back from Sign in with Clik with the box ticked before leaving: agree now, then load the full tour.
+  if (!PREVIEW && !tour.full && tour.signedIn && sessionStorage.getItem(`kweli-tour-consent:${id}`) === '1') {
+    sessionStorage.removeItem(`kweli-tour-consent:${id}`);
+    await api(`/api/tours/${id}/unlock`, { method: 'POST', body: { consent: true } });
+    tour = await api(`/api/tours/${id}`);
+  }
+  const posterOnly = !tour.full && ((tour.kind === 'pano' && !tour.rooms?.length) || (tour.kind === 'splat' && !tour.file) || tour.gate === 'all');
+  if (posterOnly) {
+    document.title = `${tour.title} · walk-through`;
+    renderChrome(brand);
+    if (tour.preview) {
+      const img = document.createElement('img');
+      img.className = 't-poster';
+      img.alt = tour.title;
+      img.src = tour.preview;
+      $('view').hidden = true;
+      document.body.prepend(img);
+    }
+    $('loading').classList.add('done');
+    gateDialog();
+    return;
+  }
   if (tour.kind === 'pano' && !tour.rooms?.length) throw new Error('Upload a 360° photo to see it here');
   if (tour.kind === 'splat' && !tour.file) throw new Error('The 3D scan is not ready yet');
   document.title = `${tour.title} · walk-through`;
@@ -362,10 +397,95 @@ renderer.setAnimationLoop(() => {
   await (tour.kind === 'splat' ? loadSplat(tour) : loadPano(tour));
   $('loading').classList.add('done');
   window.__tourReady = true;
+  if (!tour.full) gateBar();
+  else if (tour.signedIn && !PREVIEW) startBeats(id);
 })().catch((e) => {
   $('progress').textContent = e.message;
   document.querySelector('.t-spinner')?.remove();
 });
+
+// ---------- the gate: a free preview, the full tour after a quick sign-in ----------
+const seen = new Set();
+function gateBar() {
+  const bar = document.createElement('button');
+  bar.className = 't-gatebar';
+  bar.textContent = tour.locked?.length ? `See all ${tour.locked.length + 1} rooms: the full tour` : 'See the full tour';
+  bar.onclick = gateDialog;
+  document.body.append(bar);
+}
+
+function gateDialog() {
+  const id = tour.id;
+  const back = `${location.pathname}${location.search}`;
+  const ways = tour.signIn || {};
+  const consentText = `${tour.company || 'The company'} will see that you viewed this home and may call or text you about it. We don't share your number with anyone else. You can stop messages at any time from your account.`;
+  document.querySelector('.t-gate')?.remove();
+  const d = document.createElement('div');
+  d.className = 't-gate';
+  d.setAttribute('role', 'dialog');
+  d.setAttribute('aria-modal', 'true');
+  d.setAttribute('aria-labelledby', 'gate-h');
+  d.innerHTML = `<div class="t-gate-box">
+    <button class="t-gate-x" aria-label="Close">✕</button>
+    <h2 id="gate-h">See the full tour</h2>
+    ${tour.signedIn ? '<p>You are signed in. One more step:</p>' : '<p>Confirm your phone number to see every room.</p>'}
+    <label class="t-consent"><input type="checkbox" id="g-ok"> <span>${esc(consentText)}</span></label>
+    ${tour.signedIn ? '<button class="btn btn-block" id="g-unlock">Show me the full tour</button>' : `
+      ${ways.clik ? '<button class="btn btn-block btn-clik" id="g-clik">Continue with Clik</button>' : ''}
+      ${ways.code ? `<form id="g-phone" class="t-gate-form">
+        ${ways.clik ? '<div class="t-or">or get a code by text</div>' : ''}
+        <input name="name" placeholder="Your name" autocomplete="name" maxlength="120" required>
+        <input name="phone" type="tel" inputmode="tel" placeholder="Phone, e.g. 0712 345 678" autocomplete="tel" required>
+        <button class="btn btn-block">Text me a code</button></form>
+        <form id="g-code" class="t-gate-form" hidden><input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code" maxlength="6" required>
+        <button class="btn btn-block">Sign in</button></form>` : ''}
+      ${!ways.clik && !ways.code ? '<p class="small">Sign-in is not available on this site yet. Please call or WhatsApp the company.</p>' : ''}`}
+    <p class="t-gate-msg" id="g-msg" role="status"></p></div>`;
+  document.body.append(d);
+  const msg = (t) => ($('g-msg').textContent = t);
+  const ok = () => { if (!$('g-ok').checked) { msg('Please tick the box first.'); return false; } return true; };
+  d.querySelector('.t-gate-x').onclick = () => d.remove();
+  if ($('g-unlock')) $('g-unlock').onclick = async () => {
+    if (!ok()) return;
+    try { await api(`/api/tours/${id}/unlock`, { method: 'POST', body: { consent: true } }); location.reload(); } catch (e) { msg(e.message); }
+  };
+  if ($('g-clik')) $('g-clik').onclick = () => {
+    if (!ok()) return;
+    sessionStorage.setItem(`kweli-tour-consent:${id}`, '1');
+    location.href = `./clik/auth/start?for=buyer&return=${encodeURIComponent(back)}`;
+  };
+  let who = null;
+  if ($('g-phone')) $('g-phone').onsubmit = async (e) => {
+    e.preventDefault();
+    if (!ok()) return;
+    who = Object.fromEntries(new FormData(e.target));
+    try {
+      const r = await api('/api/buyer/code', { method: 'POST', body: { phone: who.phone, consent: true } });
+      $('g-phone').hidden = true;
+      $('g-code').hidden = false;
+      msg(r.demoCode ? `Demo: your code is ${r.demoCode}` : 'We sent you a code by text.');
+      $('g-code').code.focus();
+    } catch (err) { msg(err.message); }
+  };
+  if ($('g-code')) $('g-code').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/buyer/verify', { method: 'POST', body: { phone: who.phone, name: who.name, code: e.target.code.value, consent: true } });
+      location.reload();
+    } catch (err) { msg(err.message); }
+  };
+  $('g-ok').focus();
+}
+
+/** A signed-in buyer on the full tour: note the view on their lead, then how far they get every 30 s. */
+async function startBeats(id) {
+  let viewId;
+  try { viewId = (await api(`/api/tours/${id}/view`, { method: 'POST', body: { unit: unitId || undefined } })).viewId; } catch { return; }
+  const t0 = Date.now();
+  const beat = () => api(`/api/tours/${id}/progress`, { method: 'POST', body: { viewId, rooms: [...seen], seconds: Math.round((Date.now() - t0) / 1000) } }).catch(() => {});
+  setInterval(() => document.visibilityState === 'visible' && beat(), 30000);
+  addEventListener('pagehide', beat);
+}
 
 // For scripted demos and debugging.
 window.tourApi = { goTo: (name) => goTo((tour.stations || []).find((s) => s.name === name)), showRoom, view };

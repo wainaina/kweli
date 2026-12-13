@@ -127,6 +127,8 @@ async function runJob(job) {
     await report('upload', 0, true);
     await upload(job, 'scan.sog', r.sog);
     if (fs.existsSync(r.preview)) await upload(job, 'preview.jpg', r.preview);
+    // An older Kweli doesn't take the light copy: the scan still goes through without it.
+    if (r.lite && fs.existsSync(r.lite)) await upload(job, 'lite.sog', r.lite).catch((e) => log(`job ${job.id}: light copy not taken: ${e.message}`));
     await call('POST', `/api/worker/jobs/${job.id}/done`, { json: { manifest: r.manifest, stats: { ...r.stats, minutes: (Date.now() - t0) / 60000, worker: NAME } } });
     log(`job ${job.id}: done`);
   } catch (e) {

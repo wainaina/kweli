@@ -127,10 +127,52 @@ function manifestOf(c) {
 
 /** For buyers: a published capture only. */
 export async function publicManifest(tenantId, id) {
+  return manifestOf(await publishedRow(tenantId, id));
+}
+export async function publishedRow(tenantId, id) {
   await ensureBuiltins(tenantId);
   const c = await db.get("SELECT * FROM captures WHERE tenant_id = ? AND id = ? AND status = 'published'", [tenantId, String(id ?? '')]);
   if (!c) throw new SalesError('No walk-through for this listing yet', 404);
-  return manifestOf(c);
+  return c;
+}
+
+export const GATES = ['off', 'full', 'all'];
+/**
+ * The free part of a tour, when the full tour needs a sign-in:
+ *   360° photos  the first room; the other rooms are listed by name, locked, with no picture
+ *   3D scan      the light copy (lite: fewer colours, made by the worker) from the first spot only;
+ *                none for scans made before it existed: then only the picture
+ *   gate 'all'   nothing but the title and the picture
+ * Nothing in the preview links to the full files.
+ */
+export function previewOf(m, gate) {
+  const locked = (names) => names.filter(Boolean);
+  const base = { id: m.id, kind: m.kind, title: m.title, scope: m.scope, capture: m.capture, credit: m.credit, preview: m.preview || m.rooms?.[0]?.file || '', full: false, gate };
+  const names = m.kind === 'pano' ? (m.rooms || []).map((r) => r.name) : (m.stations || []).map((st) => st.name);
+  if (gate === 'all') return { ...base, locked: locked(names) };
+  if (m.kind === 'pano') {
+    const first = m.rooms?.[0];
+    return { ...base, rooms: first ? [{ ...first, hotspots: [] }] : [], locked: locked(names.slice(1)) };
+  }
+  if (m.kind === 'splat') {
+    const { file, lite, scanBytes, liteBytes, stations, ...view } = m;
+    return { ...view, ...base, ...(lite && { file: lite }), stations: (stations || []).slice(0, 1), locked: locked(names.slice(1)) };
+  }
+  return { ...base, locked: locked(names) };
+}
+
+/**
+ * What a buyer gets of a tour: everything when the company's gate is off or they are signed in, else the
+ * preview. full: true says they got all of it.
+ */
+export async function forBuyer(tenant, id, { signedIn = false } = {}) {
+  const m = manifestOf(await publishedRow(tenant.id, id));
+  const gate = GATES.includes(tenant.tour_gate) ? tenant.tour_gate : 'off';
+  if (gate === 'off' || signedIn) {
+    const { lite, liteBytes, ...rest } = m;
+    return { ...rest, full: true, gate };
+  }
+  return previewOf(m, gate);
 }
 
 // ---------------- writing ----------------

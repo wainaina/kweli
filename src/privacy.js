@@ -5,7 +5,7 @@
 import { db } from './db.js';
 import { SalesError, normalizePhone } from './sales.js';
 
-export const DEFAULT_NOTICE = `{company} keeps your name, phone number, email and the details of your bookings and payments so that we can arrange site visits, sell and transfer property to you, send receipts and reminders, and keep our accounts.
+export const DEFAULT_NOTICE = `{company} keeps your name, phone number, email and the details of your bookings and payments so that we can arrange site visits, sell and transfer property to you, send receipts and reminders, and keep our accounts. If you sign in to see a full walk-through, we also note which homes you looked at, so we can call or text you about them.
 
 We do not sell your details. We share them only with the people needed to complete your purchase (for example our lawyers, the land registry, and M-Pesa or the bank for payments) and with the service providers that run this website for us.
 
@@ -20,6 +20,11 @@ export async function recordConsent(tenantId, phone, where) {
   let p;
   try { p = normalizePhone(phone); } catch { return; }
   await db.run("UPDATE customers SET consent_at = COALESCE(consent_at, now()), consent_where = CASE WHEN consent_at IS NULL THEN ? ELSE consent_where END WHERE tenant_id = ? AND phone = ?", [String(where).slice(0, 40), tenantId, p]);
+}
+
+/** The same, for a signed-in buyer (a Clik customer has no phone number here to look them up by). */
+export async function recordConsentFor(tenantId, customerId, where) {
+  await db.run("UPDATE customers SET consent_at = COALESCE(consent_at, now()), consent_where = CASE WHEN consent_at IS NULL THEN ? ELSE consent_where END WHERE tenant_id = ? AND id = ?", [String(where).slice(0, 40), tenantId, customerId]);
 }
 
 export function notice(tenant) {
