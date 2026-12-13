@@ -193,10 +193,14 @@ Outlines should still be checked against the surveyor's plan before selling.
 
 ## Going live checklist
 
-- **M-Pesa:** register on the Safaricom Daraja portal, test in `MPESA_MODE=sandbox`,
-  then apply for production with the client's own Paybill. Register C2B URLs
-  (`/api/mpesa/c2b/validation/<secret>` and `/confirmation/<secret>`). Confirm the
-  current per-transaction limit.
+- **Money goes through Clik.** In production, buyers reserve and pay through Clik only (decision SC-1):
+  Kweli takes no money through its own M-Pesa there. With `NODE_ENV=production`, `MPESA_MODE=sandbox` or
+  `production` is switched off with a warning in the log; reservations and buyer payments answer 410
+  "Reserve with Clik", Paybill validation rejects payments, and results of payments already started are
+  still recorded. `MPESA_MODE=simulate` stays as a demo (labelled so; no money moves). Without a Clik link
+  the listing shows "Call us to reserve" and WhatsApp. Staff still record bank or cash payments.
+- **M-Pesa off production** (development only): test against Daraja with `MPESA_MODE=sandbox`; C2B URLs are
+  `/api/mpesa/c2b/validation/<secret>` and `/confirmation/<secret>`.
 - **Hosting:** HTTPS is required for Daraja callbacks. Use a managed Postgres (`DATABASE_URL`) with
   backups, set `KWELI_SECRET_KEY` (keep a copy: without it the stored Clik keys can't be read),
   `SUPERADMIN_PASSWORD`, `KWELI_BASE_DOMAIN` and `KWELI_PLATFORM_HOST`, and point a wildcard DNS

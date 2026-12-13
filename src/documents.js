@@ -4,6 +4,7 @@
 // The wording here is a first draft for the company to confirm; it is not a contract.
 import { db } from './db.js';
 import { SalesError, dealSummary } from './sales.js';
+import * as mpesa from './mpesa.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const kes = (n) => `KES ${Math.round(Number(n) || 0).toLocaleString('en-KE')}`;
@@ -74,7 +75,8 @@ export async function available(deal) {
 }
 
 export async function render(tenant, deal, kind, { paymentId, base } = {}) {
-  const brand = tenant.brand;
+  // Buyers who pay through Clik (production) aren't shown a Paybill.
+  const brand = mpesa.allowedFor(tenant) ? tenant.brand : { ...tenant.brand, paybill: '' };
   const { s, titleNo } = await load(tenant.id, deal);
   const unit = s.plot ? `${s.noun} ${s.plot.number}${s.plot.sizeLabel ? ` (${s.plot.sizeLabel})` : ''}, ${s.project.name}${s.project.location ? `, ${s.project.location}` : ''}` : s.project.name;
   if (kind === 'receipt') {

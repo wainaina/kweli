@@ -88,7 +88,8 @@ if (embeddedPath()) {
 }
 app.listen(PORT, HOST, () => {
   const tenants = ['savanna', 'mlima'].map((t) => `http://${t}.${BASE_DOMAIN}:${PORT}`).join('  ');
-  console.log(`Kweli on http://localhost:${PORT}  (M-Pesa mode: ${mpesa.MODE}, database: ${db.kind})`);
+  console.log(`Kweli on http://localhost:${PORT}  (M-Pesa mode: ${mpesa.MODE}${mpesa.LIVE_ALLOWED ? '' : ', switched off'}, database: ${db.kind})`);
+  if (!mpesa.LIVE_ALLOWED) console.error(`[mpesa] MPESA_MODE=${mpesa.MODE} is set in production, but buyers reserve and pay through Clik only: Kweli's own M-Pesa is OFF. New payments get "Reserve with Clik"; results of payments already started are still recorded. Remove MPESA_MODE to silence this.`);
   console.log(`Demo tenants: ${tenants}   staff: /admin.html (owner@<tenant>.test, sales@…, viewer@…)`);
   console.log(`Platform:     http://${PLATFORM_HOST}:${PORT}/start.html (onboarding)  /super.html (super-admin)`);
   if (madePassword) console.log(`Demo staff password (made up once; set DEMO_STAFF_PASSWORD to choose one): ${madePassword}`);

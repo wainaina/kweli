@@ -13,6 +13,19 @@ import { SalesError, addPendingPayment } from './sales.js';
 // Per-transaction M-Pesa limit for customers (KES). Check Safaricom's current limits before going live.
 export const MAX_PER_TRANSACTION = Number(process.env.MPESA_MAX_PER_TRANSACTION || 250000);
 export const MODE =(process.env.MPESA_MODE || 'simulate').toLowerCase();
+// In production buyers reserve and pay through Clik only (decision SC-1): Kweli never takes money through
+// its own M-Pesa there. The simulator (a demo: no money moves) still works, and so does sandbox/live off
+// production for development. Live M-Pesa set in production is switched off, loudly, rather than taking
+// the site down: see the warning in server.js.
+export const LIVE_ALLOWED = MODE === 'simulate' || process.env.NODE_ENV !== 'production';
+// In production even the simulator is only for Kweli's own demo companies: on a real company's site it
+// would let anyone hold real stock with a pretend payment.
+const DEMO_IDS = new Set(String(process.env.KWELI_DEMO_TENANTS ?? 'savanna,mlima').split(',').map((s) => s.trim()).filter(Boolean));
+/** May this company's buyers pay through Kweli's M-Pesa (or its simulator) at all? */
+export const allowedFor = (tenant) => process.env.NODE_ENV !== 'production' || (MODE === 'simulate' && DEMO_IDS.has(tenant?.id));
+/** …and is that the simulator (a demo: no money moves)? */
+export const demoFor = (tenant) => MODE === 'simulate' && allowedFor(tenant);
+export const CLIK_ONLY = 'Reserve with Clik: this company takes bookings and payments through Clik.';
 const HOST = MODE === 'production' ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke';
 // Callback URLs carry a secret path segment: Daraja does not sign its callbacks.
 export const CALLBACK_SECRET = process.env.MPESA_CALLBACK_SECRET || crypto.randomBytes(16).toString('hex');

@@ -6,6 +6,7 @@ import { SalesError, dealSummary, dealSchedule, getProject, STAGES } from './sal
 import { toCsv } from './inventory.js';
 import { campaignLabel } from './campaign.js';
 import { page } from './documents.js';
+import * as mpesa from './mpesa.js';
 
 const SOLD = ['reserved', 'deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];
 const day = (d) => (d ? new Date(d).toLocaleDateString('en-CA', { timeZone: 'Africa/Nairobi' }) : '');
@@ -402,5 +403,5 @@ export async function summaryHtml(tenant, opts = {}, base = '') {
   <h3>Stock</h3><table><thead><tr><th>Project</th><th>Type</th><th class="num">For sale left</th><th class="num">Unsold value</th><th class="num">Let / to let</th></tr></thead><tbody>
     ${o.stock.map((s) => `<tr><td>${e(s.name)}</td><td>${e(s.typeLabel)}</td><td class="num">${s.available} of ${s.forSale}</td><td class="num">${k(s.unsoldValue)}</td><td class="num">${s.toLet ? `${s.let} of ${s.toLet}` : '—'}</td></tr>`).join('')}</tbody></table>
   <p class="muted" style="font-size:12px">Money expected is what payment plans and rent say is due and not yet paid; it is not a promise that buyers or tenants will pay.</p>`;
-  return page(tenant.brand, base, `Monthly summary, ${mon(o.months.at(-1))}`, body);
+  return page(mpesa.allowedFor(tenant) ? tenant.brand : { ...tenant.brand, paybill: '' }, base, `Monthly summary, ${mon(o.months.at(-1))}`, body);
 }

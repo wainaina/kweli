@@ -407,7 +407,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   // GOOGLE_MAPS_API_KEY is a browser key (Map Tiles API only, restricted to this site's address), so it is safe to hand to the page.
   app.get('/api/brand', wrap(async (req) => ({
-    ...tenants.publicBrand(req.tenant), mpesaMode: mpesa.MODE, maxPerTransaction: mpesa.MAX_PER_TRANSACTION,
+    ...tenants.publicBrand(req.tenant), ...(!mpesa.allowedFor(req.tenant) && { paybill: '' }), mpesaMode: mpesa.MODE, mpesaPay: mpesa.allowedFor(req.tenant), mpesaDemo: mpesa.demoFor(req.tenant), maxPerTransaction: mpesa.MAX_PER_TRANSACTION,
     googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '', clik: await clik.links(req.tenant),
     signInWithClik: Boolean(req.tenant.oidc_client_id && clik.baseUrl()), clikConnected: clik.enabled(req.tenant),
   })));
@@ -565,7 +565,9 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.post('/api/enquiries', limit('enquiry', 6, 60000), wrap(async (req) => { mustConsent(req); return consented('question')(req, await sales.enquire(req.tenant.id, req.body || {})); }));
   app.post('/api/site-visits', limit('visit', 10, 60000), wrap(async (req) => { mustConsent(req); return consented('site visit')(req, await sales.bookSiteVisit(req.tenant.id, req.body || {}, req.tenant.brand)); }));
 
-  app.post('/api/reservations', limit('reserve', 6, 60000), wrap(async (req) => {
+  // Production takes no money through Kweli's own M-Pesa (SC-1): new payments are refused with 410.
+  const noLiveMpesa = (req, res, next) => (mpesa.allowedFor(req.tenant) ? next() : res.status(410).json({ error: mpesa.CLIK_ONLY, reserveWithClik: true }));
+  app.post('/api/reservations', noLiveMpesa, limit('reserve', 6, 60000), wrap(async (req) => {
     const r = await sales.startReservation(req.tenant.id, req.body || {});
     await consented('reservation')(req, r);
     const pay = await mpesa.stkPush(req.tenant.id, { dealId: r.dealId, ref: r.ref, amount: r.quote.bookingFee, phone: r.phone, description: 'Booking fee' });
@@ -615,7 +617,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     }
   });
 
-  app.post('/api/account/pay', limit('pay', 6, 60000), wrap(async (req) => {
+  app.post('/api/account/pay', noLiveMpesa, limit('pay', 6, 60000), wrap(async (req) => {
     const deal = await buyerDeal(req);
     if (!['reserved', 'deposit_paid'].includes(deal.stage)) throw new sales.SalesError('There is nothing to pay on this booking right now');
     const s = await sales.dealSummary(deal);
@@ -649,8 +651,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     res.json({ ResultCode: 0, ResultDesc: 'Accepted' });
   });
 
+  // With M-Pesa off (production), Paybill payments are rejected before Safaricom takes them. Results of money
+  // already taken (an STK prompt approved before the switch, a Paybill payment without validation) are
+  // still recorded below, so no buyer's payment is lost.
   app.post('/api/mpesa/c2b/validation/:secret', async (req, res) => {
     if (req.params.secret !== mpesa.CALLBACK_SECRET) return res.status(404).end();
+    if (process.env.NODE_ENV === 'production') return res.json({ ResultCode: 'C2B00016', ResultDesc: 'Rejected: pay through Clik' });
     // Accept only payments whose account number is a known booking reference.
     const ok = await db.get('SELECT 1 FROM deals WHERE ref = ?', [String(req.body?.BillRefNumber || '').toUpperCase().trim()]);
     res.json(ok ? { ResultCode: '0', ResultDesc: 'Accepted' } : { ResultCode: 'C2B00012', ResultDesc: 'Rejected: unknown account number' });
@@ -670,7 +676,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
 
   if (mpesa.MODE === 'simulate') {
     // Stands in for the customer's phone: approve or decline, then deliver a Daraja-shaped callback.
-    app.post('/api/mpesa/simulate/:checkoutId', needTenant, wrap(async (req) => {
+    app.post('/api/mpesa/simulate/:checkoutId', needTenant, noLiveMpesa, wrap(async (req) => {
       const cb = await mpesa.simulatedCallback(req.tenant.id, req.params.checkoutId, !!req.body?.approve);
       const pay = await sales.recordPaymentResult(mpesa.parseStkCallback(cb));
       return { status: pay.status };

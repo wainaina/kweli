@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import { db } from './db.js';
 import { SalesError, dealSummary, logEvent } from './sales.js';
 import * as providers from './providers.js';
+import * as mpesa from './mpesa.js';
 import { wrap, cleanHtml, fillHtml, htmlToText, DEFAULT_LAYOUT } from './email-layout.js';
 
 export const MODE = 'simulate'; // the default when nothing is live
@@ -219,7 +220,9 @@ async function brandOf(tenantId) {
   return brand;
 }
 
-const howToPay = (brand, ref) => (brand.paybill ? `Pay with M-Pesa Paybill ${brand.paybill}, account ${ref}.` : 'Pay from your account page or call us.');
+// Where buyers can't pay through Kweli's M-Pesa (production: through Clik only), messages say so.
+const howToPay = (brand, ref, tenantId) => (!mpesa.allowedFor({ id: tenantId }) ? 'Pay through Clik, or call us.'
+  : brand.paybill ? `Pay with M-Pesa Paybill ${brand.paybill}, account ${ref}.` : 'Pay from your account page or call us.');
 const blank = Object.fromEntries(FIELDS.map((f) => [f, '']));
 const CONTACT = 'SELECT name, phone, email, no_messages, consent_at FROM customers WHERE tenant_id = ? AND id = ?';
 
@@ -232,7 +235,7 @@ async function dealValues(deal, brand, extra = {}) {
   return {
     customer: c,
     v: { ...blank, name: String(c.name).split(/\s+/)[0], company: brand.company, ref: deal.ref, project: p?.name || '', unit: u ? `${noun} ${u.number}` : 'your booking',
-      howToPay: howToPay(brand, deal.ref), link: brand.base ? `${brand.base}/account.html` : '', date: nice(new Date()), ...extra },
+      howToPay: howToPay(brand, deal.ref, deal.tenant_id), link: brand.base ? `${brand.base}/account.html` : '', date: nice(new Date()), ...extra },
   };
 }
 
@@ -258,7 +261,7 @@ async function tenancyValues(ten, brand, extra = {}) {
   return {
     customer: c,
     v: { ...blank, name: String(c.name).split(/\s+/)[0], company: brand.company, ref: ten.ref, project: u?.project || '', unit: u ? `unit ${u.number}` : 'your home',
-      howToPay: howToPay(brand, ten.ref), link: brand.base ? `${brand.base}/account.html` : '', date: nice(new Date()), rent: money(ten.rent), dueDay: String(ten.due_day),
+      howToPay: howToPay(brand, ten.ref, ten.tenant_id), link: brand.base ? `${brand.base}/account.html` : '', date: nice(new Date()), rent: money(ten.rent), dueDay: String(ten.due_day),
       balance: money(bal?.balance), ...extra },
   };
 }
@@ -364,19 +367,19 @@ export async function outboxHtml(tenantId, id) {
 }
 
 /** Sample values for previews on the settings screen. */
-export function sample(brand) {
+export function sample(brand, tenantId) {
   return { name: 'Amani', company: brand.company, ref: 'SPX7K2QM', amount: '93,300', balance: '1,150,000', total: '2,450,000', date: nice(new Date()), due: nice(new Date(Date.now() + 3 * 864e5)),
     nextAmount: '93,300', deposit: '735,000', deadline: nice(new Date(Date.now() + 14 * 864e5)),
-    project: 'Acacia Ridge Gardens', unit: 'plot AR014', pickup: 'At the property', howToPay: howToPay(brand, 'SPX7K2QM'), link: brand.base ? `${brand.base}/account.html` : 'https://example.co.ke/account.html',
+    project: 'Acacia Ridge Gardens', unit: 'plot AR014', pickup: 'At the property', howToPay: howToPay(brand, 'SPX7K2QM', tenantId), link: brand.base ? `${brand.base}/account.html` : 'https://example.co.ke/account.html',
     rent: '45,000', dueDay: '5', repair: 'Kitchen tap leaking', repairStatus: 'done', repairNote: 'The plumber replaced the washer.' };
 }
-export const sampleFor = async (tenantId) => sample(await brandOf(tenantId));
+export const sampleFor = async (tenantId) => sample(await brandOf(tenantId), tenantId);
 
 /** A sample email for the settings preview, with this company's layout (template and layout as typed). */
 export async function previewEmail(tenantId, { template = {}, layout } = {}) {
   const s = await settings(tenantId);
   const brand = await brandOf(tenantId);
-  const v = sample(brand);
+  const v = sample(brand, tenantId);
   const t = { subject: oneLine(template.subject) || 'Sample', email: multiLine(template.email) || ' ', html: template.html ? cleanHtml(String(template.html)) : '' };
   const subject = fill(t.subject, v, { max: LIMITS.subject });
   const body = t.html ? { html: cleanHtml(fillHtml(t.html, v)) } : { text: fill(t.email, v, { lines: true, max: LIMITS.email }) };
@@ -396,7 +399,7 @@ export async function sendTest(tenantId, { channel, to, kind = 'payment_received
   const s = await settings(tenantId);
   const rawS = await raw(tenantId);
   const brand = await brandOf(tenantId);
-  const v = sample(brand);
+  const v = sample(brand, tenantId);
   const t = s.templates[kind];
   let msg;
   if (channel === 'email') {
