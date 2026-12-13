@@ -5,7 +5,7 @@
 // "Move and turn all" drags the site pin (everything moves with it) or swings everything about it.
 // The server measures and checks every outline again (shapes.js); this only draws.
 import { esc } from './common.js';
-import { projector, area, centroid, open as openRing, bufferLine, selfIntersects, findOverlaps,
+import { projector, area, centroid, open as openRing, bufferLine, selfIntersects, findOverlaps, reserveClashes, nearestOnRing,
   rotateAbout, translate, scaleToArea, sideLength, setSideLength, insertCorner, removeCorner } from './shapes.js';
 import { loadCesium, newViewer, placeSearch, sitePin, dragOnMap } from './sitemap.js';
 
@@ -22,18 +22,21 @@ export function roadFromRect(poly, pr) {
 }
 
 /**
- * Mount the tool. value = { plots: [{ number, polygon, price, … }], roads: [{ line, width }], boundary: [] }
- * is edited in place; onChange() is called after every change. site = { lon, lat } is the site pin,
- * moved by the place search and "Move and turn all"; onSite(site, { picked }) reports it.
+ * Mount the tool. value = { plots: [{ number, polygon, price, … }], roads: [{ line, width, name, reserve, buildingLine }],
+ * boundary: [], entrance: [lon, lat] | null } is edited in place; onChange() is called after every change.
+ * site = { lon, lat } is the site pin, moved by the place search and "Move and turn all"; onSite(site, { picked })
+ * reports it. roadsOnly: plots are shown but fixed (an estate already on sale): only roads, the boundary and the
+ * entrance change.
  */
-export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, site, value, color = '#1f7a4d', newPlot, showRents = () => false, onChange, onSite = () => {} }) {
+export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, site, value, color = '#1f7a4d', newPlot, showRents = () => false, onChange, onSite = () => {}, roadsOnly = false }) {
   const Cesium = await loadCesium();
   const viewer = newViewer(Cesium, mapEl);
   const scene = viewer.scene;
   const goTo = ([lon, lat], h = 600) => viewer.camera.setView({ destination: Cesium.Cartesian3.fromDegrees(lon, lat, h) });
   goTo([site.lon, site.lat]);
 
-  const st = { mode: 'plot', pts: [], mouse: null, selected: null, roadWidth: 9 };
+  const st = { mode: roadsOnly ? 'road' : 'plot', pts: [], mouse: null, selected: null, roadWidth: 9 };
+  const reserveOf = (r) => Math.max(r.width, Number(r.reserve) || r.width);
   const pr = () => projector(site.lat, site.lon);
   const C = (ll) => Cesium.Cartesian3.fromDegrees(ll[0], ll[1]);
   const fill = Cesium.Color.fromCssColorString(color);
@@ -49,6 +52,7 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
     value.plots.forEach((pl) => (pl.polygon = t(pl.polygon)));
     value.roads.forEach((r) => (r.line = t(r.line)));
     if (value.boundary?.length) value.boundary = t(value.boundary);
+    if (value.entrance) value.entrance = t([value.entrance])[0];
   }
   /** Apply fn (to local metres) to one ring. */
   const reshape = (sel, fn) => {
@@ -65,6 +69,10 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
     const xy = value.plots.map((pl) => pl.polygon.map(p.toXY));
     const bad = new Set(findOverlaps(xy).flat());
     xy.forEach((ring, i) => (selfIntersects(ring) ? bad.add(i) : null));
+    // Plots reaching into a road reserve show red too (the server refuses them).
+    const roadsXY = value.roads.map((r) => ({ line: r.line.map(p.toXY), reserve: reserveOf(r) }));
+    const onGround = xy.map((ring, i) => [ring, i]).filter(([, i]) => value.plots[i].floor == null);
+    for (const [k] of reserveClashes(onGround.map(([ring]) => ring), roadsXY)) bad.add(onGround[k][1]);
     const selRing = st.mode === 'select' ? ringOf(st.selected) : null;
     if (value.boundary?.length) {
       add({ polyline: { positions: [...value.boundary, value.boundary[0]].map(C), width: 2,
@@ -72,14 +80,32 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
         properties: { kind: 'boundary', i: 0 } });
     }
     value.roads.forEach((r, i) => {
-      for (const piece of bufferLine(r.line.map(p.toXY), r.width)) {
+      const rxy = r.line.map(p.toXY);
+      if (reserveOf(r) > r.width) {
+        // The road reserve: a faint band plots must keep out of.
+        for (const piece of bufferLine(rxy, reserveOf(r))) {
+          add({ polygon: { hierarchy: piece.map(p.toLL).map(C), height: 0, material: Cesium.Color.fromCssColorString('#d9c9a6').withAlpha(0.25) }, properties: { kind: 'road', i } });
+        }
+      }
+      for (const piece of bufferLine(rxy, r.width)) {
         add({ polygon: { hierarchy: piece.map(p.toLL).map(C), height: 0, material: Cesium.Color.fromCssColorString('#d9c9a6').withAlpha(st.selected?.kind === 'road' && st.selected.i === i ? 0.95 : 0.75) },
           properties: { kind: 'road', i } });
       }
+      if (r.name) {
+        const mid = Math.floor((r.line.length - 1) / 2);
+        const at = p.toLL([(rxy[mid][0] + rxy[mid + 1][0]) / 2, (rxy[mid][1] + rxy[mid + 1][1]) / 2]);
+        add({ position: C(at), label: { text: r.name, font: 'italic 600 12px system-ui', fillColor: Cesium.Color.fromCssColorString('#3b3326'), outlineColor: Cesium.Color.WHITE, outlineWidth: 3,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE, distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 2500) }, properties: { kind: 'road', i } });
+      }
     });
+    if (value.entrance) {
+      add({ position: C(value.entrance), point: { pixelSize: 12, color: Cesium.Color.fromCssColorString('#e8a33d'), outlineColor: Cesium.Color.BLACK, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+        label: { text: 'Entrance', font: '700 12px system-ui', pixelOffset: new Cesium.Cartesian2(0, -16), fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 3,
+          style: Cesium.LabelStyle.FILL_AND_OUTLINE, disableDepthTestDistance: Number.POSITIVE_INFINITY }, properties: { kind: 'entrance', i: 0 } });
+    }
     value.plots.forEach((pl, i) => {
       const sel = st.selected?.kind === 'plot' && st.selected.i === i;
-      const col = bad.has(i) ? Cesium.Color.RED : fill;
+      const col = bad.has(i) ? Cesium.Color.RED : roadsOnly ? Cesium.Color.GRAY : fill;
       add({ polygon: { hierarchy: pl.polygon.map(C), height: 0.2, material: col.withAlpha(sel ? 0.6 : 0.4) }, properties: { kind: 'plot', i } });
       add({ polyline: { positions: [...pl.polygon, pl.polygon[0]].map(C), width: sel ? 3 : 1.5, material: sel ? Cesium.Color.YELLOW : Cesium.Color.WHITE }, properties: { kind: 'plot', i } });
       const c = p.toLL(centroid(xy[i]));
@@ -261,6 +287,17 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
       return status(st.selected ? `Selected ${describe(st.selected)}. Drag a yellow corner, or the shape itself; pull a white midpoint to add a corner; right-click a corner to remove it.` : '');
     }
     if (pin.handleAt(e.position)) return;
+    if (st.mode === 'entrance') {
+      // The gate: put it on the boundary (the nearest point on it).
+      const q = ground(e.position);
+      if (!q) return;
+      if (!value.boundary?.length) return status('Draw the site boundary first: the entrance sits on it.');
+      const p = pr();
+      const near = nearestOnRing(p.toXY(q), value.boundary.map(p.toXY));
+      if (near.distance > 30) return status('Click on the site boundary, where the gate is.');
+      value.entrance = p.toLL(near.point);
+      return changed();
+    }
     if (st.mode !== 'road' && st.mode !== 'rect' && nearFirst(e.position)) return finish();
     const q = pick(e.position);
     if (!q) return;
@@ -274,7 +311,7 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
   // In "Select and adjust", press on a corner (drag it), a side's midpoint (add a corner there and drag it)
   // or the selected shape (move it). These drags are handled before Cesium sees them, so the map stays put.
   const drags = dragOnMap(Cesium, viewer, (pos) => {
-    if (st.mode !== 'select' || !st.selected || st.selected.kind === 'road') return null;
+    if (st.mode !== 'select' || !st.selected || st.selected.kind === 'road' || st.selected.kind === 'entrance' || (roadsOnly && st.selected.kind === 'plot')) return null;
     const k = picked(pos);
     const kind = k?.kind?.getValue();
     if (kind === 'mid' || kind === 'corner') {
@@ -322,9 +359,11 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
   const HELP = {
     plot: 'Click each corner of a plot. Click the first corner again, double-click or press Enter to finish.',
     rect: 'Rectangle: click two corners along the road, then click how deep the plot goes.',
-    road: 'Click along the middle of the road. Double-click or press Enter to finish.',
+    road: 'Click along the middle of the road. Double-click or press Enter to finish. Select it afterwards to name it.',
+    entrance: 'Click on the site boundary where the gate is.',
     boundary: 'Click each corner of the site boundary (optional). Finish on the first corner.',
-    select: 'Click a plot, road or the boundary to select it, then reshape it on the map or below.',
+    select: roadsOnly ? 'Click a road to name it or set its reserve, or the boundary to reshape it. Plots stay as they are.'
+      : 'Click a plot, road or the boundary to select it, then reshape it on the map or below.',
     move: 'Drag the site pin to move everything drawn, or drag the yellow handle to turn it all about the pin.',
   };
   const describe = (sel) => (sel.kind === 'plot' ? `plot ${value.plots[sel.i].number}` : `the ${sel.kind}`);
@@ -332,7 +371,8 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
     toolsEl.querySelector('[data-status]').textContent = msg || HELP[st.mode];
   }
   toolsEl.innerHTML = `<div class="seg drawtools" role="radiogroup" aria-label="Drawing tool">
-      ${Object.entries({ plot: 'Plot', rect: 'Rectangle plot', road: 'Road', boundary: 'Boundary', select: 'Select and adjust', move: 'Move and turn all' }).map(([k, l]) =>
+      ${Object.entries(roadsOnly ? { road: 'Road', boundary: 'Boundary', entrance: 'Entrance', select: 'Select and adjust' }
+        : { plot: 'Plot', rect: 'Rectangle plot', road: 'Road', boundary: 'Boundary', entrance: 'Entrance', select: 'Select and adjust', move: 'Move and turn all' }).map(([k, l]) =>
         `<label><input type="radio" name="drawmode" value="${k}" ${k === st.mode ? 'checked' : ''} /> ${l}</label>`).join('')}
       <label>Road width (m) <input type="number" min="2" max="60" step="0.5" value="${st.roadWidth}" data-width style="width:4.5rem" /></label>
     </div>
@@ -357,8 +397,11 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
   toolsEl.querySelector('[data-width]').oninput = (e) => (st.roadWidth = Math.min(60, Math.max(2, Number(e.target.value) || 9)));
   const del = () => {
     if (!st.selected) return;
-    if (st.selected.kind === 'plot') value.plots.splice(st.selected.i, 1);
-    else if (st.selected.kind === 'road') value.roads.splice(st.selected.i, 1);
+    if (st.selected.kind === 'plot') {
+      if (roadsOnly) return status('Plots on sale can\'t be deleted here.');
+      value.plots.splice(st.selected.i, 1);
+    } else if (st.selected.kind === 'road') value.roads.splice(st.selected.i, 1);
+    else if (st.selected.kind === 'entrance') value.entrance = null;
     else value.boundary = [];
     st.selected = null;
     changed();
@@ -380,12 +423,22 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
     if (!editEl) return;
     const sel = st.mode === 'select' ? st.selected : null;
     if (!sel || (sel.kind !== 'road' && !ringOf(sel)?.length)) return void (editEl.innerHTML = '');
+    if (sel.kind === 'entrance') return void (editEl.innerHTML = '<div class="shapeedit"><b>Entrance</b> <span class="hint">Delete it, or pick "Entrance" and click elsewhere on the boundary to move it.</span></div>');
     if (sel.kind === 'road') {
       const r = value.roads[sel.i];
-      editEl.innerHTML = `<div class="shapeedit"><b>Road</b> <label>Width (m) <input type="number" min="2" max="60" step="0.5" value="${r.width}" data-rw style="width:5rem" /></label></div>`;
-      editEl.querySelector('[data-rw]').onchange = (e) => ((r.width = Math.min(60, Math.max(2, Number(e.target.value) || r.width))), changed());
+      editEl.innerHTML = `<div class="shapeedit"><div class="row" style="gap:1rem;flex-wrap:wrap;align-items:end"><b>Road</b>
+        <label>Name <input value="${esc(r.name || '')}" maxlength="60" data-rn placeholder="Acacia Close" style="width:12rem" /></label>
+        <label>Width (m) <input type="number" min="2" max="60" step="0.5" value="${r.width}" data-rw style="width:5rem" /></label>
+        <label>Road reserve (m) <input type="number" min="2" max="100" step="0.5" value="${reserveOf(r)}" data-rr style="width:5rem" /></label>
+        <label>Building line (m) <input type="number" min="0" max="30" step="0.5" value="${r.buildingLine || 0}" data-rb style="width:5rem" /></label></div>
+        <p class="hint">The road reserve is the full width kept for the road (at least the road itself); plots must stay out of it. The building line is how far back from the reserve a house must stand: buyers see it on the plot.</p></div>`;
+      editEl.querySelector('[data-rn]').onchange = (e) => ((r.name = e.target.value.trim().slice(0, 60)), changed());
+      editEl.querySelector('[data-rw]').onchange = (e) => ((r.width = Math.min(60, Math.max(2, Number(e.target.value) || r.width))), (r.reserve = Math.max(r.width, Number(r.reserve) || 0) || undefined), changed());
+      editEl.querySelector('[data-rr]').onchange = (e) => ((r.reserve = Math.min(100, Math.max(r.width, Number(e.target.value) || r.width))), changed());
+      editEl.querySelector('[data-rb]').onchange = (e) => ((r.buildingLine = Math.min(30, Math.max(0, Number(e.target.value) || 0))), changed());
       return;
     }
+    if (roadsOnly && sel.kind === 'plot') return void (editEl.innerHTML = `<div class="shapeedit"><b>${esc(describe(sel))}</b> <span class="hint">Plots on sale stay as they are here: change them from Stock.</span></div>`);
     const xy = ringOf(sel).map(pr().toXY);
     const name = describe(sel);
     editEl.innerHTML = `<div class="shapeedit">
@@ -415,6 +468,10 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
   // ---------- the list of plots ----------
   function renderList(bad) {
     const p = pr();
+    if (roadsOnly) {
+      listEl.innerHTML = bad.size ? `<p class="hint" style="color:var(--bad,#b3261e)">Red plots reach into a road reserve: narrow the reserve or move the road.</p>` : '';
+      return;
+    }
     listEl.innerHTML = value.plots.length ? `<table class="small"><thead><tr><th>Plot</th><th class="num">Area (m²)</th><th>Price (KES)</th>
       ${showRents() ? '<th>Rent / month</th><th>Per night</th>' : ''}<th></th></tr></thead><tbody>
       ${value.plots.map((pl, i) => `<tr ${bad.has(i) ? 'class="bad"' : ''}>

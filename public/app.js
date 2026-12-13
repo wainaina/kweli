@@ -1,5 +1,6 @@
 import { api, esc, kes, abroad, date, planLabel, loadBrand, toast, paymentPrompt } from './common.js';
 import { remember, cameFrom } from './campaign.js';
+import { projector, facingRoad, open as openRing } from './shapes.js';
 
 remember();
 
@@ -233,6 +234,46 @@ function viewFromUnit(u) {
   };
 }
 
+// ---------- roads and the gate ----------
+/** How to get there: the written directions, and a map link to the gate (else the site). */
+function directionsHtml(p) {
+  const [lon, lat] = p.entrance || [p.center_lon, p.center_lat];
+  const link = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lon}`)}`;
+  return `<p class="small muted" style="margin-top:.6rem">${p.directions ? `<b>Directions:</b> ${esc(p.directions)} ` : ''}
+    <a href="${esc(link)}" target="_blank" rel="noopener">${p.entrance ? 'Directions to the gate' : 'Directions to the site'} ↗</a></p>`;
+}
+
+/** The building line of the road a plot faces: how far back from the road reserve a house must stand. */
+function buildingLineHtml(p, plot) {
+  if (plot.floor != null || !p.roadLines?.length) return '';
+  const pr = projector(p.center_lat, p.center_lon);
+  const f = facingRoad(openRing(plot.polygon).map(pr.toXY), p.roadLines.map((r) => ({ line: r.line.map(pr.toXY), reserve: r.reserve || r.width })));
+  const r = f && p.roadLines[f.index];
+  if (!r?.buildingLine) return '';
+  return `<p class="small muted">Building line: build at least ${esc(r.buildingLine)} m back from the road reserve of ${r.name ? esc(r.name) : 'the road it faces'}.</p>`;
+}
+
+/** Road names along the roads, and the gate, on the buyer map. */
+function drawRoadsAndGate(project, add) {
+  const pr = projector(project.center_lat, project.center_lon);
+  for (const r of project.roadLines || []) {
+    if (!r.name || r.line.length < 2) continue;
+    const xy = r.line.map(pr.toXY);
+    const m = Math.floor((xy.length - 1) / 2);
+    const [lon, lat] = pr.toLL([(xy[m][0] + xy[m + 1][0]) / 2, (xy[m][1] + xy[m + 1][1]) / 2]);
+    add({ position: Cesium.Cartesian3.fromDegrees(lon, lat), label: { text: r.name, font: 'italic 600 13px system-ui', fillColor: Cesium.Color.fromCssColorString('#3b3326'),
+      outlineColor: Cesium.Color.WHITE, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY, distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 1500) } });
+  }
+  if (project.entrance) {
+    const [lon, lat] = project.entrance;
+    add({ position: Cesium.Cartesian3.fromDegrees(lon, lat), point: { pixelSize: 12, color: Cesium.Color.fromCssColorString('#e8a33d'), outlineColor: Cesium.Color.BLACK, outlineWidth: 2,
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+      label: { text: 'Entrance', font: '700 12px system-ui', pixelOffset: new Cesium.Cartesian2(0, -30), // clear of a road name at the gate fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 3,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY } });
+  }
+}
+
 // ---------- the architect's model ----------
 const MODEL_UNITS = { m: 1, cm: 0.01, mm: 0.001, in: 0.0254, ft: 0.3048 };
 /** The project's published 3D model, placed where staff put it; it stands in for the drawn blocks. */
@@ -284,6 +325,7 @@ function drawEstate(project, fly = true) {
   clearEstate();
   if (isApt(project)) {
     drawBuilding(project, fly);
+    drawRoadsAndGate(project, (e) => state.entities.push(viewer.entities.add(e)));
     drawSiteModel(project);
     return;
   }
@@ -328,6 +370,7 @@ function drawEstate(project, fly = true) {
       state.entities.push(plot.block);
     }
   }
+  drawRoadsAndGate(project, add);
   drawSiteModel(project);
   const pts = project.boundary.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat, H(0)));
   const bs = Cesium.BoundingSphere.fromPoints(pts);
@@ -484,7 +527,7 @@ function renderApartmentSide(p) {
     <ul class="amenities small">${p.amenities.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>
     <div class="card small"><b>Payment terms</b>
       <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds an apartment for ${p.reservation_days} days. ${p.deposit_pct}% deposit, then cash or ${p.plans.filter(Boolean).join(' or ')} monthly installments. Legal and sectional-title fees ${esc(kes(p.title_fee))}.</p></div>
-    ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
+    ${directionsHtml(p)}
     <button class="btn btn-accent btn-block" id="visitbtn" style="margin-top:.6rem">Book an in-person viewing</button>`;
   $('back').onclick = backToAll;
   $('visitbtn').onclick = () => openVisitForm();
@@ -531,7 +574,7 @@ function renderProjectSide(p) {
     ${trustFacts(p)}
     <h3 style="margin-top:1rem">${avail.length} ${word}${avail.length === 1 ? '' : 's'} available${toLet ? ` (${toLet} to let)` : ''}</h3>
     <div class="chips">${p.plots.map((x) => `<button class="chip" style="border:0;cursor:pointer;opacity:${x.status === 'available' ? 1 : 0.45}" data-plot="${esc(x.id)}">${esc(x.number)}</button>`).join('')}</div>
-    ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
+    ${directionsHtml(p)}
     <button class="btn btn-accent btn-block" id="visitbtn" style="margin-top:.6rem">Book a free ${visitWord(p)}</button>`;
   $('back').onclick = backToAll;
   $('visitbtn').onclick = () => openVisitForm();
@@ -619,6 +662,7 @@ async function renderDrawer() {
       <span class="small muted">${esc(plot.size_label)}${isApt() || isRow() ? '' : ` · ${Math.round(plot.area_m2)} m²`}</span></div>
     ${plot.photos?.length ? `<div class="unit-photos">${plot.photos.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.caption || `${noun()} ${plot.number}`)}" loading="lazy"></a>`).join('')}</div>` : ''}
     <p class="small">${esc(plot.frontage)}</p>
+    ${buildingLineHtml(project, plot)}
     ${isApt() ? `<div class="row" style="gap:.4rem;margin-bottom:.6rem">
       ${plot.tour ? `<button class="btn btn-sm" id="walkbtn">▶ Walk through it</button>` : ''}
       <button class="btn btn-ghost btn-sm" id="viewbtn">See the view from floor ${plot.floor}</button></div>` : ''}

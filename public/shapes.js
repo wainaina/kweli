@@ -206,3 +206,63 @@ export const insertCorner = (xy, i) => {
 
 /** Remove corner i (a shape keeps at least 3). */
 export const removeCorner = (xy, i) => (xy.length > 3 ? xy.filter((_, k) => k !== i) : xy);
+
+// ---------- roads: reserves and frontage (local metres) ----------
+/** Distance from p to the segment a–b, unsigned. */
+export function segmentDistance(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const L2 = dx * dx + dy * dy;
+  const t = L2 < EPS ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2));
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+/** How far a plot (closed ring) is from a road's centre line (open polyline): 0 if the line enters it. */
+export function ringLineDistance(xy, line) {
+  let d = Infinity;
+  for (let i = 0; i < line.length - 1; i++) {
+    for (let j = 0; j < xy.length; j++) {
+      const a = xy[j], b = xy[(j + 1) % xy.length];
+      if (segmentsCross(line[i], line[i + 1], a, b)) return 0;
+      d = Math.min(d, segmentDistance(a, line[i], line[i + 1]), segmentDistance(line[i], a, b), segmentDistance(line[i + 1], a, b));
+    }
+  }
+  if (line.some((p) => inside(p, xy))) return 0;
+  return d;
+}
+
+/** The nearest point on a closed ring to p, and how far it is: { point, distance, side }. */
+export function nearestOnRing(p, xy) {
+  let best = { point: xy[0], distance: Infinity, side: 0 };
+  for (let i = 0; i < xy.length; i++) {
+    const a = xy[i], b = xy[(i + 1) % xy.length];
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const L2 = dx * dx + dy * dy;
+    const t = L2 < EPS ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2));
+    const q = [a[0] + t * dx, a[1] + t * dy];
+    const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+    if (d < best.distance) best = { point: q, distance: d, side: i };
+  }
+  return best;
+}
+
+/**
+ * Roads a plot cuts into: its outline comes nearer a road's centre line than half the road reserve.
+ * plots and roads in local metres: plots [[x, y]…], roads [{ line, reserve }]. Returns [[plotIndex, roadIndex]].
+ */
+export function reserveClashes(plots, roads) {
+  const out = [];
+  plots.forEach((xy, i) => roads.forEach((r, j) => {
+    if (ringLineDistance(xy, r.line) < r.reserve / 2 - TOL) out.push([i, j]);
+  }));
+  return out;
+}
+
+/** The road a plot faces: the nearest within `near` metres of its reserve edge, or null. { index, distance } */
+export function facingRoad(xy, roads, near = 3) {
+  let best = null;
+  roads.forEach((r, j) => {
+    const d = ringLineDistance(xy, r.line) - r.reserve / 2;
+    if (d <= near && (!best || d < best.distance)) best = { index: j, distance: d };
+  });
+  return best;
+}

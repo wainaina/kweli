@@ -1,6 +1,7 @@
 // Staff portal: Projects and prices. Each project's terms and words, its units with prices and
 // on/off sale, many prices changed at once (with a preview), the price list as a CSV to edit in
-// Excel and load back, and a new project or phase. Owners change things; everyone else can look.
+// Excel and load back, and a new project or phase; its roads (names, reserves, building lines) and the site
+// entrance, drawn on the map. Owners change things; everyone else can look.
 import { api, esc, kes, toast } from './common.js';
 import { filterBar, matchesText, typeOf, PROPERTY_TYPES } from './filters.js';
 
@@ -92,6 +93,13 @@ function projectView(p) {
         <label>Directions <textarea name="directions" rows="2" ${dis}>${esc(p.directions)}</textarea></label>
         ${own ? '<div><button class="btn btn-sm">Save the terms</button></div>' : ''}
       </form></details>
+    ${own && !p.single ? `<details class="card" id="stk-roads" style="margin-top:1rem"><summary><b>Roads and entrance</b> <span class="small muted">names, road reserves, building lines and the gate, on the map</span></summary>
+      <p class="small muted" style="margin:.6rem 0">Plots stay as they are. A road whose reserve would take in part of a plot is refused, so buyers never see a plot that is partly road. Plots facing a named road say so on the site.</p>
+      <div id="rd-tools"></div>
+      <div id="rd-map" style="height:440px;border-radius:10px;overflow:hidden;border:1px solid var(--line);margin:.4rem 0"></div>
+      <div id="rd-edit"></div><div id="rd-list"></div>
+      <div class="row" style="gap:.5rem;margin-top:.6rem"><button class="btn btn-sm" id="rd-save">Save roads and entrance</button><span class="small muted" id="rd-state"></span></div>
+    </details>` : ''}
     <div class="card" style="margin-top:1rem">
       <div class="spread" style="flex-wrap:wrap;gap:.5rem"><h3 style="margin:0">Units</h3>
         <div class="row" style="gap:.4rem;flex-wrap:wrap">
@@ -133,6 +141,7 @@ function projectView(p) {
     typing = setTimeout(() => { if (!e.target.isConnected) return; filter.q = e.target.value; projectView(p); const q = $('stk-q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
   };
   if (!own) return;
+  if ($('stk-roads')) $('stk-roads').ontoggle = (e) => e.target.open && mountRoads(p);
 
   $('stk-terms').onsubmit = async (e) => {
     e.preventDefault();
@@ -273,6 +282,40 @@ function newListingForm() {
       };
     } catch (err) { $('nl-msg').textContent = err.message; }
   };
+}
+
+/** The project's roads, boundary and entrance on the drawing map; plots are shown but stay put. */
+let roadsCtl = null;
+async function mountRoads(p) {
+  if (roadsCtl?.projectId === p.id && document.body.contains($('rd-map').firstChild)) return;
+  roadsCtl?.destroy?.();
+  roadsCtl = null;
+  $('rd-state').textContent = 'Loading the map…';
+  try {
+    const [pub, { mountDrawMap, roadFromRect }, { projector }] = await Promise.all([
+      api(`/api/projects/${encodeURIComponent(p.id)}`), import('./drawmap.js'), import('./shapes.js')]);
+    const pr = projector(pub.center_lat, pub.center_lon);
+    // Projects set up before roads kept their lines have only the road surfaces: start from those.
+    const roads = pub.roadLines?.length ? structuredClone(pub.roadLines) : (pub.roads || []).filter((x) => x.length === 4).map((x) => roadFromRect(x, pr));
+    const value = { plots: pub.plots.map((u) => ({ number: u.number, polygon: u.polygon, floor: u.floor, price: u.price })), roads, boundary: structuredClone(pub.boundary || []), entrance: pub.entrance || null };
+    const ctl = await mountDrawMap({
+      mapEl: $('rd-map'), toolsEl: $('rd-tools'), listEl: $('rd-list'), editEl: $('rd-edit'),
+      site: { lon: pub.center_lon, lat: pub.center_lat }, value, roadsOnly: true, newPlot: () => ({}),
+      onChange: () => { $('rd-state').textContent = 'Not saved yet'; },
+    });
+    roadsCtl = { ...ctl, projectId: p.id };
+    $('rd-state').textContent = pub.roadLines?.length ? '' : 'Roads drawn before were turned into lines: check their widths, name them, then save.';
+    $('rd-save').onclick = async () => {
+      try {
+        const r = await call(`/api/admin/projects/${encodeURIComponent(p.id)}/roads`, { method: 'PUT',
+          body: { roads: value.roads.map(({ line, width, name, reserve, buildingLine }) => ({ line, width, name, reserve, buildingLine })), boundary: value.boundary.length >= 3 ? value.boundary : undefined, entrance: value.entrance } });
+        $('rd-state').textContent = `Saved: ${r.roads} road${r.roads === 1 ? '' : 's'}${r.named ? `, ${r.named} named` : ''}${r.entrance ? ', the entrance' : ''}${r.frontages ? `; ${r.frontages} plot${r.frontages === 1 ? '' : 's'} now say which road they face` : ''}.`;
+        toast('Roads saved');
+      } catch (e) { toast(e.message, 'error'); }
+    };
+  } catch (e) {
+    $('rd-state').textContent = e.message;
+  }
 }
 
 function newProjectForm() {

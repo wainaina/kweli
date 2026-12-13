@@ -300,11 +300,11 @@ export function apartmentLayout(a) {
 /** Insert one project row. Shared by the seed and the onboarding wizard. */
 export async function insertProject(q, t, p) {
   await q.run(
-    `INSERT INTO projects (tenant_id, id, name, location, county, description, amenities, directions, center_lat, center_lon, boundary, roads,
+    `INSERT INTO projects (tenant_id, id, name, location, county, description, amenities, directions, center_lat, center_lon, boundary, roads, road_lines, entrance,
       deposit_pct, booking_fee, title_fee, instalment_markup_pct, plans, reservation_days, title_days, status, kind, building, completion, elevation, single, agent_id, seller)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [t, p.id, p.name, p.location, p.county, p.description || '', JSON.stringify(p.amenities || []), p.directions || '', p.center_lat, p.center_lon,
-      JSON.stringify(p.boundary || []), JSON.stringify(p.roads || []), p.deposit_pct ?? 30, p.booking_fee ?? 50000, p.title_fee ?? 30000,
+      JSON.stringify(p.boundary || []), JSON.stringify(p.roads || []), JSON.stringify(p.road_lines || []), p.entrance ? JSON.stringify(p.entrance) : '', p.deposit_pct ?? 30, p.booking_fee ?? 50000, p.title_fee ?? 30000,
       p.instalment_markup_pct ?? 0, JSON.stringify(p.plans || [0, 3, 6, 12]), p.reservation_days ?? 14, p.title_days || '30 working days',
       p.status || 'for_sale', p.kind || 'land', JSON.stringify(p.building ?? null), p.completion || '', p.elevation || 0,
       Boolean(p.single), p.agent_id ?? null, JSON.stringify(p.seller || {})],

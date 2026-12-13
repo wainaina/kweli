@@ -11,7 +11,7 @@ const state = {
   brand: { tagline: 'Walk through it in 3D before you visit. Reserve it with M-Pesa.', primaryColor: '#1f7a4d', accentColor: '#f2b632', logoText: '', logoUrl: '' },
   project: { kind: 'land', source: 'layout', name: '', location: '', county: '', lat: -1.3, lon: 36.95, rotation: 0,
     rows: 2, perRow: 10, plotWidthFt: 50, plotDepthFt: 100, price: 1500000, deposit_pct: 30, booking_fee: 50000, title_fee: 30000,
-    drawn: { plots: [], roads: [], boundary: [] }, drawPrice: 1500000,
+    drawn: { plots: [], roads: [], boundary: [], entrance: null }, drawPrice: 1500000,
     one: { property_type: 'house', bedrooms: 3, area_m2: '', price: '', rent_monthly: '', nightly_rate: '' },
     floors: 8, units: [{ type: '2 bedroom', area: 95, price: 9500000, rent: '' }, { type: '3 bedroom', area: 130, price: 14000000, rent: '' }], csv: '' },
   skipProject: false,
@@ -296,7 +296,7 @@ const projectBody = () => {
       rent_monthly: o.property_type === 'plot' ? undefined : blank(o.rent_monthly), nightly_rate: o.property_type === 'plot' ? undefined : blank(o.nightly_rate) };
   }
   const { drawn, ...rest } = p;
-  return { ...rest, units: p.units.map((u) => ({ ...u, rent: u.rent || null })), ...(p.source === 'draw' && { plots: drawn.plots, roads: drawn.roads, boundary: drawn.boundary }) };
+  return { ...rest, units: p.units.map((u) => ({ ...u, rent: u.rent || null })), ...(p.source === 'draw' && { plots: drawn.plots, roads: drawn.roads, boundary: drawn.boundary, entrance: drawn.entrance || null }) };
 };
 
 // ---------- drawing on the map ----------
