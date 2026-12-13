@@ -30,14 +30,15 @@ const params = new URLSearchParams(location.search);
 const EMBED = params.get('embed') === '1';
 if (EMBED) document.body.classList.add('embed');
 const state = { brand: null, projects: [], project: null, plot: null, months: null, entities: [], quote: null, floorCut: null };
-const isApt = (p = state.project) => p?.kind === 'apartments';
+// A single apartment listed on its own has no stacking plan: it stands as one block, like a house.
+const isApt = (p = state.project) => p?.kind === 'apartments' && !p?.single;
 // Ground level under the current project. 0 on the plain globe; with Google's 3D city tiles the
 // ground is at its real height above the ellipsoid (about 1,700 m in Nairobi), sampled on open.
 const H = (h) => h + (state.ground || 0);
 // Draped shapes follow the real ground (the 3D city mesh, or the globe) instead of sitting at one flat height.
 const DRAPE = Cesium.ClassificationType.BOTH;
 // Houses and commercial units stand as simple blocks on their lots (one row along a road).
-const isRow = (p = state.project) => p?.kind === 'houses' || p?.kind === 'commercial';
+const isRow = (p = state.project) => p?.kind === 'houses' || p?.kind === 'commercial' || (p?.single && p.kind !== 'land');
 const UNIT_NOUN = { house: 'House', shop: 'Shop', office: 'Office', warehouse: 'Warehouse', apartment: 'Apartment' };
 const noun = (p = state.project, plot = state.plot) =>
   UNIT_NOUN[plot?.property_type] || (isApt(p) ? 'Apartment' : p?.kind === 'houses' ? 'House' : p?.kind === 'commercial' ? 'Unit' : 'Plot');
@@ -355,11 +356,13 @@ function renderResults() {
         <div class="chips">${p.kind === 'apartments' || p.kind === 'houses' || p.kind === 'commercial'
           ? `${p.kind === 'apartments' ? '<span class="chip chip-3d">Walk-through</span>' : ''}${p.unit_types.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}`
           : p.sizes.map((s) => `<span class="chip">${esc(s.split(' (')[0])}</span>`).join('')}</div>
-        <div class="spread"><span>From <span class="price">${esc(kes(p.from_price))}</span></span>
-          <span class="small"><b>${p.available}</b> of ${p.total} available</span></div>
-        ${abroad(p.from_price, state.brand.fx) ? `<div class="xs muted">${esc(abroad(p.from_price, state.brand.fx))}</div>` : ''}
+        ${p.single ? `<div class="spread"><span class="price">${esc([p.from_price ? kes(p.from_price) : '', p.from_rent ? `${kes(p.from_rent)} a month` : '', p.from_night ? `${kes(p.from_night)} a night` : ''].filter(Boolean).join(' · ') || 'Taken')}</span>
+          <span class="small">${p.available ? 'Available' : 'Not available'}</span></div>`
+        : `<div class="spread"><span>From <span class="price">${esc(kes(p.from_price))}</span></span>
+          <span class="small"><b>${p.available}</b> of ${p.total} available</span></div>`}
+        ${p.from_price && abroad(p.from_price, state.brand.fx) ? `<div class="xs muted">${esc(abroad(p.from_price, state.brand.fx))}</div>` : ''}
         ${p.completion ? `<div class="small"><b>${esc(p.completion)}</b></div>` : ''}
-        <div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on installments)` : ', no interest'}</div>
+        ${p.single && (!p.from_price || Math.max(...p.plans) === 0) ? '' : `<div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on installments)` : ', no interest'}</div>`}
         ${(() => { const a = affordable(p); return a ? `<div class="small" style="color:var(--ok,#1f7a4d)">You could afford up to <b>${esc(kes(a.max))}</b> here${a.months ? ` over ${a.months} months` : ''}</div>` : ''; })()}
       </article>`).join('')}`;
   document.querySelectorAll('#results [data-project]').forEach((el) => {
@@ -482,6 +485,8 @@ async function openProject(id) {
   drawEstate(state.project);
   if (state.city3d) refineGround(state.project);
   if (!EMBED) history.replaceState(null, '', `#${id}`);
+  // A single listing is its one unit: open it straight away.
+  if (state.project.single && state.project.plots[0]) await selectPlot(state.project.plots[0].id, true);
 }
 
 /** Re-read plot statuses without moving the camera (after a reservation or payment). */

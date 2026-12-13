@@ -169,8 +169,8 @@ export async function bookSiteVisit(t, { projectId, plotId, name, phone, email, 
     if (deal?.stage === 'enquiry') await setStage(q, deal, 'visit_booked', 'Booked a site visit');
     if (!deal) {
       deal = await q.get(
-        "INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, stage, source, campaign) VALUES (?, ?, ?, ?, ?, 'visit_booked', 'site_visit_form', ?) RETURNING *",
-        [t, newRef(), customerId, project.id, plotId || null, tagOf(campaign)],
+        "INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, stage, source, campaign, assigned_to) VALUES (?, ?, ?, ?, ?, 'visit_booked', 'site_visit_form', ?, ?) RETURNING *",
+        [t, newRef(), customerId, project.id, plotId || null, tagOf(campaign), project.agent_id ?? null],
       );
       await logEvent(q, t, deal.id, 'created', 'Lead from site-visit form');
     } else if (!deal.campaign && tagOf(campaign)) {
@@ -213,9 +213,9 @@ export async function startReservation(t, { plotId, months, name, phone, email, 
       await logEvent(q, t, deal.id, 'stage', `${lead.stage} → checkout: chose plot ${plot.number}`);
     } else {
       deal = await q.get(
-        `INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, plan_months, price, deposit, booking_fee, title_fee, stage, hold_until, source, campaign)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'checkout', ?, 'online_reservation', ?) RETURNING *`,
-        [t, newRef(), customerId, project.id, plot.id, q0.months, q0.price, q0.deposit, q0.bookingFee, q0.titleFee, holdUntil, tagOf(campaign)],
+        `INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, plan_months, price, deposit, booking_fee, title_fee, stage, hold_until, source, campaign, assigned_to)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'checkout', ?, 'online_reservation', ?, ?) RETURNING *`,
+        [t, newRef(), customerId, project.id, plot.id, q0.months, q0.price, q0.deposit, q0.bookingFee, q0.titleFee, holdUntil, tagOf(campaign), project.agent_id ?? null],
       );
       await logEvent(q, t, deal.id, 'created', `Online reservation of plot ${plot.number}`);
     }
@@ -449,8 +449,8 @@ export async function enquire(t, { projectId, plotId, name, phone, email, messag
       [t, customerId, project.id]);
     if (!deal) {
       deal = await q.get(
-        "INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, stage, source, campaign) VALUES (?, ?, ?, ?, ?, 'enquiry', 'enquiry_form', ?) RETURNING *",
-        [t, newRef(), customerId, project.id, plotId || null, tagOf(campaign)]);
+        "INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, stage, source, campaign, assigned_to) VALUES (?, ?, ?, ?, ?, 'enquiry', 'enquiry_form', ?, ?) RETURNING *",
+        [t, newRef(), customerId, project.id, plotId || null, tagOf(campaign), project.agent_id ?? null]);
       await logEvent(q, t, deal.id, 'created', 'Lead from the enquiry form');
     }
     await logEvent(q, t, deal.id, 'enquiry', message || '(no message)');

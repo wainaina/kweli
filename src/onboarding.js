@@ -75,6 +75,13 @@ function landTerms(input) {
   };
 }
 
+/** The owner selling through an agency: private, for staff only (never on a listing). */
+export function cleanSeller(v) {
+  const o = v && typeof v === 'object' ? v : {};
+  const out = { name: str(o.name, 120), phone: str(o.phone, 30), agreement: str(o.agreement, 120) };
+  return Object.values(out).some(Boolean) ? out : {};
+}
+
 /** Rows of plots: each pair of rows faces one access road. */
 function landLayout(s, input) {
   const rows = num(input.rows, { min: 1, max: 20, int: true, label: 'number of rows' });
@@ -205,6 +212,49 @@ function drawn(s, input) {
   return { plots, roads, boundary: boundary || [[w, so], [e, so], [e, no], [w, no]], center: [(w + e) / 2, (so + no) / 2] };
 }
 
+/**
+ * One property on its own (a house, a flat, a plot or a shop), listed by an agent or its owner: a project
+ * with one unit, so deals, Clik, listing pages and reports work as for any project. The lot is the outline
+ * traced on the map, else a square of the plot's area (12 m across if none) round the pin.
+ */
+export const SINGLE_TYPES = { house: 'houses', apartment: 'apartments', plot: 'land', shop: 'commercial', office: 'commercial', warehouse: 'commercial' };
+function single(s, input) {
+  const type = str(input.property_type, 20).toLowerCase() || 'house';
+  const kind = SINGLE_TYPES[type];
+  if (!kind) throw new SalesError('Pick what it is: a house, an apartment, a plot, a shop, an office or a warehouse');
+  const pr = projector(s.origin.lat, s.origin.lon);
+  const opt = (k, label) => (input[k] === undefined || input[k] === null || input[k] === '' ? null : num(input[k], { min: 100, max: 1e8, int: true, label }));
+  const rent = kind === 'land' ? null : opt('rent_monthly', 'monthly rent');
+  const nightly = kind === 'land' ? null : opt('nightly_rate', 'rate a night');
+  const hasPrice = input.price !== undefined && input.price !== null && input.price !== '';
+  if (!hasPrice && !rent && !nightly) throw new SalesError(kind === 'land' ? 'Enter the price' : 'Enter a price, a rent a month or a rate a night');
+  const price = hasPrice ? num(input.price, { min: 1000, max: 1e10, label: 'price' }) : 0;
+  let m2 = input.area_m2 ? num(input.area_m2, { min: 5, max: 1e7, label: 'area' }) : null;
+  let polygon;
+  let approximate = false;
+  if (Array.isArray(input.footprint) && input.footprint.length) {
+    polygon = openRing(ptList(input.footprint, 'the lot', 3));
+    const xy = polygon.map(pr.toXY);
+    if (polygon.length < 3 || selfIntersects(xy)) throw new SalesError('The outline of the lot crosses itself');
+    if (xy.some((pt) => Math.hypot(...pt) > 2000)) throw new SalesError('The outline is more than 2 km from the pin');
+    m2 ||= +area(xy).toFixed(1);
+  } else {
+    const side = m2 ? Math.sqrt(m2) : 12;
+    polygon = rect(s.origin, s.rot, -side / 2, -side / 2, side, side);
+    approximate = true;
+  }
+  const bedrooms = input.bedrooms ? num(input.bedrooms, { min: 0, max: 30, int: true, label: 'bedrooms' }) : null;
+  const noun = { house: 'House', apartment: 'Apartment', plot: 'Plot', shop: 'Shop', office: 'Office', warehouse: 'Warehouse' }[type];
+  const unitType = str(input.unit_type, 40) || (bedrooms ? `${bedrooms} bedroom${type === 'apartment' ? '' : ` ${type}`}` : noun);
+  const sizeLabel = str(input.size_label, 60) || (m2 ? `${Math.round(m2)} m²` : noun);
+  const plot = {
+    number: str(input.number, 20) || '1', size_label: sizeLabel, area_m2: m2 || 144, price, polygon,
+    frontage: str(input.frontage, 120), unit_type: kind === 'land' ? '' : unitType, property_type: kind === 'land' ? '' : type,
+    rent_monthly: rent, nightly_rate: nightly, title_no: str(input.title_no, 80),
+  };
+  return { kind, plot, approximate };
+}
+
 /** A stacking plan: the same units on every floor; higher floors cost a little more. */
 function stackSpec(s, input) {
   const floors = num(input.floors, { min: 1, max: 60, int: true, label: 'number of floors' });
@@ -248,6 +298,23 @@ export function buildProject(input = {}) {
   if (s.name.length < 2) throw new SalesError('Name the project');
   if (!s.location || !s.county) throw new SalesError('Enter where the project is (location and county)');
   const id = projectSlug(s.name);
+  if (input.source === 'single') {
+    const one = single(s, input);
+    const plans = Array.isArray(input.plans) && input.plans.length
+      ? [...new Set(input.plans.map((m) => num(m, { min: 0, max: 120, int: true, label: 'payment plans (months)' })))].sort((a, b) => a - b) : [0];
+    return {
+      project: { id, ...s, kind: one.kind, single: true, center_lat: s.origin.lat, center_lon: s.origin.lon, boundary: one.plot.polygon, roads: [],
+        building: one.kind === 'land' ? null : { height: { houses: 6.5, apartments: 3, commercial: 4.5 }[one.kind] },
+        deposit_pct: num(input.deposit_pct ?? 10, { min: 0, max: 100, int: true, label: 'deposit %' }),
+        booking_fee: num(input.booking_fee ?? 0, { min: 0, max: 10_000_000, int: true, label: 'booking fee' }),
+        title_fee: num(input.title_fee ?? 0, { min: 0, max: 10_000_000, int: true, label: 'title fee' }),
+        plans, title_days: one.kind === 'land' ? '30 working days' : '60 days',
+        completion: str(input.completion, 60), agent_id: input.agent_id ? num(input.agent_id, { min: 1, int: true, label: 'agent' }) : null,
+        seller: cleanSeller(input.seller) },
+      plots: [one.plot],
+      approximate: one.approximate,
+    };
+  }
   if (input.kind === 'apartments') {
     let spec;
     let rows = null;
@@ -306,6 +373,7 @@ export async function signUp(input = {}) {
     if (built) {
       // A new company starts a free trial of the default plan; its first project must fit that plan.
       await billing.check(id, 'listings', built.plots.length, q);
+      built.project.agent_id = built.project.single ? userId : null;   // the owner looks after their first listing
       await insertProject(q, id, built.project);
       for (const p of built.plots) await insertPlot(q, id, built.project.id, p);
     }

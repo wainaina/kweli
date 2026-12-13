@@ -6,6 +6,7 @@ import { filterBar, matchesText, typeOf, PROPERTY_TYPES } from './filters.js';
 
 let ctx = null;          // { token, canEdit, isOwner, body, note }
 let data = null;
+let team = [];           // who a project's leads can go to
 let open = '';           // the project shown
 let filter = { type: '', status: '', q: '' };
 let typing = null;        // the unit search waits a moment after each key
@@ -16,14 +17,14 @@ const UNIT = { available: 'Available', reserved: 'Reserved', held: 'Reserved', s
 
 export async function renderStock(c, projectId = open) {
   ctx = c;
-  data = await call('/api/admin/stock');
+  [data, team] = await Promise.all([call('/api/admin/stock'), call('/api/admin/team').catch(() => [])]);
   open = data.some((p) => p.id === projectId) ? projectId : '';
   ctx.note(`${data.length} project${data.length === 1 ? '' : 's'} · ${data.reduce((n, p) => n + p.units.length, 0)} units`);
   if (open) return projectView(data.find((p) => p.id === open));
   const own = ctx.isOwner();
   ctx.body.innerHTML = `
     <div class="spread" style="margin-bottom:.8rem"><p class="muted" style="margin:0">Prices, terms and what is on sale. Changes show on the site straight away${data.some(() => true) ? ' and reach Clik shortly' : ''}.</p>
-      ${own ? '<button class="btn btn-sm" id="stk-add">Add a project or phase</button>' : ''}</div>
+      ${own ? '<span class="row" style="gap:.4rem"><button class="btn btn-sm btn-ghost" id="stk-one">Add a listing</button><button class="btn btn-sm" id="stk-add">Add a project or phase</button></span>' : ''}</div>
     <div id="fbar"></div><div id="fres"></div>
     <div id="stk-new"></div>`;
   const bar = filterBar($('fbar'), 'stock', [
@@ -49,6 +50,7 @@ export async function renderStock(c, projectId = open) {
   }
   draw(bar.filters);
   if (own) $('stk-add').onclick = newProjectForm;
+  if (own) $('stk-one').onclick = newListingForm;
 }
 
 function projectView(p) {
@@ -79,7 +81,12 @@ function projectView(p) {
           <label>A reservation holds for (days) <input name="reservation_days" type="number" min="1" max="120" value="${p.reservation_days}" ${dis}></label>
           <label>Title takes <input name="title_days" value="${esc(p.title_days)}" ${dis}></label>
           <label>Ready <input name="completion" value="${esc(p.completion)}" placeholder="e.g. Ready to move in, or Q3 2027" ${dis}></label>
+          <label>New leads go to <select name="agent_id" ${dis}><option value="">Nobody yet</option>${team.map((u) => `<option value="${u.id}" ${String(p.agent_id) === String(u.id) ? 'selected' : ''}>${esc(u.name || u.email)}</option>`).join('')}</select></label>
         </div>
+        ${p.single ? `<fieldset class="card card-quiet"><legend class="small"><b>Seller</b> <span class="xs muted">private: never shown on the site or sent to Clik</span></legend>
+          <div class="grid2"><label>Name <input name="seller_name" value="${esc(p.seller?.name || '')}" ${dis}></label>
+          <label>Phone <input name="seller_phone" value="${esc(p.seller?.phone || '')}" ${dis}></label>
+          <label>Agency agreement ref. <input name="seller_agreement" value="${esc(p.seller?.agreement || '')}" ${dis}></label></div></fieldset>` : ''}
         <label>Description <textarea name="description" rows="3" ${dis}>${esc(p.description)}</textarea></label>
         <label>Nearby and included <span class="xs muted">one per line</span><textarea name="amenities" rows="3" ${dis}>${esc(p.amenities.join('\n'))}</textarea></label>
         <label>Directions <textarea name="directions" rows="2" ${dis}>${esc(p.directions)}</textarea></label>
@@ -128,6 +135,10 @@ function projectView(p) {
   $('stk-terms').onsubmit = async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target));
+    if (p.single) {
+      body.seller = { name: body.seller_name, phone: body.seller_phone, agreement: body.seller_agreement };
+      delete body.seller_name; delete body.seller_phone; delete body.seller_agreement;
+    }
     try {
       const r = await call(`/api/admin/projects/${encodeURIComponent(p.id)}`, { method: 'PATCH', body });
       toast(Object.keys(r.changed).length ? 'Saved' : 'Nothing changed', 'ok');
@@ -213,6 +224,51 @@ async function download(p) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   } catch (err) { toast(err.message, 'error'); }
+}
+
+/** One property on its own: a house, a flat, a plot or a shop, listed for its owner or the company. */
+function newListingForm() {
+  $('stk-new').innerHTML = `<div class="card" style="margin-top:1rem"><h3>Add a listing</h3>
+    <p class="small muted">One property on its own. It gets its own page and goes to Clik like any unit. Add photos and a walk-through from its page afterwards.</p>
+    <form id="nl" class="vstack" style="gap:.6rem">
+      <div class="grid2">
+        <label>Title <input name="name" required maxlength="80" placeholder="3 bedroom house, Kitengela"></label>
+        <label>What it is <select name="property_type"><option value="house">House</option><option value="apartment">Apartment</option><option value="plot">Plot of land</option><option value="shop">Shop</option><option value="office">Office</option><option value="warehouse">Warehouse</option></select></label>
+        <label>Location <input name="location" required placeholder="e.g. Kitengela, off Namanga Road"></label>
+        <label>County <input name="county" required></label>
+        <label>Latitude <input name="lat" required inputmode="decimal" placeholder="-1.4741"></label>
+        <label>Longitude <input name="lon" required inputmode="decimal" placeholder="36.9612"></label>
+        <label>Bedrooms <input name="bedrooms" type="number" min="0" max="30"></label>
+        <label>Lot size (m²) <input name="area_m2" type="number" min="5"></label>
+        <label>Price to buy (KES) <input name="price" type="number" min="0" placeholder="Blank if only to let"></label>
+        <label>Rent a month (KES) <input name="rent_monthly" type="number" min="0" placeholder="If to let"></label>
+        <label>Rate a night (KES) <input name="nightly_rate" type="number" min="0" placeholder="If let by the night"></label>
+        <label>Title no. <input name="title_no" maxlength="80"></label>
+        <label>New leads go to <select name="agent_id"><option value="">Nobody yet</option>${team.map((u) => `<option value="${u.id}">${esc(u.name || u.email)}</option>`).join('')}</select></label>
+      </div>
+      <fieldset class="card card-quiet"><legend class="small"><b>Seller</b> <span class="xs muted">optional, private</span></legend>
+        <div class="grid2"><label>Name <input name="seller_name"></label><label>Phone <input name="seller_phone"></label><label>Agency agreement ref. <input name="seller_agreement"></label></div></fieldset>
+      <div class="row" style="gap:.4rem"><button class="btn btn-sm">Check it</button><span id="nl-msg" class="small"></span></div>
+    </form></div>`;
+  $('nl').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const blank = (v) => (v === '' ? undefined : v);
+    const input = { source: 'single', name: f.name, property_type: f.property_type, location: f.location, county: f.county, lat: Number(f.lat), lon: Number(f.lon),
+      bedrooms: blank(f.bedrooms), area_m2: blank(f.area_m2), price: blank(f.price), rent_monthly: blank(f.rent_monthly), nightly_rate: blank(f.nightly_rate),
+      title_no: f.title_no, agent_id: blank(f.agent_id), seller: { name: f.seller_name, phone: f.seller_phone, agreement: f.seller_agreement } };
+    try {
+      const r = await call('/api/admin/projects', { method: 'POST', body: { ...input, preview: true } });
+      $('nl-msg').innerHTML = `${esc(r.project.name)}${r.approximate ? ' <span class="xs muted">(lot drawn as a square round the pin)</span>' : ''}. <button type="button" class="btn btn-sm" id="nl-go">Add it</button>`;
+      $('nl-go').onclick = async () => {
+        try {
+          const done = await call('/api/admin/projects', { method: 'POST', body: input });
+          toast('Listing added', 'ok');
+          renderStock(ctx, done.id);
+        } catch (err) { toast(err.message, 'error'); }
+      };
+    } catch (err) { $('nl-msg').textContent = err.message; }
+  };
 }
 
 function newProjectForm() {

@@ -179,6 +179,12 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (req.platform || !req.tenant) return res.status(404).type('text').send('Not found');
     if (req.tenant.status !== 'active') return plainPage(res, 503, 'This site is paused. Please contact the company directly.');
     try {
+      // A single listing is its one unit: the project's page is the unit's.
+      if (req.params.unit === undefined) {
+        const one = await db.get(`SELECT pl.number FROM projects p JOIN plots pl ON pl.tenant_id = p.tenant_id AND pl.project_id = p.id
+          WHERE p.tenant_id = ? AND p.id = ? AND p.single LIMIT 1`, [req.tenant.id, req.params.project]);
+        if (one) return res.redirect(302, `/p/${encodeURIComponent(req.params.project)}/${encodeURIComponent(one.number)}${req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''}`);
+      }
       const l = await listings.listing(req.tenant.id, req.params.project, req.params.unit);
       res.set('Cache-Control', 'public, max-age=300');
       res.type('html').send(listings.page(req.tenant, l, origin(req)));
@@ -220,7 +226,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.post('/api/platform/preview', limit('preview', 60, 60000), wrap((req) => {
     const b = buildProject(req.body || {});
     return { project: b.project, plots: b.plots.map((p) => ({ number: p.number, polygon: p.polygon, price: p.price, floor: p.floor ?? null, unit_type: p.unit_type || '',
-      property_type: p.property_type || '', rent_monthly: p.rent_monthly ?? null, nightly_rate: p.nightly_rate ?? null })) };
+      property_type: p.property_type || '', rent_monthly: p.rent_monthly ?? null, nightly_rate: p.nightly_rate ?? null, size_label: p.size_label })), approximate: Boolean(b.approximate) };
   }));
   app.post('/api/platform/signup', limit('signup', 5, 10 * 60000), wrap(async (req) => {
     const r = await signUp(req.body || {});
@@ -420,9 +426,11 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.get('/api/projects', wrap(async (req) =>
     (await db.all(
       `SELECT p.id, p.name, p.location, p.county, p.description, p.amenities, p.center_lat, p.center_lon, p.status,
-              p.deposit_pct, p.plans, p.title_days, p.instalment_markup_pct, p.kind, p.completion,
+              p.deposit_pct, p.plans, p.title_days, p.instalment_markup_pct, p.kind, p.completion, p.single,
               string_agg(DISTINCT pl.unit_type, ',') AS unit_types,
-              MIN(CASE WHEN pl.status = 'available' THEN pl.price END) AS from_price,
+              MIN(CASE WHEN pl.status = 'available' AND pl.price > 0 THEN pl.price END) AS from_price,
+              MIN(CASE WHEN pl.status = 'available' THEN pl.rent_monthly END) AS from_rent,
+              MIN(CASE WHEN pl.status = 'available' THEN pl.nightly_rate END) AS from_night,
               COUNT(pl.id) FILTER (WHERE pl.status = 'available') AS available, COUNT(pl.id) AS total,
               string_agg(DISTINCT pl.size_label, ',') AS sizes
        FROM projects p LEFT JOIN plots pl ON pl.tenant_id = p.tenant_id AND pl.project_id = p.id
@@ -442,7 +450,9 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
        WHERE pl.tenant_id = ? AND pl.project_id = ? ORDER BY pl.number`,
       [req.tenant.id, p.id],
     )).map((x) => ({ ...x, polygon: JSON.parse(x.polygon), status: x.status === 'held' ? 'reserved' : x.status }));
-    return { ...p, plots };
+    // Who sells a single listing and which agent has it are for staff only.
+    const { seller, agent_id, ...pub } = p;
+    return { ...pub, plots };
   }));
 
   // One unit or plot with its project's headline terms (used by the walk-through page).
