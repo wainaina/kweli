@@ -235,7 +235,8 @@ export async function syncDeal(tenant, deal, note) {
           [stage, stage === 'lost' ? `Clik deal ${dealState}` : '', t, k.id]);
         await logEvent(q, t, k.id, 'stage', `${k.stage} → ${stage}: Clik deal ${dealState}`);
         // The first sale on Clik (a deposit held or confirmed) ends the company's free trial.
-        if (ORDER.indexOf(stage) >= ORDER.indexOf('deposit_paid')) await billing.endTrial(q, t, 'first_sale');
+        // Only real money (a live Clik key) and a sale or let, not a night's stay.
+        if (ORDER.indexOf(stage) >= ORDER.indexOf('deposit_paid') && !plot.nightly_rate && /^clik_live_/.test(clik.keyFor(tenant) || '')) await billing.endTrial(q, t, 'first_sale');
       }
       // The plot follows the deal: held while agreed, taken once it runs, free again if it falls through.
       // Only when no other live deal (site reservation or another Clik deal) holds the plot.

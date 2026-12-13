@@ -21,7 +21,7 @@ const SYSTEM = { kind: 'system', name: 'billing' };
 
 export const plan = (id) => config.plans[id] || config.plans[config.default_plan];
 const TRIAL_DAYS = Number(config.trial_days) || 90;
-const TRIAL_PROJECTS = config.trial_projects ?? 1;
+const TRIAL_PROJECTS = 'trial_projects' in config ? config.trial_projects : 1;   // null: no trial limit
 /** For the sign-up page: the trial in plain words and the plans' prices. */
 export const offer = () => ({
   trial: { days: TRIAL_DAYS, projects: TRIAL_PROJECTS, note: config.trial_note || '' }, currency: config.currency,
@@ -53,11 +53,12 @@ const WORDS = { projects: 'projects', listings: 'listings on offer', staff: 'tea
  * Suspended or comp companies are not limited here (suspension is enforced at the door).
  */
 export async function check(tenantId, what, adding = 1, q = db) {
-  const t = await q.get('SELECT plan, billing_state FROM tenants WHERE id = ?', [tenantId]);
+  const t = await q.get('SELECT plan, billing_state, trial_started_at FROM tenants WHERE id = ?', [tenantId]);
   if (!t || t.billing_state === 'comp') return;
   let max = plan(t.plan).limits[what];
   // The free trial (and the time before Clik verifies the business) is for one project.
-  const trial = ['trial', 'pending'].includes(t.billing_state) && what === 'projects' && TRIAL_PROJECTS != null;
+  // (Trials started before these rules, with no trial_started_at, keep the plan's own limits.)
+  const trial = (t.billing_state === 'pending' || (t.billing_state === 'trial' && t.trial_started_at)) && what === 'projects' && TRIAL_PROJECTS != null;
   if (trial) max = max == null ? TRIAL_PROJECTS : Math.min(max, TRIAL_PROJECTS);
   if (max === null || max === undefined) return;
   const used = (await usage(tenantId, q))[what];
@@ -159,8 +160,9 @@ export async function run(now = new Date()) {
  * Runs inside the caller's transaction; does nothing unless the company is still on trial.
  */
 export async function endTrial(q, tenantId, reason, start = new Date(), now = new Date()) {
-  const t = await q.get("UPDATE tenants SET billing_state = 'active', trial_end_reason = ?, trial_ends_at = LEAST(trial_ends_at, ?) WHERE id = ? AND billing_state = 'trial' RETURNING *",
-    [reason, start.toISOString(), tenantId]);
+  // A first sale ends only trials under these rules (started on verification); older trials run their days.
+  const t = await q.get(`UPDATE tenants SET billing_state = 'active', trial_end_reason = ?, trial_ends_at = LEAST(trial_ends_at, ?)
+    WHERE id = ? AND billing_state = 'trial' ${reason === 'first_sale' ? 'AND trial_started_at IS NOT NULL' : ''} RETURNING *`, [reason, start.toISOString(), tenantId]);
   if (!t) return null;
   const inv = await issue(q, t, start, now);
   await audit.record({ tenantId, actor: SYSTEM, action: 'billing.trial_end', target: reason, detail: { invoice: inv?.number } }, q);
@@ -168,15 +170,16 @@ export async function endTrial(q, tenantId, reason, start = new Date(), now = ne
 }
 
 /** Clik has verified the business (KYB): it may publish, and its free trial starts now (once). */
-export async function markVerified(tenantId, now = new Date()) {
-  const t = await db.get('UPDATE tenants SET kyb_verified = true WHERE id = ? AND NOT kyb_verified RETURNING billing_state', [tenantId]);
-  if (!t) return false;
-  if (t.billing_state === 'pending') {
-    await db.run("UPDATE tenants SET billing_state = 'trial', trial_started_at = ?, trial_ends_at = ?, trial_end_reason = '' WHERE id = ? AND billing_state = 'pending'",
-      [now.toISOString(), new Date(now.getTime() + TRIAL_DAYS * DAY).toISOString(), tenantId]);
-  }
-  await audit.record({ tenantId, actor: SYSTEM, action: 'billing.verified', target: tenantId, detail: { trial: t.billing_state === 'pending' } });
-  return true;
+export async function markVerified(tenantId, now = new Date(), actor = SYSTEM) {
+  return db.tx(async (q) => {
+    const before = await q.get('SELECT billing_state FROM tenants WHERE id = ? AND NOT kyb_verified FOR UPDATE', [tenantId]);
+    if (!before) return false;
+    const trial = before.billing_state === 'pending';
+    await q.run(`UPDATE tenants SET kyb_verified = true${trial ? ", billing_state = 'trial', trial_started_at = ?, trial_ends_at = ?, trial_end_reason = ''" : ''} WHERE id = ?`,
+      trial ? [now.toISOString(), new Date(now.getTime() + TRIAL_DAYS * DAY).toISOString(), tenantId] : [tenantId]);
+    await audit.record({ tenantId, actor, action: 'billing.verified', target: tenantId, detail: { trial } }, q);
+    return true;
+  });
 }
 
 /** Record a payment made outside Kweli. Lifts a billing suspension once nothing is overdue. */
@@ -207,6 +210,11 @@ export async function voidInvoice(invoiceId, note, actor) {
 
 /** Super-admin: extend or restart a trial, or make a company complimentary. */
 export async function setState(tenantId, { state, trialDays }, actor) {
+  // Trial or a paid plan only for a business Clik has verified (complimentary is Kweli's own call).
+  if (state === 'trial' || state === 'active') {
+    const t = await db.get('SELECT kyb_verified FROM tenants WHERE id = ?', [tenantId]);
+    if (t && !t.kyb_verified) throw new SalesError('Clik has not verified this business yet: its trial starts when it is verified');
+  }
   if (state === 'comp') await db.run("UPDATE tenants SET billing_state = 'comp' WHERE id = ?", [tenantId]);
   else if (state === 'trial') {
     const days = Math.min(Math.max(Number(trialDays) || config.trial_days, 1), 365);

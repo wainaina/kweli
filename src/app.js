@@ -718,7 +718,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // Clik (staff): sync listings, see connected customers, offer a deal, and chat on it.
   app.post('/api/admin/clik/sync', wrap(async (req) => {
     const r = await clik.syncChanged(req.tenant.id, { all: true });
-    if (r?.error) throw new sales.SalesError(r.error, 502);
+    if (r?.error) throw new sales.SalesError(r.error, r.unverified ? 409 : 502);
     return r;
   }));
   app.get('/api/admin/clik/listings', wrap((req) => clik.syncStatus(req.tenant)));

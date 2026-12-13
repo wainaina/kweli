@@ -78,8 +78,15 @@ test('a Clik deal whose deposit is held ends the trial (through the webhook\'s d
   const { syncDeal } = await import('../src/clik-webhooks.js');
   const { getTenant } = await import('../src/tenants.js');
   const plot = await h.db.get("SELECT id FROM plots WHERE tenant_id = 'trial-hook' ORDER BY number LIMIT 1");
+  const secrets = await import('../src/secrets.js');
+  const deal = (status, n = 7) => ({ id: `deal_0123456789abcdef0123456${n}`, state: 'active', listing_external_id: plot.id, payments: [{ key: 'deposit', kind: 'deposit', status }] });
+  const useKey = (k) => h.db.run("UPDATE tenants SET clik_key_enc = ?, clik_link = 'manual_key' WHERE id = 'trial-hook'", [secrets.seal('trial-hook', k)]);
+  // In Clik's sandbox (a test key) a held deposit is a rehearsal: the trial goes on.
+  await useKey(`clik_test_${'a'.repeat(32)}`);
+  assert.equal(await syncDeal(await getTenant('trial-hook'), deal('held', 1)), true);
+  assert.equal((await state('trial-hook')).billing_state, 'trial', 'a test deal changes nothing');
+  await useKey(`clik_live_${'a'.repeat(32)}`);
   const tenant = await getTenant('trial-hook');
-  const deal = (status) => ({ id: 'deal_0123456789abcdef01234567', state: 'active', listing_external_id: plot.id, payments: [{ key: 'deposit', kind: 'deposit', status }] });
   assert.equal(await syncDeal(tenant, deal('due')), true);
   assert.equal((await state('trial-hook')).billing_state, 'trial', 'a deposit only due changes nothing');
   assert.equal(await syncDeal(tenant, deal('held')), true);
@@ -100,4 +107,21 @@ test('companies from before the trial rules keep going; only listings on offer c
   await h.db.run("UPDATE plots SET status = 'not_for_sale' WHERE tenant_id = 'trial-use' AND id IN (SELECT id FROM plots WHERE tenant_id = 'trial-use' AND status = 'available' ORDER BY number LIMIT 1)");
   await h.db.run("UPDATE plots SET status = 'reserved' WHERE tenant_id = 'trial-use' AND id IN (SELECT id FROM plots WHERE tenant_id = 'trial-use' AND status = 'available' ORDER BY number LIMIT 1)");
   assert.equal((await billing.usage('trial-use')).listings, before - 3);
+});
+
+test('before verification: a pasted live key is refused, and Sync says why instead of looking done', async () => {
+  assert.equal((await signUp('trial-key')).status, 200);
+  const clik = await import('../src/clik.js');
+  const { getTenant } = await import('../src/tenants.js');
+  await assert.rejects(clik.setManualKey(await getTenant('trial-key'), `clik_live_${'b'.repeat(32)}`, { verify: false }), /Connect with Clik/);
+  // (A live key reached some other way.) The listings wait, with the reason.
+  const secrets = await import('../src/secrets.js');
+  await h.db.run("UPDATE tenants SET clik_key_enc = ?, clik_link = 'manual_key' WHERE id = 'trial-key'", [secrets.seal('trial-key', `clik_live_${'b'.repeat(32)}`)]);
+  await assert.rejects(clik.syncListings(await getTenant('trial-key')), /Waiting for Clik to verify/);
+});
+
+test('trials started before these rules keep the plan\'s project limit and run their days', async () => {
+  await h.db.run("UPDATE tenants SET billing_state = 'trial', kyb_verified = true, trial_started_at = NULL WHERE id = 'trial-key'");
+  await billing.check('trial-key', 'projects', 1);   // a second project: within Growth's limit
+  assert.equal(await h.db.tx((q) => billing.endTrial(q, 'trial-key', 'first_sale')), null, 'a first sale does not end an old trial');
 });
