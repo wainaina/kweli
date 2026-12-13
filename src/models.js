@@ -17,7 +17,7 @@ const text = (v, max) => String(v ?? '').trim().slice(0, max);
 /** Is this the start of a binary glTF? */
 export const isGlb = (buf) => Buffer.isBuffer(buf) && buf.length >= 20 && buf.toString('latin1', 0, 4) === 'glTF';
 /** Is this the start of an IFC (STEP) file? */
-export const isIfc = (buf) => Buffer.isBuffer(buf) && /^\s*ISO-10303-21;/.test(buf.toString('latin1', 0, 64));
+export const isIfc = (buf) => Buffer.isBuffer(buf) && /^(?:\xEF\xBB\xBF)?\s*ISO-10303-21;/.test(buf.toString('latin1', 0, 64)); // a UTF-8 BOM may come first
 
 /**
  * Check a GLB and read what staff need from it. Returns { json, nodes } where nodes are the names of its
