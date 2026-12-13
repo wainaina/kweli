@@ -140,3 +140,12 @@ Gaps 1–7 shipped in Clik #693–#699 (migrations 0586–0599) and Kweli uses t
 3. **Read scopes on Kweli's platform key** (`listings:read`, `deals:read`, `chat:read`, `customers:read`), or a
    rule that a platform's own endpoint may subscribe to what its links grant, so forwarded events can be
    subscribed by API.
+
+## Clik is the only way to reserve in production (SC-1)
+
+In production Kweli takes no money through its own M-Pesa. Buyers reserve with the Clik button on each
+listing (or, without a Clik link, call or WhatsApp the company). `POST /api/reservations` and
+`POST /api/account/pay` answer 410 `{ "error": "Reserve with Clik…", "reserveWithClik": true }` whenever
+`MPESA_MODE` is not `simulate` and `NODE_ENV=production`; the server starts anyway and logs a warning, so a
+leftover setting can't take the site down. The M-Pesa simulator stays as a labelled demo.
+

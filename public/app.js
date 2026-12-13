@@ -48,6 +48,16 @@ const CLIK_BUTTON = {
   rent: ['Rent with Clik', 'Make it a lease on Clik: the rent, the deposit and how you get it back, and the notice terms, in one place.'],
   book: ['Book with Clik', 'Book your nights on Clik and pay there; the house is ready when you arrive.'],
 };
+/** No Clik link and no demo M-Pesa: the buyer reserves by calling or messaging the company. */
+function contactToReserve() {
+  const b = state.brand;
+  const tel = String(b.phone || '').replace(/[^\d+]/g, ''), wa = String(b.whatsapp || '').replace(/\D/g, '');
+  if (!tel && !wa) return '<p class="small muted" style="margin-top:.8rem">To reserve, book a visit below and the team will call you.</p>';
+  return `<div class="row" style="gap:.4rem;margin-top:.8rem">
+    ${tel ? `<a class="btn" style="flex:1" href="tel:${esc(tel)}">Call us to reserve</a>` : ''}
+    ${wa ? `<a class="btn btn-ghost" style="flex:1" href="https://wa.me/${esc(wa)}" target="_blank" rel="noopener">WhatsApp us</a>` : ''}</div>`;
+}
+
 function clikButton(plot) {
   const link = state.brand.clik?.[plot.id];
   if (!link?.url) return '';
@@ -574,10 +584,12 @@ async function renderDrawer() {
         <tr><th colspan="2">Total</th><th class="num">${esc(kes(q.total))}</th></tr></tbody></table>
       </details>
       ${abroad(q.price, state.brand.fx) ? `<p class="xs muted">Other currencies are a guide at ${esc(state.brand.companyName || 'the company')}'s rates of ${esc(state.brand.fx.asOf)}. You pay in KES.</p>` : ''}
-      ${clikButton(plot) ? `${clikButton(plot)}
-      <button class="btn btn-ghost btn-block" id="reservebtn" style="margin-top:.6rem">Or hold it with M-Pesa · ${esc(kes(q.bookingFee))} booking fee</button>`
-      : `<button class="btn btn-block" id="reservebtn" style="margin-top:.8rem">Reserve now · pay ${esc(kes(q.bookingFee))} booking fee</button>`}
-      <p class="small muted" style="margin-top:.4rem">The booking fee counts toward your deposit and holds this ${noun().toLowerCase()} for ${project.reservation_days} days.</p>
+      ${clikButton(plot)}
+      ${state.brand.mpesaDemo ? (clikButton(plot)
+        ? `<button class="btn btn-ghost btn-block" id="reservebtn" style="margin-top:.6rem">Or hold it with M-Pesa (demo) · ${esc(kes(q.bookingFee))} booking fee</button>`
+        : `<button class="btn btn-block" id="reservebtn" style="margin-top:.8rem">Reserve now (demo) · pay ${esc(kes(q.bookingFee))} booking fee</button>`)
+        : clikButton(plot) ? '' : contactToReserve()}
+      ${clikButton(plot) || state.brand.mpesaDemo ? `<p class="small muted" style="margin-top:.4rem">The booking fee counts toward your deposit and holds this ${noun().toLowerCase()} for ${project.reservation_days} days.</p>` : ''}
       <button class="btn btn-ghost btn-block" id="visitplot">Book a free ${visitWord()} first</button>
     ` : `<p class="muted">This ${noun().toLowerCase()} is ${plot.status === 'let' ? 'let' : 'no longer available'}. Pick a green one ${isApt() ? 'from the floor grid' : 'on the map'}.</p>`}`;
   if (wasHidden) $('closedrawer').focus({ preventScroll: true });
