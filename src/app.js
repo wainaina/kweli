@@ -564,7 +564,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // still recorded below, so no buyer's payment is lost.
   app.post('/api/mpesa/c2b/validation/:secret', async (req, res) => {
     if (req.params.secret !== mpesa.CALLBACK_SECRET) return res.status(404).end();
-    if (!mpesa.LIVE_ALLOWED) return res.json({ ResultCode: 'C2B00016', ResultDesc: 'Rejected: pay through Clik' });
+    if (process.env.NODE_ENV === 'production') return res.json({ ResultCode: 'C2B00016', ResultDesc: 'Rejected: pay through Clik' });
     // Accept only payments whose account number is a known booking reference.
     const ok = await db.get('SELECT 1 FROM deals WHERE ref = ?', [String(req.body?.BillRefNumber || '').toUpperCase().trim()]);
     res.json(ok ? { ResultCode: '0', ResultDesc: 'Accepted' } : { ResultCode: 'C2B00012', ResultDesc: 'Rejected: unknown account number' });

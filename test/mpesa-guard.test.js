@@ -30,6 +30,13 @@ function probe(env) {
     out.pay = (await h.request(MLI, 'POST', '/api/account/pay', { body: { ref: 'NOPE', phone: '0712009901', amount: 10 } })).status;
     const s = mpesa.CALLBACK_SECRET;
     out.validation = (await h.request('localhost', 'POST', '/api/mpesa/c2b/validation/' + s, { body: { BillRefNumber: 'X' } })).body.ResultDesc;
+    // A receipt-style document for a buyer: no Paybill where buyers pay through Clik.
+    const docs = await import(${JSON.stringify(new URL('../src/documents.js', import.meta.url).href)});
+    const { getTenant } = await import(${JSON.stringify(new URL('../src/tenants.js', import.meta.url).href)});
+    const other = plots.filter((p) => p.status === 'available')[1];
+    const cus = await h.db.get("INSERT INTO customers (tenant_id, name, phone) VALUES ('mlima', 'Doc Buyer (test)', '254712009988') RETURNING id");
+    const deal = await h.db.get("INSERT INTO deals (tenant_id, ref, customer_id, project_id, plot_id, price, stage) VALUES ('mlima', 'DOCTEST1', ?, ?, ?, ?, 'reserved') RETURNING *", [cus.id, land.id, other.id, other.price]);
+    out.docPaybill = deal ? /Paybill/.test(await docs.render(await getTenant('mlima'), deal, 'statement', { base: 'http://x' })) : null;
     if (r.body.payment?.checkoutId) out.sim = (await h.request(MLI, 'POST', '/api/mpesa/simulate/' + r.body.payment.checkoutId, { body: { approve: true } })).body.status;
     console.log('RESULT' + JSON.stringify(out));
     await h.close();
@@ -52,6 +59,7 @@ test('production with live (or sandbox) M-Pesa set: no new money through Kweli, 
     assert.equal(r.pay, 410);
     assert.equal(r.newDeals, 0, 'a refused reservation leaves no deal or hold behind');
     assert.equal(r.paybill, '', 'buyers are not told to pay a Paybill');
+    assert.equal(r.docPaybill, false, 'nor on statements and receipts');
     assert.match(r.validation, /Rejected: pay through Clik/, 'Paybill payments are turned away before money is taken');
   }
 });
@@ -61,6 +69,7 @@ test('in production the simulator is only for Kweli\'s own demo companies', asyn
   assert.equal(r.pays, false);
   assert.equal(r.brand, false);
   assert.equal(r.reserve[0], 410, 'a real company: no pretend payments that hold real stock');
+  assert.equal(r.docPaybill, false);
   assert.equal(r.simRoute, 410);
   assert.equal(r.newDeals, 0);
 });
@@ -77,5 +86,6 @@ test('the simulator still works end to end for demo companies, in production too
   assert.equal(r.brand, true, 'the demo button shows, labelled demo');
   assert.equal(r.reserve[0], 200, r.reserve[1]);
   assert.equal(r.sim, 'success');
+  assert.equal(r.docPaybill, true, 'demo companies keep their Paybill');
   assert.notEqual(r.pay, 410);
 });

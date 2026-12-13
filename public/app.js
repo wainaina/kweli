@@ -53,7 +53,12 @@ const demo = () => (state.brand.mpesaDemo ? ' (demo)' : '');
 /** Reserve, from the walk-through or a link: Clik where it has a link, else M-Pesa where allowed, else contact. */
 function reserve(plot) {
   const link = state.brand.clik?.[plot.id];
-  if (link?.url) return void window.open(link.url, '_blank', 'noopener');
+  // Point at the Clik button (opening it here may be blocked: a page load is not a click).
+  if (link?.url) {
+    $('clikbtn')?.scrollIntoView({ block: 'center' });
+    $('clikbtn')?.focus();
+    return;
+  }
   if (state.brand.mpesaPay) return openReserveForm();
   document.querySelector('#drawer .row a[href^="tel:"], #drawer .row a[href*="wa.me"]')?.focus();
 }

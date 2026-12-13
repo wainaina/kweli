@@ -367,19 +367,19 @@ export async function outboxHtml(tenantId, id) {
 }
 
 /** Sample values for previews on the settings screen. */
-export function sample(brand) {
+export function sample(brand, tenantId) {
   return { name: 'Amani', company: brand.company, ref: 'SPX7K2QM', amount: '93,300', balance: '1,150,000', total: '2,450,000', date: nice(new Date()), due: nice(new Date(Date.now() + 3 * 864e5)),
     nextAmount: '93,300', deposit: '735,000', deadline: nice(new Date(Date.now() + 14 * 864e5)),
-    project: 'Acacia Ridge Gardens', unit: 'plot AR014', pickup: 'At the property', howToPay: howToPay(brand, 'SPX7K2QM'), link: brand.base ? `${brand.base}/account.html` : 'https://example.co.ke/account.html',
+    project: 'Acacia Ridge Gardens', unit: 'plot AR014', pickup: 'At the property', howToPay: howToPay(brand, 'SPX7K2QM', tenantId), link: brand.base ? `${brand.base}/account.html` : 'https://example.co.ke/account.html',
     rent: '45,000', dueDay: '5', repair: 'Kitchen tap leaking', repairStatus: 'done', repairNote: 'The plumber replaced the washer.' };
 }
-export const sampleFor = async (tenantId) => sample(await brandOf(tenantId));
+export const sampleFor = async (tenantId) => sample(await brandOf(tenantId), tenantId);
 
 /** A sample email for the settings preview, with this company's layout (template and layout as typed). */
 export async function previewEmail(tenantId, { template = {}, layout } = {}) {
   const s = await settings(tenantId);
   const brand = await brandOf(tenantId);
-  const v = sample(brand);
+  const v = sample(brand, tenantId);
   const t = { subject: oneLine(template.subject) || 'Sample', email: multiLine(template.email) || ' ', html: template.html ? cleanHtml(String(template.html)) : '' };
   const subject = fill(t.subject, v, { max: LIMITS.subject });
   const body = t.html ? { html: cleanHtml(fillHtml(t.html, v)) } : { text: fill(t.email, v, { lines: true, max: LIMITS.email }) };
@@ -399,7 +399,7 @@ export async function sendTest(tenantId, { channel, to, kind = 'payment_received
   const s = await settings(tenantId);
   const rawS = await raw(tenantId);
   const brand = await brandOf(tenantId);
-  const v = sample(brand);
+  const v = sample(brand, tenantId);
   const t = s.templates[kind];
   let msg;
   if (channel === 'email') {
