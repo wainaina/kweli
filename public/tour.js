@@ -131,6 +131,7 @@ async function loadSplat(t) {
   scene.add(new SparkRenderer({ renderer }));
   splat = new SplatMesh({
     url: t.file,
+    fileName: 'scan.sog', // signed links end in a query, not the file's name
     raycastable: true,
     onProgress: (e) => e.total && ($('progress').textContent = e.loaded < e.total
       ? `Loading the 3D capture… ${Math.round((e.loaded / e.total) * 100)}%` : 'Preparing the 3D scene…'),
@@ -160,12 +161,29 @@ async function loadPano(t) {
   $('help').textContent = 'Drag to look around · scroll to zoom · click the circles to move between rooms';
 }
 
+// A room photo's link can expire on a long visit: ask for the tour again (fresh links) and try once more.
+async function loadRoom(r) {
+  try {
+    return await texLoader.loadAsync(r.file);
+  } catch (e) {
+    if (PREVIEW || !tour.id) throw e;
+    const fresh = await api(`/api/tours/${tour.id}`);
+    const again = fresh.rooms?.find((x) => x.name === r.name);
+    if (!again) throw e;
+    for (const x of fresh.rooms) { const mine = tour.rooms.find((y) => y.name === x.name); if (mine) mine.file = x.file; }
+    return texLoader.loadAsync(again.file);
+  }
+}
+
 async function showRoom(name, first = false) {
   const r = tour.rooms.find((x) => x.name === name);
   if (!r) return;
   seen.add(r.name);
   if (!first) $('fade').classList.add('on');
-  const [tex] = await Promise.all([texLoader.loadAsync(r.file), new Promise((ok) => setTimeout(ok, first ? 0 : 350))]);
+  const [tex] = await Promise.all([loadRoom(r), new Promise((ok) => setTimeout(ok, first ? 0 : 350))]).catch((e) => {
+    $('fade').classList.remove('on');
+    throw e;
+  });
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
   sphere.material.map?.dispose();

@@ -61,7 +61,8 @@ export async function listing(tenantId, projectId, unitNumber) {
      ORDER BY (id = ?) DESC, published_at DESC NULLS LAST LIMIT 1`,
     [tenantId, unit?.tour || '', p.id, tenantId, p.id, unit?.tour || '']);
   const tm = tour ? JSON.parse(tour.manifest || '{}') : null;
-  const tourPicture = tm ? tm.preview || tm.rooms?.[0]?.file || '' : '';
+  // A private room photo has no lasting address, so it can't be a page's picture.
+  const tourPicture = [tm?.preview, tm?.rooms?.[0]?.file].find((u) => u && !media.isPrivate(u)) || '';
 
   // A project's picture: a photo of a unit still on offer if there is one, else of any unit.
   const firstPhoto = (avail.find((x) => x.photos.length) || plots.find((x) => x.photos.length))?.photos[0].url || '';
