@@ -76,7 +76,7 @@ function shape(c, usedBy = []) {
     capturedBy: c.captured_by, capturedOn: c.captured_on ? new Date(c.captured_on).toISOString().slice(0, 10) : '',
     createdBy: c.created_by, createdAt: c.created_at, updatedAt: c.updated_at, publishedAt: c.published_at, publishedBy: c.published_by,
     checks: JSON.parse(c.checks || '{}'),
-    preview: media.signRefs(m.preview || rooms[0]?.file || ''),
+    preview: media.signRefs({ preview: m.preview || rooms[0]?.file || '' }, { tenantId: c.tenant_id }).preview,
     rooms: rooms.length, stations: (m.stations || []).length,
     usedBy,
   };
@@ -110,7 +110,7 @@ export async function get(tenantId, id) {
   const used = await usage(tenantId, [c.id]);
   const units = await db.all(`SELECT id, number, unit_type, floor, status, tour FROM plots WHERE tenant_id = ? ${c.project_id ? 'AND project_id = ?' : ''} ORDER BY floor NULLS FIRST, number`,
     c.project_id ? [tenantId, c.project_id] : [tenantId]);
-  return { capture: shape(c, used[c.id] || []), manifest: media.signRefs(manifestOf(c)), units: c.project_id ? units : [],
+  return { capture: shape(c, used[c.id] || []), manifest: media.signRefs(manifestOf(c), { tenantId }), units: c.project_id ? units : [],
     job: c.kind === 'splat' && c.source !== 'builtin' ? await jobs.latest(tenantId, c.id) : null };
 }
 
@@ -170,9 +170,9 @@ export async function forBuyer(tenant, id, { signedIn = false } = {}) {
   const gate = GATES.includes(tenant.tour_gate) ? tenant.tour_gate : 'off';
   if (gate === 'off' || signedIn) {
     const { lite, liteBytes, ...rest } = m;
-    return media.signRefs({ ...rest, full: true, gate });
+    return media.signRefs({ ...rest, full: true, gate }, { tenantId: tenant.id });
   }
-  return media.signRefs(previewOf(m, gate));
+  return media.signRefs(previewOf(m, gate), { tenantId: tenant.id });
 }
 
 // ---------------- writing ----------------
@@ -407,7 +407,7 @@ export async function putPart(tenantId, captureId, uploadId, buf, range, content
   if (size.width < 2000) throw new SalesError('That 360° photo is too small: use one at least 2000 pixels wide');
   // With private tours on, room photos are kept private (the first room of a gated tour is signed for anyone).
   const stored = await media.put(tenantId, whole, 'image/jpeg', actor, { maxBytes: PANO_MAX_BYTES, private: media.privateTours() });
-  return { done: true, url: media.signedUrl(stored.url), key: stored.key, width: size.width, height: size.height };
+  return { done: true, url: media.signedUrl(stored.url, { tenantId }), key: stored.key, width: size.width, height: size.height };
 }
 
 /** A whole video arrived: check it is one, keep it privately, queue the processing. */

@@ -80,14 +80,36 @@ test('on: room photos are private; staff and buyers get signed links; saving kee
 
 test('a link stops working when it expires, if it is changed, or on another company\'s site', async () => {
   const ref = JSON.parse((await h.db.get('SELECT manifest FROM captures WHERE id = ?', [id])).manifest).rooms[0].file;
-  const old = media.signedUrl(ref, { now: Date.now() - 31 * 60 * 1000 });
+  const old = media.signedUrl(ref, { tenantId: 'mlima', now: Date.now() - 3 * 3600 * 1000 });
   assert.equal((await get(old)).status, 403);
-  const good = media.signedUrl(ref);
+  const good = media.signedUrl(ref, { tenantId: 'mlima' });
   assert.equal((await get(good.replace(/sig=./, (m) => (m.endsWith('A') ? 'sig=B' : 'sig=A')))).status, 403);
   assert.equal((await get(good.replace(/exp=(\d+)/, (_, e) => `exp=${Number(e) + 60}`))).status, 403);
   assert.equal((await get(good, SAV)).status, 403);
   // Too far ahead is refused, even if signed.
-  assert.equal((await get(media.signedUrl(ref, { seconds: 3 * 24 * 3600 }))).status, 403);
+  assert.equal((await get(media.signedUrl(ref, { tenantId: 'mlima', seconds: 3 * 24 * 3600 }))).status, 403);
+  // Never signed for another company.
+  assert.equal(media.signedUrl(ref, { tenantId: 'savanna' }), '');
+});
+
+test('a private reference typed into a title is dropped, not signed', async () => {
+  const ref = JSON.parse((await h.db.get('SELECT manifest FROM captures WHERE id = ?', [id])).manifest).rooms[0].file;
+  const sav = (await h.request(SAV, 'POST', '/api/admin/captures', { token: savOwner, body: { title: ref } })).body.capture.id;
+  const got = (await h.request(SAV, 'GET', `/api/admin/captures/${sav}`, { token: savOwner })).body;
+  assert.ok(!JSON.stringify(got.manifest).includes('/media/private/'), 'no link to the other company\'s file');
+  const mine = (await h.request(MLI, 'POST', '/api/admin/captures', { token: sales, body: { title: ref } })).body.capture.id;
+  assert.equal((await h.request(MLI, 'GET', `/api/admin/captures/${mine}`, { token: sales })).body.manifest.title, '');
+});
+
+test('owners see and can delete private files in the media library', async () => {
+  const lib = (await h.request(MLI, 'GET', '/api/admin/media', { token: own })).body;
+  const priv = lib.filter((m) => m.private);
+  assert.ok(priv.length >= 2);
+  assert.ok(priv.every((m) => m.url.startsWith('/media/private/mlima/')));
+  const spare = (await upload(MLI, sales, id, fakeJpeg(4096, 2048, 300000, 0x33))).body.url;
+  const file = spare.split('?')[0].split('/').pop();
+  assert.equal((await h.request(MLI, 'DELETE', `/api/admin/media/${file}?private=1`, { token: own })).status, 200);
+  assert.equal((await get(spare)).status, 404);
 });
 
 test('another company can\'t use the private photos; they are not a page picture or unit photo', async () => {

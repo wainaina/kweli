@@ -113,14 +113,15 @@ export async function put(tenantId, buf, contentType, createdBy = '', { maxBytes
 }
 
 export async function remove(tenantId, key) {
-  const row = await db.get('DELETE FROM media WHERE tenant_id = ? AND key = ? RETURNING store', [tenantId, String(key)]);
+  const row = await db.get('DELETE FROM media WHERE tenant_id = ? AND key = ? RETURNING store, url', [tenantId, String(key)]);
   if (!row) throw new SalesError('Not found', 404);
-  if (row.store === 's3') await s3Request('DELETE', key, undefined, undefined, { bucket: String(key).startsWith('private/') ? process.env.S3_PRIVATE_BUCKET : undefined });
+  if (row.store === 's3') await s3Request('DELETE', key, undefined, undefined, { bucket: row.url?.startsWith('private:') ? process.env.S3_PRIVATE_BUCKET : undefined });
   else await fs.promises.rm(path.join(localDir(), key), { force: true });
   return { ok: true };
 }
 
-export const list = (tenantId) => db.all('SELECT key, url, content_type, bytes, created_by, created_at FROM media WHERE tenant_id = ? ORDER BY created_at DESC', [tenantId]);
+export const list = async (tenantId) => (await db.all('SELECT key, url, content_type, bytes, created_by, created_at FROM media WHERE tenant_id = ? ORDER BY created_at DESC', [tenantId]))
+  .map((r) => (isPrivate(r.url) ? { ...r, url: signedUrl(r.url, { tenantId }), private: true } : r));
 
 /**
  * Is this a URL to one of this company's stored files? (Brand logos may point only at their own media.)
@@ -152,7 +153,10 @@ export function localFile(tenantId, file) {
 //   S3 / R2      a presigned GET on S3_PRIVATE_BUCKET, which must not be public (no public domain on it)
 // Previews, photos and logos stay public and cacheable.
 export const privateTours = () => process.env.KWELI_PRIVATE_TOURS === '1';
-export const SIGNED_SECONDS = 30 * 60;
+// Two hours: long enough for a slow walk through every room (the page also asks again if one expires).
+export const SIGNED_SECONDS = 2 * 3600;
+// Links are rounded to 10-minute steps, so repeat visits within one can be served from cache.
+const STEP = 600;
 const PRIVATE_REF = /^private:([a-z0-9-]+)\/([0-9a-f]{32}\.(?:png|jpg|webp|sog|glb))$/;
 export const isPrivate = (ref) => PRIVATE_REF.test(String(ref || ''));
 
@@ -173,19 +177,24 @@ export function presign({ host, path: uri, region, service = 's3', accessKeyId, 
   return `${query}&X-Amz-Signature=${crypto.createHmac('sha256', key).update(toSign).digest('hex')}`;
 }
 
-/** A link to a private file that works for a while; anything else is returned as it is. */
-export function signedUrl(ref, { seconds = SIGNED_SECONDS, now = Date.now() } = {}) {
+/**
+ * A link to one of this company's private files that works for a while; anything else is returned as it is.
+ * Another company's file is never signed: tenantId is required.
+ */
+export function signedUrl(ref, { tenantId: owner, seconds = SIGNED_SECONDS, now = Date.now() } = {}) {
   const m = String(ref || '').match(PRIVATE_REF);
   if (!m) return ref;
   const [, tenantId, file] = m;
+  if (tenantId !== owner) return '';
   if (store() === 's3') {
     const c = s3();
     const bucket = process.env.S3_PRIVATE_BUCKET;
     if (!bucket) throw new Error('KWELI_PRIVATE_TOURS with MEDIA_STORE=s3 needs S3_PRIVATE_BUCKET');
     const uri = encodePath(`${c.endpoint.pathname.replace(/\/$/, '')}/${bucket}/private/${tenantId}/${file}`);
-    return `${c.endpoint.origin}${uri}?${presign({ host: c.endpoint.host, path: uri, region: c.region, accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey, expires: seconds, now: new Date(now) })}`;
+    const start = Math.floor(now / 1000 / STEP) * STEP;
+    return `${c.endpoint.origin}${uri}?${presign({ host: c.endpoint.host, path: uri, region: c.region, accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey, expires: seconds, now: new Date(start * 1000) })}`;
   }
-  const exp = Math.floor(now / 1000) + seconds;
+  const exp = Math.ceil((Math.floor(now / 1000) + seconds) / STEP) * STEP;
   return `/media/private/${tenantId}/${file}?exp=${exp}&sig=${linkSig(tenantId, file, exp)}`;
 }
 
@@ -204,11 +213,15 @@ export function refOf(url) {
   return u;
 }
 
-/** Every private file named anywhere in a manifest, swapped for a signed link. */
-export function signRefs(value, opts) {
-  if (typeof value === 'string') return isPrivate(value) ? signedUrl(value, opts) : value;
-  if (Array.isArray(value)) return value.map((v) => signRefs(v, opts));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, signRefs(v, opts)]));
+/**
+ * A company's manifest on its way out: its private files signed, in the fields that hold files only.
+ * A private reference anywhere else (a title, a name) or to another company's file is dropped.
+ */
+const FILE_FIELDS = new Set(['file', 'preview', 'lite']);
+export function signRefs(value, opts, key = '') {
+  if (typeof value === 'string') return isPrivate(value) ? (FILE_FIELDS.has(key) ? signedUrl(value, opts) : '') : value;
+  if (Array.isArray(value)) return value.map((v) => signRefs(v, opts, key));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, signRefs(v, opts, k)]));
   return value;
 }
 
