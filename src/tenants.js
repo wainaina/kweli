@@ -20,7 +20,7 @@ const LOCAL = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const LOCAL_BASE = BASE_DOMAIN === 'localhost' || BASE_DOMAIN.endsWith('.localhost') || BASE_DOMAIN.endsWith('.test');
 export const SITE_PATH = /^\/s\/([a-z0-9-]{1,63})(\/.*)?$/;
 export const subdomainLive = (t) => LOCAL_BASE || Boolean(t?.subdomain_live);
-export const RESERVED = new Set(['www', 'admin', 'app', 'api', 'kweli', 'platform', 'super', 'static', 'mail', 'cdn', 'clik', 'support', 'help', 'status']);
+export const RESERVED = new Set(['www', 'admin', 'app', 'api', 'kweli', 'platform', 'super', 'static', 'mail', 'cdn', 'clik', 'support', 'help', 'status', 'private', 'media']);
 export const ROLES = ['owner', 'sales', 'viewer'];
 
 export const isPlatformHost = (host) => String(host || '').toLowerCase() === PLATFORM_HOST;

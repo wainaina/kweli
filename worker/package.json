@@ -1,0 +1,13 @@
+{
+  "name": "kweli-capture-worker",
+  "private": true,
+  "type": "module",
+  "description": "Optional packages for the capture worker: optimizing 3D models (gltf-transform, meshoptimizer) and converting IFC (web-ifc). The 3D-scan tools are installed separately (see README.md).",
+  "dependencies": {
+    "@gltf-transform/core": "^4.2.0",
+    "@gltf-transform/extensions": "^4.2.0",
+    "@gltf-transform/functions": "^4.2.0",
+    "meshoptimizer": "^0.25.0",
+    "web-ifc": "0.0.81"
+  }
+}

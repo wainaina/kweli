@@ -620,6 +620,56 @@ CREATE TABLE IF NOT EXISTS capture_workers (
   stopped_at TIMESTAMPTZ
 );
 
+-- Single listings: a project with one unit (one house, flat or plot), listed by an agent or the owner.
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS single BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS agent_id BIGINT;                        -- staff_users.id: new leads on this project go to them
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS seller TEXT NOT NULL DEFAULT '{}';     -- JSON, private: { name, phone, agreement } of the owner selling through the agency
+-- A unit's own photos: JSON [{ url, caption }], the company's own media only, up to 20. Shown on its page and sent to Clik.
+ALTER TABLE plots ADD COLUMN IF NOT EXISTS photos TEXT NOT NULL DEFAULT '[]';
+-- The project's published 3D model (a capture of kind "model"), shown on its map instead of the drawn blocks.
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT '';
+-- Roads as drawn ([{ line, width, name, reserve, buildingLine }]; roads keeps the surfaces made from them),
+-- and the site entrance ([lon, lat] on the boundary, or '').
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS road_lines TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS entrance TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS geometry_edited BOOLEAN NOT NULL DEFAULT false;   -- roads or boundary changed by an owner after setup
+
+-- Tours: a free preview, and the full tour after a quick sign-in (per company: off | full | all; off until an owner turns it on).
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS tour_gate TEXT NOT NULL DEFAULT 'off';
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS phone_verified_at TIMESTAMPTZ;
+-- A one-time sign-in code sent by SMS (the fallback while Sign in with Clik isn't available). Never the code itself.
+CREATE TABLE IF NOT EXISTS buyer_codes (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  phone TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, phone)
+);
+CREATE TABLE IF NOT EXISTS saved_homes (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  customer_id BIGINT NOT NULL,
+  plot_id TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (tenant_id, customer_id, plot_id)
+);
+-- A signed-in buyer watching a full tour: how far they got (a start, then a beat every 30 s). Shown on the lead.
+CREATE TABLE IF NOT EXISTS tour_views (
+  id BIGSERIAL PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  customer_id BIGINT NOT NULL,
+  deal_id BIGINT,
+  capture_id TEXT NOT NULL,
+  rooms_seen TEXT NOT NULL DEFAULT '[]',          -- JSON names of the rooms or spots visited
+  rooms_total INTEGER NOT NULL DEFAULT 0,
+  seconds INTEGER NOT NULL DEFAULT 0,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS tour_views_customer ON tour_views (tenant_id, customer_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS tour_views_deal ON tour_views (tenant_id, deal_id);
+
 CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (tenant_id, deal_id);
 CREATE INDEX IF NOT EXISTS events_deal ON events (tenant_id, deal_id);

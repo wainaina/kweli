@@ -12,6 +12,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { makeScan, tools, missingTools, ScanError } from './pipeline.mjs';
+import { convertIfc, ifcLibs } from './ifc.mjs';
+import { modelLibs, optimizeModel } from './models.mjs';
 
 const BASE = String(process.env.KWELI_URL || '').replace(/\/$/, '');
 const KEY = process.env.KWELI_WORKER_KEY || '';
@@ -115,9 +117,32 @@ async function runJob(job) {
   const beat = setInterval(() => report(...current, true), 60000);
   try {
     log(`job ${job.id}: downloading ${(job.inputBytes / 1048576).toFixed(0)} MB`);
-    await report('frames', 0, true);
+    await report({ splat: 'frames', ifc: 'convert' }[job.kind] || 'optimize', 0, true);
     await download(job, video);
     const t0 = Date.now();
+    if (job.kind === 'model' || job.kind === 'ifc') {
+      // An architect's model: an IFC file is converted first; then it is optimized like any .glb.
+      const stage = (s, f) => { current = [s, f || 0]; report(s, f || 0); };
+      let input = path.join(dir, 'input.glb');
+      let converted = null;
+      if (job.kind === 'ifc') {
+        const ifc = path.join(dir, 'input.ifc');
+        fs.renameSync(video, ifc);
+        converted = await convertIfc({ input: ifc, output: input, stage });
+        fs.rmSync(ifc, { force: true });
+        log(`job ${job.id}: IFC converted: ${converted.parts} parts, ${converted.spaces} rooms, ${converted.triangles} triangles`);
+      } else fs.renameSync(video, input);
+      const r = await optimizeModel({ input, work: dir, stage });
+      if (converted) r.stats = { ...r.stats, ifcParts: converted.parts, ifcSpaces: converted.spaces, ifcTriangles: converted.triangles };
+      current = ['upload', 0];
+      await report('upload', 0, true);
+      await upload(job, 'model.glb', r.model);
+      if (r.lod) await upload(job, 'lod.glb', r.lod).catch((e) => log(`job ${job.id}: light copy not taken: ${e.message}`));
+      const res = await call('POST', `/api/worker/jobs/${job.id}/done`, { json: { stats: { ...r.stats, minutes: (Date.now() - t0) / 60000, worker: NAME } } });
+      log(res?.refused ? `job ${job.id}: Kweli refused the model: ${res.error}` : `job ${job.id}: model done`);
+      return;
+    }
+    if (job.kind !== 'splat') throw new ScanError(`This computer doesn't know how to do "${job.kind}" jobs: update the worker`, { retry: true });
     const r = await makeScan({
       video, work: dir, signal: ac.signal,
       stage: (s, f) => { current = [s, f || 0]; report(s, f || 0); },
@@ -127,6 +152,8 @@ async function runJob(job) {
     await report('upload', 0, true);
     await upload(job, 'scan.sog', r.sog);
     if (fs.existsSync(r.preview)) await upload(job, 'preview.jpg', r.preview);
+    // An older Kweli doesn't take the light copy: the scan still goes through without it.
+    if (r.lite && fs.existsSync(r.lite)) await upload(job, 'lite.sog', r.lite).catch((e) => log(`job ${job.id}: light copy not taken: ${e.message}`));
     await call('POST', `/api/worker/jobs/${job.id}/done`, { json: { manifest: r.manifest, stats: { ...r.stats, minutes: (Date.now() - t0) / 60000, worker: NAME } } });
     log(`job ${job.id}: done`);
   } catch (e) {
@@ -146,11 +173,16 @@ async function runJob(job) {
 
 const t = tools();
 const missing = missingTools(t);
-const info = { os: `${os.platform()} ${os.arch()}`, cpus: os.cpus().length, memGb: Math.round(os.totalmem() / 1073741824), tools: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Boolean(v)])) };
-if (missing.length) {
-  console.error(`Missing tools: ${missing.join(', ')}. See worker/README.md.`);
+const canModels = Boolean(await modelLibs());
+const canIfc = canModels && Boolean(await ifcLibs());
+// What this computer can do: 3D scans (all the scan tools), models and IFC (the packages in worker/package.json).
+const kinds = [...(missing.length ? [] : ['splat']), ...(canModels ? ['model'] : []), ...(canIfc ? ['ifc'] : [])];
+const info = { os: `${os.platform()} ${os.arch()}`, cpus: os.cpus().length, memGb: Math.round(os.totalmem() / 1073741824), tools: { ...Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Boolean(v)])), models: canModels, ifc: canIfc }, kinds };
+if (!kinds.length) {
+  console.error(`Missing tools: ${missing.join(', ')}, and the model packages (cd worker && npm install). See worker/README.md.`);
   process.exit(2);
 }
+if (missing.length) log(`3D scans skipped (missing ${missing.join(', ')}); taking model jobs only`);
 log(`Kweli capture worker "${NAME}" -> ${BASE}`);
 let idleSince = Date.now();
 let stop = false;
@@ -159,7 +191,7 @@ process.on('SIGTERM', () => { stop = true; });
 while (!stop) {
   let r;
   try {
-    r = await call('POST', '/api/worker/claim', { json: { kinds: ['splat'], info: { ...info, name: NAME } } });
+    r = await call('POST', '/api/worker/claim', { json: { kinds, info: { ...info, name: NAME } } });
   } catch (e) {
     if (e.status === 401) { console.error('Kweli does not know this worker key (revoked?)'); process.exit(3); }
     log('cannot reach Kweli:', e.message);

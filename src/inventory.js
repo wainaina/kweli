@@ -4,10 +4,26 @@
 // Only owners change prices and terms; every change is in the audit log with its before and after.
 import { db } from './db.js';
 import { SalesError, getProject, getPlot } from './sales.js';
-import { parseCsv, buildProject } from './onboarding.js';
+import { parseCsv, buildProject, cleanSeller } from './onboarding.js';
 import { insertProject, insertPlot } from './seed.js';
 import * as billing from './billing.js';
 import * as clik from './clik.js';
+import * as media from './media.js';
+
+export const MAX_PHOTOS = 20;
+/** A unit's photos: the company's own pictures, with a short caption each, in the order shown. */
+export function cleanPhotos(tenantId, v) {
+  if (!Array.isArray(v)) throw new SalesError('photos must be a list');
+  if (v.length > MAX_PHOTOS) throw new SalesError(`Up to ${MAX_PHOTOS} photos a unit`);
+  const seen = new Set();
+  return v.map((x, i) => {
+    const url = String(x?.url || '');
+    if (!media.ownsPhoto(tenantId, url)) throw new SalesError(`Photo ${i + 1} must be one you uploaded (JPEG, PNG or WebP)`);
+    if (seen.has(url)) throw new SalesError(`Photo ${i + 1} is in the list twice`);
+    seen.add(url);
+    return { url, caption: String(x?.caption ?? '').replace(/\s+/g, ' ').trim().slice(0, 120) };
+  });
+}
 
 const str = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const STATUSES = ['for_sale', 'coming_soon', 'sold_out'];
@@ -29,16 +45,17 @@ function int(v, label, min, max) {
 const locked = async (tenantId, u) => !['available', 'not_for_sale'].includes(u.status) || Boolean(await db.get(LIVE_DEAL, [tenantId, u.id]));
 const LIVE_DEAL = "SELECT 1 FROM deals WHERE tenant_id = ? AND plot_id = ? AND stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost') LIMIT 1";
 
-export async function list(tenantId) {
+export async function list(tenantId, { seller = true } = {}) {
   const projects = await db.all('SELECT * FROM projects WHERE tenant_id = ? ORDER BY seq', [tenantId]);
-  const plots = await db.all(`SELECT id, project_id, number, size_label, area_m2, price, rent_monthly, nightly_rate, status, floor, unit_type, aspect, frontage, title_no,
+  const plots = await db.all(`SELECT id, project_id, number, size_label, area_m2, price, rent_monthly, nightly_rate, status, floor, unit_type, aspect, frontage, title_no, photos,
       EXISTS (SELECT 1 FROM deals d WHERE d.tenant_id = plots.tenant_id AND d.plot_id = plots.id AND d.stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost')) AS in_deal
     FROM plots WHERE tenant_id = ? ORDER BY project_id, floor NULLS FIRST, number`, [tenantId]);
   return projects.map((p) => ({
     id: p.id, name: p.name, location: p.location, county: p.county, description: p.description, amenities: JSON.parse(p.amenities), directions: p.directions,
     kind: p.kind, status: p.status, completion: p.completion, deposit_pct: p.deposit_pct, booking_fee: p.booking_fee, title_fee: p.title_fee,
     instalment_markup_pct: p.instalment_markup_pct, plans: JSON.parse(p.plans), reservation_days: p.reservation_days, title_days: p.title_days,
-    units: plots.filter((u) => u.project_id === p.id),
+    single: p.single, agent_id: p.agent_id, ...(seller && { seller: JSON.parse(p.seller || '{}') }),
+    units: plots.filter((u) => u.project_id === p.id).map((u) => ({ ...u, photos: JSON.parse(u.photos || '[]') })),
   }));
 }
 
@@ -71,6 +88,8 @@ export async function updateProject(tenantId, id, b = {}) {
     if (!plans.length) throw new SalesError('Offer at least one payment plan (0 = cash)');
     next.plans = JSON.stringify(plans);
   }
+  if (b.agent_id !== undefined) next.agent_id = b.agent_id === null || b.agent_id === '' ? null : await agentOf(tenantId, b.agent_id);
+  if (b.seller !== undefined) next.seller = JSON.stringify(cleanSeller(b.seller));
   if ((next.booking_fee ?? p.booking_fee) > 0 && next.deposit_pct === 0) throw new SalesError('A 0% deposit leaves nothing for the booking fee to count toward');
   const keys = Object.keys(next);
   if (!keys.length) return { changed: {} };
@@ -78,7 +97,7 @@ export async function updateProject(tenantId, id, b = {}) {
   const changed = {};
   for (const k of keys) {
     const before = typeof p[k] === 'object' ? JSON.stringify(p[k]) : p[k];
-    if (String(before) !== String(next[k])) changed[k] = { from: before, to: next[k] };
+    if (String(before) !== String(next[k])) changed[k] = k === 'seller' ? { from: '(private)', to: '(private)' } : { from: before, to: next[k] };
   }
   clik.nudge(tenantId);
   return { changed };
@@ -99,6 +118,7 @@ export async function updateUnit(tenantId, plotId, b = {}) {
   if (b.size_label !== undefined) next.size_label = str(b.size_label, 80);
   if (b.area_m2 !== undefined) { next.area_m2 = Number(b.area_m2); if (!(next.area_m2 > 0 && next.area_m2 < 10_000_000)) throw new SalesError('Check the area'); }
   for (const k of ['unit_type', 'aspect', 'frontage', 'title_no']) if (b[k] !== undefined) next[k] = str(b[k], k === 'frontage' ? 200 : 80);
+  if (b.photos !== undefined) next.photos = JSON.stringify(cleanPhotos(tenantId, b.photos));
   if (b.status !== undefined && b.status !== u.status) {
     const move = `${u.status}>${b.status}`;
     if (!['available>not_for_sale', 'not_for_sale>available'].includes(move)) throw new SalesError('Units can only be taken off sale or put back on sale here; sales move them along the pipeline');
@@ -109,7 +129,10 @@ export async function updateUnit(tenantId, plotId, b = {}) {
   if (!keys.length) return { changed: {} };
   await db.run(`UPDATE plots SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE tenant_id = ? AND id = ?`, [...keys.map((k) => next[k]), tenantId, u.id]);
   const changed = {};
-  for (const k of keys) if (String(u[k]) !== String(next[k])) changed[k] = { from: u[k], to: next[k] };
+  for (const k of keys) {
+    if (String(u[k]) === String(next[k])) continue;
+    changed[k] = k === 'photos' ? { from: `${JSON.parse(u.photos || '[]').length} photos`, to: `${JSON.parse(next.photos).length} photos` } : { from: u[k], to: next[k] };
+  }
   clik.nudge(tenantId);
   return { changed, unit: u.number };
 }
@@ -214,14 +237,23 @@ export async function importPriceList(tenantId, projectId, text, { apply = false
   return { changes, problems, applied: Boolean(apply) };
 }
 
+/** The staff member a project's leads go to: on this company's team, and not view-only. */
+async function agentOf(tenantId, id) {
+  const u = await db.get("SELECT id FROM staff_users WHERE tenant_id = ? AND id = ? AND role <> 'viewer'", [tenantId, Number(id) || 0]);
+  if (!u) throw new SalesError('Pick the agent from your team');
+  return u.id;
+}
+
 /** A new project (a new phase is a project of its own): the onboarding builder, with the plan's limits. */
 export async function addProject(tenantId, input = {}, { preview = false } = {}) {
   const built = buildProject(input);
   let id = built.project.id;
   for (let n = 2; await db.get('SELECT 1 FROM projects WHERE tenant_id = ? AND id = ?', [tenantId, id]); n++) id = `${built.project.id}-${n}`;
   built.project.id = id;
-  if (preview) return { project: built.project, units: built.plots.length };
-  await billing.check(tenantId, 'projects', 1);
+  if (built.project.agent_id) await agentOf(tenantId, built.project.agent_id);
+  if (preview) return { project: built.project, units: built.plots.length, approximate: Boolean(built.approximate) };
+  // A single listing counts as one listing, not as a project, against the plan's limits.
+  if (!built.project.single) await billing.check(tenantId, 'projects', 1);
   await billing.check(tenantId, 'listings', built.plots.length);
   await db.tx(async (q) => {
     await insertProject(q, tenantId, { ...built.project, status: input.status === 'coming_soon' ? 'coming_soon' : 'for_sale' });

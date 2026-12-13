@@ -445,6 +445,7 @@ async function openDeal(id) {
     ${canEdit() && !onClik && d.plot && !['enquiry', 'visit_booked', 'visited', 'checkout'].includes(d.stage) ? '<div id="chgbox"></div>' : ''}
     <h4 style="margin-top:.8rem">Activity</h4>
     ${canEdit() ? `<form id="note" class="row"><input name="note" aria-label="Add a note" placeholder="Add a note (call outcome, documents received…)" style="flex:1" /><button class="btn btn-sm">Add</button></form>` : ''}
+    ${d.tourViews?.length ? `<div class="small" style="margin:.4rem 0"><b>Walk-throughs watched</b>${d.tourViews.map((v) => `<div>${esc(date(v.at))} · ${esc(v.title)}: ${v.total ? `${v.seen} of ${v.total} rooms, ` : ''}${Math.max(1, Math.round(v.seconds / 60))} min</div>`).join('')}</div>` : ''}
     <div class="events">${d.events.map((e) => `<div><span class="muted small">${esc(date(e.created_at))}</span> <b>${esc(e.kind)}</b> ${esc(e.note)}</div>`).join('')}</div>`;
   $('modal').hidden = false;
   if ($('fu')) $('fu').onsubmit = async (e) => {
@@ -860,6 +861,17 @@ async function renderSettings() {
       </form>
     </section>
     <section class="card">
+      <h3>Who sees the full walk-throughs</h3>
+      <form id="tourgate" class="vstack" style="gap:.4rem">
+        ${[['off', 'Everyone', 'No sign-in. You don\'t learn who looked.'],
+          ['full', 'A free preview, then a quick sign-in', 'The first room (or a lighter scan) is free. Buyers confirm their phone to see the rest, agreeing that you may contact them about it, and become a lead.'],
+          ['all', 'Signed-in buyers only', 'Only the title and a picture until they sign in.']].map(([v, l, d]) =>
+          `<label class="row" style="align-items:flex-start;gap:.5rem"><input type="radio" name="gate" value="${v}" ${s.tours.gate === v ? 'checked' : ''} style="margin-top:.3rem"><span><b>${l}</b><br><span class="small muted">${d}</span></span></label>`).join('')}
+        <p class="small ${s.tours.clikSignIn || s.tours.codes ? 'muted' : 'bad'}">Sign-in: ${[s.tours.clikSignIn ? 'Sign in with Clik' : '', s.tours.codes ? 'a code by text' : ''].filter(Boolean).join(' or ') || 'not available yet: connect Clik with sign-in, or switch on your SMS provider, before you turn this on'}.</p>
+        <div><button class="btn btn-sm">Save</button></div>
+      </form>
+    </section>
+    <section class="card">
       <h3>Web addresses</h3>
       <div id="domains" class="small muted">Loading…</div>
       <form id="adddomain" class="row" style="align-items:flex-end">
@@ -870,6 +882,13 @@ async function renderSettings() {
     </section>
   </div>`;
   renderDomains();
+  $('tourgate').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await call('/api/admin/settings/tours', { method: 'PUT', body: { gate: new FormData(e.target).get('gate') } });
+      toast('Saved', 'ok');
+    } catch (err) { toast(err.message, 'error'); }
+  };
   $('adddomain').onsubmit = async (e) => {
     e.preventDefault();
     try {

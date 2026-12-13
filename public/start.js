@@ -11,7 +11,8 @@ const state = {
   brand: { tagline: 'Walk through it in 3D before you visit. Reserve it with M-Pesa.', primaryColor: '#1f7a4d', accentColor: '#f2b632', logoText: '', logoUrl: '' },
   project: { kind: 'land', source: 'layout', name: '', location: '', county: '', lat: -1.3, lon: 36.95, rotation: 0,
     rows: 2, perRow: 10, plotWidthFt: 50, plotDepthFt: 100, price: 1500000, deposit_pct: 30, booking_fee: 50000, title_fee: 30000,
-    drawn: { plots: [], roads: [], boundary: [] }, drawPrice: 1500000,
+    drawn: { plots: [], roads: [], boundary: [], entrance: null }, drawPrice: 1500000,
+    one: { property_type: 'house', bedrooms: 3, area_m2: '', price: '', rent_monthly: '', nightly_rate: '' },
     floors: 8, units: [{ type: '2 bedroom', area: 95, price: 9500000, rent: '' }, { type: '3 bedroom', area: 130, price: 14000000, rent: '' }], csv: '' },
   skipProject: false,
 };
@@ -181,18 +182,20 @@ function project() {
   siteCtl = null;
   const p = state.project;
   const apt = p.kind === 'apartments';
+  const one = p.kind === 'single';
   if (apt && p.source === 'draw') p.source = 'layout';
+  if (one && p.source === 'draw') p.source = 'layout';
   const csv = p.source === 'csv';
   const draw = p.source === 'draw';
   $('body').innerHTML = `
     <h2>Your first project</h2>
     <form id="f">
       <div class="seg" role="radiogroup" aria-label="Kind">
-        ${[['land', 'Land (plots)'], ['apartments', 'Apartments'], ['houses', 'Houses'], ['commercial', 'Shops and offices']].map(([k, l]) =>
+        ${[['land', 'Land (plots)'], ['apartments', 'Apartments'], ['houses', 'Houses'], ['commercial', 'Shops and offices'], ['single', 'One property']].map(([k, l]) =>
           `<label><input type="radio" name="kind" value="${k}" ${p.kind === k ? 'checked' : ''} /> ${l}</label>`).join('')}
       </div>
       <div class="grid2">
-        <div><label>Project name</label><input name="name" required value="${esc(p.name)}" /></div>
+        <div><label>${one ? 'Listing title, e.g. "3 bedroom house, Kitengela"' : 'Project name'}</label><input name="name" required value="${esc(p.name)}" /></div>
         <div><label>Where (area, road)</label><input name="location" required value="${esc(p.location)}" /></div>
         <div><label>County</label><input name="county" required value="${esc(p.county)}" /></div>
         <div class="row"><div style="flex:1"><label>Latitude</label><input name="lat" type="number" step="0.000001" value="${p.lat}" /></div>
@@ -201,8 +204,8 @@ function project() {
       </div>
       <div id="placesearch"></div>
       ${draw ? '' : `<div id="sitemap" class="drawmap sitemap" aria-label="Map of the site: drag the pin to move it, drag the yellow handle to turn the layout"></div>
-      <p class="hint">The pin is the layout's first corner. Drag it onto the site, and drag the yellow handle to turn the layout about it (or type the turn above).</p>`}
-      <div class="seg" role="radiogroup" aria-label="How">
+      <p class="hint">${one ? 'Drag the pin onto the property. The lot is drawn as a square of its size round the pin; you can trace it exactly later.' : "The pin is the layout's first corner. Drag it onto the site, and drag the yellow handle to turn the layout about it (or type the turn above)."}</p>`}
+      <div class="seg" role="radiogroup" aria-label="How" ${one ? 'hidden' : ''}>
         <label><input type="radio" name="source" value="layout" ${!csv ? 'checked' : ''} /> ${apt ? 'Stacking plan' : `Lay out ${UNIT_WORD[p.kind]}s`}</label>
         <label><input type="radio" name="source" value="csv" ${csv ? 'checked' : ''} /> Import a CSV</label>
         ${apt ? '' : `<label><input type="radio" name="source" value="draw" ${draw ? 'checked' : ''} /> Draw on the map</label>`}
@@ -218,7 +221,22 @@ function project() {
   const terms = p.kind === 'land' ? `<div class="row"><div style="flex:1"><label>Deposit %</label><input name="deposit_pct" type="number" value="${p.deposit_pct}" /></div>
         <div style="flex:1"><label>Booking fee</label><input name="booking_fee" type="number" value="${p.booking_fee}" /></div>
         <div style="flex:1"><label>Title fee</label><input name="title_fee" type="number" value="${p.title_fee}" /></div></div>` : '';
-  if (draw) {
+  if (one) {
+    const o = p.one;
+    how.innerHTML = `<div class="grid2" id="onefields">
+      <div><label>What it is</label><select data-one="property_type">${[['house', 'House'], ['apartment', 'Apartment'], ['plot', 'Plot of land'], ['shop', 'Shop'], ['office', 'Office'], ['warehouse', 'Warehouse']]
+        .map(([v, l]) => `<option value="${v}" ${o.property_type === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div><label>Bedrooms</label><input data-one="bedrooms" type="number" min="0" max="30" value="${esc(o.bedrooms)}" /></div>
+      <div><label>${o.property_type === 'plot' ? 'Plot size (m²)' : 'Lot size (m²)'}</label><input data-one="area_m2" type="number" min="5" value="${esc(o.area_m2)}" placeholder="e.g. 450" /></div>
+      <div><label>Price to buy (KES)</label><input data-one="price" type="number" value="${esc(o.price)}" placeholder="Leave blank if only to let" /></div>
+      ${o.property_type === 'plot' ? '' : `<div><label>Rent a month (KES)</label><input data-one="rent_monthly" type="number" value="${esc(o.rent_monthly)}" placeholder="If to let" /></div>
+      <div><label>Rate a night (KES)</label><input data-one="nightly_rate" type="number" value="${esc(o.nightly_rate)}" placeholder="If let by the night" /></div>`}
+    </div><p class="hint">Add photos and a walk-through from the staff area once the site is ready.</p>`;
+    how.querySelectorAll('[data-one]').forEach((el) => el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
+      o[el.dataset.one] = el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value;
+      if (el.tagName === 'SELECT') project();
+    }));
+  } else if (draw) {
     how.innerHTML = `<div class="grid2"><div><label>Price for each new ${UNIT_WORD[p.kind]} (KES)</label><input name="drawPrice" type="number" value="${p.drawPrice}" /></div><div>${terms}</div></div>
       <div id="drawtools"></div>
       <div id="drawmap" class="drawmap" aria-label="Map for drawing plots"></div>
@@ -288,8 +306,15 @@ function project() {
 
 const projectBody = () => {
   const p = state.project;
+  if (p.kind === 'single') {
+    const o = p.one;
+    const blank = (v) => (v === '' || v == null ? undefined : v);
+    return { source: 'single', name: p.name, location: p.location, county: p.county, lat: p.lat, lon: p.lon, rotation: p.rotation,
+      property_type: o.property_type, bedrooms: o.property_type === 'plot' ? undefined : blank(o.bedrooms), area_m2: blank(o.area_m2), price: blank(o.price),
+      rent_monthly: o.property_type === 'plot' ? undefined : blank(o.rent_monthly), nightly_rate: o.property_type === 'plot' ? undefined : blank(o.nightly_rate) };
+  }
   const { drawn, ...rest } = p;
-  return { ...rest, units: p.units.map((u) => ({ ...u, rent: u.rent || null })), ...(p.source === 'draw' && { plots: drawn.plots, roads: drawn.roads, boundary: drawn.boundary }) };
+  return { ...rest, units: p.units.map((u) => ({ ...u, rent: u.rent || null })), ...(p.source === 'draw' && { plots: drawn.plots, roads: drawn.roads, boundary: drawn.boundary, entrance: drawn.entrance || null }) };
 };
 
 // ---------- drawing on the map ----------
@@ -402,6 +427,12 @@ async function preview() {
   svg.innerHTML = `<path d="${path(r.project.boundary)}" fill="none" stroke="#9aa" stroke-dasharray="3 2" stroke-width=".6" />
     ${r.project.roads.map((rd) => `<path d="${path(rd)}" fill="#d8d2c4" />`).join('')}
     ${groundFloor.map((p) => `<path d="${path(p.polygon)}" fill="${esc(color)}" fill-opacity=".25" stroke="${esc(color)}" stroke-width=".5"><title>${esc(p.number)} · ${esc(kes(p.price))}</title></path>`).join('')}`;
+  if (r.project.single) {
+    const u = r.plots[0];
+    const ask = [u.price ? kes(u.price) : '', u.rent_monthly ? `${kes(u.rent_monthly)} a month` : '', u.nightly_rate ? `${kes(u.nightly_rate)} a night` : ''].filter(Boolean).join(' · ');
+    $('summary').textContent = `One listing: ${u.unit_type || u.size_label}${ask ? ` · ${ask}` : ''}${r.approximate ? ' · lot drawn as a square round the pin' : ''}`;
+    return;
+  }
   const apt = r.project.kind === 'apartments';
   const prices = r.plots.map((p) => p.price);
   const toLet = r.plots.filter((p) => p.rent_monthly || p.nightly_rate).length;

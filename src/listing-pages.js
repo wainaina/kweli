@@ -37,9 +37,12 @@ export async function listing(tenantId, projectId, unitNumber) {
   const look = [t?.name, b.primaryColor, b.accentColor, b.logoUrl, b.logoText];
   const p = await getProject(db, tenantId, projectId);
   const plots = await db.all(
-    `SELECT id, number, size_label, area_m2, price, rent_monthly, nightly_rate, status, floor, unit_type, aspect, frontage, tour
+    `SELECT id, number, size_label, area_m2, price, rent_monthly, nightly_rate, status, floor, unit_type, aspect, frontage, tour, photos
      FROM plots WHERE tenant_id = ? AND project_id = ? ORDER BY number`, [tenantId, p.id]);
-  for (const x of plots) if (x.status === 'held') x.status = 'reserved';
+  for (const x of plots) {
+    if (x.status === 'held') x.status = 'reserved';
+    x.photos = JSON.parse(x.photos || '[]');
+  }
   let unit = null;
   if (unitNumber !== undefined) {
     unit = plots.find((x) => x.number === String(unitNumber));
@@ -58,8 +61,11 @@ export async function listing(tenantId, projectId, unitNumber) {
      ORDER BY (id = ?) DESC, published_at DESC NULLS LAST LIMIT 1`,
     [tenantId, unit?.tour || '', p.id, tenantId, p.id, unit?.tour || '']);
   const tm = tour ? JSON.parse(tour.manifest || '{}') : null;
-  const tourPicture = tm ? tm.preview || tm.rooms?.[0]?.file || '' : '';
+  // A private room photo has no lasting address, so it can't be a page's picture.
+  const tourPicture = [tm?.preview, tm?.rooms?.[0]?.file].find((u) => u && !media.isPrivate(u)) || '';
 
+  // A project's picture: a photo of a unit still on offer if there is one, else of any unit.
+  const firstPhoto = (avail.find((x) => x.photos.length) || plots.find((x) => x.photos.length))?.photos[0].url || '';
   let price;
   let facts;
   if (unit) {
@@ -84,13 +90,16 @@ export async function listing(tenantId, projectId, unitNumber) {
   const description = clip(str(unit ? `${price} · ${facts.join(' · ')}. ${p.description}` : share.summary || `${price} · ${place}. ${p.description}`, 400), 200);
   // The card is made in the staff portal from these words; when they change it is out of date and not used.
   const card = { title: unit ? unitName(p, unit) : share.headline || p.name, project: p.name, place, price, facts: facts.slice(0, 3) };
-  const cardKey = crypto.createHash('sha256').update(JSON.stringify([card, share.photo || '', tourPicture, look])).digest('hex').slice(0, 16);
+  // The card is drawn on the picture the page uses, so a new cover photo makes it out of date too.
+  const cardKey = crypto.createHash('sha256').update(JSON.stringify([card, share.photo || firstPhoto || tourPicture, look])).digest('hex').slice(0, 16);
   return {
     project: p, unit, plots, avail, forSale, share, title, place, price, facts, description, card,
     priceKes: unit ? (unit.status === 'available' && unit.rent_monthly == null && unit.nightly_rate == null ? unit.price : null) : forSale.length ? lowest(forSale, 'price') : null,
     cardKey, cardFresh: !unit && Boolean(share.card) && share.cardKey === cardKey,
-    image: (!unit && share.card && share.cardKey === cardKey ? share.card : '') || share.photo || tourPicture,
-    picture: share.photo || tourPicture,
+    // A unit's page leads with its own photo; a project's with its cover, else the first unit photo there is.
+    image: (!unit && share.card && share.cardKey === cardKey ? share.card : '') || (unit?.photos[0]?.url) || share.photo || firstPhoto || tourPicture,
+    picture: (unit?.photos[0]?.url) || share.photo || firstPhoto || tourPicture,
+    photos: unit ? unit.photos : [],
     tour: tour ? { id: tour.id, unitId: unit?.tour === tour.id ? unit.id : plots.find((x) => x.tour === tour.id)?.id || '' } : null,
   };
 }
@@ -199,7 +208,8 @@ ${b.demoBanner ? `<div class="l-banner">${esc(b.demoBanner)}</div>` : ''}
 <header class="l-top"><a href="/" class="l-brand"><span class="l-logo">${logo}</span><span>${esc(tenant.name)}</span></a>
 ${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}">Call ${esc(b.phone)}</a>` : ''}</header>
 <main class="l-main">
-  ${hero ? `<figure class="l-hero"><img src="${esc(hero)}" alt="${esc(l.title)}" fetchpriority="high"></figure>` : '<div class="l-band"></div>'}
+  ${hero ? `<figure class="l-hero"><img src="${esc(hero)}" alt="${esc(l.photos[0]?.caption || l.title)}" fetchpriority="high"></figure>` : '<div class="l-band"></div>'}
+  ${l.photos.length > 1 ? `<div class="l-gallery">${l.photos.slice(1).map((x) => `<a href="${esc(abs(base, x.url))}" target="_blank" rel="noopener"><img src="${esc(abs(base, x.url))}" alt="${esc(x.caption || l.title)}" loading="lazy"></a>`).join('')}</div>` : ''}
   <section class="l-head">
     ${l.unit ? `<a class="l-back" href="/p/${encodeURIComponent(p.id)}">← ${esc(p.name)}</a>` : ''}
     <h1>${esc(l.title)}</h1>

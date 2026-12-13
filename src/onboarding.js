@@ -16,7 +16,8 @@ import { SalesError } from './sales.js';
 import { createTenant, addStaff, cleanBrand, cleanEmail, issueToken, validPassword, initials } from './tenants.js';
 import { apartmentLayout, insertProject, insertPlot } from './seed.js';
 import * as billing from './billing.js';
-import { projector, open as openRing, area, selfIntersects, findOverlaps, bufferLine } from '../public/shapes.js';
+import { projector, open as openRing, area, selfIntersects, findOverlaps } from '../public/shapes.js';
+import * as roadsMod from './roads.js';
 
 const ROAD = 9;
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
@@ -73,6 +74,13 @@ function landTerms(input) {
     title_fee: num(input.title_fee ?? 30000, { min: 0, max: 10_000_000, int: true, label: 'title fee' }),
     plans: [0, 3, 6, 12],
   };
+}
+
+/** The owner selling through an agency: private, for staff only (never on a listing). */
+export function cleanSeller(v) {
+  const o = v && typeof v === 'object' ? v : {};
+  const out = { name: str(o.name, 120), phone: str(o.phone, 30), agreement: str(o.agreement, 120) };
+  return Object.values(out).some(Boolean) ? out : {};
 }
 
 /** Rows of plots: each pair of rows faces one access road. */
@@ -185,24 +193,70 @@ function drawn(s, input) {
     const names = clash.slice(0, 5).map(([a, b]) => `${plots[a].number} and ${plots[b].number}`).join(', ');
     throw new SalesError(`These plots overlap: ${names}${clash.length > 5 ? ` and ${clash.length - 5} more` : ''}. Move a corner so they only touch.`);
   }
-  const roads = [];
-  for (const [i, r] of (Array.isArray(input.roads) ? input.roads : []).slice(0, 100).entries()) {
-    const line = ptList(r?.line, `road ${i + 1}`, 2);
-    const width = num(r.width ?? ROAD, { min: 2, max: 60, label: `width of road ${i + 1}` });
-    for (const piece of bufferLine(line.map(pr.toXY), width)) roads.push(piece.map(pr.toLL));
-  }
+  // Roads keep their centre lines, names, reserves and building lines; plots must stay out of the reserves.
+  const roadLines = roadsMod.cleanRoads((Array.isArray(input.roads) ? input.roads : []).slice(0, roadsMod.MAX_ROADS), pr);
+  roadsMod.checkReserves(plots, roadLines, pr);
+  const roads = roadsMod.surfaces(roadLines, pr);
+  for (const p of plots) p.frontage ||= roadsMod.frontageOf(p.polygon, roadLines, pr);
   let boundary;
   if (input.boundary?.length) {
     boundary = openRing(ptList(input.boundary, 'the boundary', 3));
     if (selfIntersects(boundary.map(pr.toXY))) throw new SalesError('The boundary crosses itself');
+    roadsMod.nearSite(boundary, pr, 'the boundary');
   }
   const all = [...plots.flatMap((p) => p.polygon), ...roads.flat(), ...(boundary || [])];
   const lons = all.map((p) => p[0]);
   const lats = all.map((p) => p[1]);
   const pad = 0.00002;
   const [w, e, so, no] = [Math.min(...lons) - pad, Math.max(...lons) + pad, Math.min(...lats) - pad, Math.max(...lats) + pad];
+  boundary ||= [[w, so], [e, so], [e, no], [w, no]];
+  // The gate goes on the boundary as drawn, or on the box around everything when none was drawn.
+  const entrance = roadsMod.cleanEntrance(input.entrance, boundary, pr);
   for (const p of plots) delete p.xy;
-  return { plots, roads, boundary: boundary || [[w, so], [e, so], [e, no], [w, no]], center: [(w + e) / 2, (so + no) / 2] };
+  return { plots, roads, roadLines, entrance, boundary, center: [(w + e) / 2, (so + no) / 2] };
+}
+
+/**
+ * One property on its own (a house, a flat, a plot or a shop), listed by an agent or its owner: a project
+ * with one unit, so deals, Clik, listing pages and reports work as for any project. The lot is the outline
+ * traced on the map, else a square of the plot's area (12 m across if none) round the pin.
+ */
+export const SINGLE_TYPES = { house: 'houses', apartment: 'apartments', plot: 'land', shop: 'commercial', office: 'commercial', warehouse: 'commercial' };
+function single(s, input) {
+  const type = str(input.property_type, 20).toLowerCase() || 'house';
+  const kind = SINGLE_TYPES[type];
+  if (!kind) throw new SalesError('Pick what it is: a house, an apartment, a plot, a shop, an office or a warehouse');
+  const pr = projector(s.origin.lat, s.origin.lon);
+  const opt = (k, label) => (input[k] === undefined || input[k] === null || input[k] === '' ? null : num(input[k], { min: 100, max: 1e8, int: true, label }));
+  const rent = kind === 'land' ? null : opt('rent_monthly', 'monthly rent');
+  const nightly = kind === 'land' ? null : opt('nightly_rate', 'rate a night');
+  const hasPrice = input.price !== undefined && input.price !== null && input.price !== '';
+  if (!hasPrice && !rent && !nightly) throw new SalesError(kind === 'land' ? 'Enter the price' : 'Enter a price, a rent a month or a rate a night');
+  const price = hasPrice ? num(input.price, { min: 1000, max: 1e10, label: 'price' }) : 0;
+  let m2 = input.area_m2 ? num(input.area_m2, { min: 5, max: 1e7, label: 'area' }) : null;
+  let polygon;
+  let approximate = false;
+  if (Array.isArray(input.footprint) && input.footprint.length) {
+    polygon = openRing(ptList(input.footprint, 'the lot', 3));
+    const xy = polygon.map(pr.toXY);
+    if (polygon.length < 3 || selfIntersects(xy)) throw new SalesError('The outline of the lot crosses itself');
+    if (xy.some((pt) => Math.hypot(...pt) > 2000)) throw new SalesError('The outline is more than 2 km from the pin');
+    m2 ||= +area(xy).toFixed(1);
+  } else {
+    const side = m2 ? Math.sqrt(m2) : 12;
+    polygon = rect(s.origin, s.rot, -side / 2, -side / 2, side, side);
+    approximate = true;
+  }
+  const bedrooms = input.bedrooms ? num(input.bedrooms, { min: 0, max: 30, int: true, label: 'bedrooms' }) : null;
+  const noun = { house: 'House', apartment: 'Apartment', plot: 'Plot', shop: 'Shop', office: 'Office', warehouse: 'Warehouse' }[type];
+  const unitType = str(input.unit_type, 40) || (bedrooms ? `${bedrooms} bedroom${type === 'apartment' ? '' : ` ${type}`}` : noun);
+  const sizeLabel = str(input.size_label, 60) || (m2 ? `${Math.round(m2)} m²` : noun);
+  const plot = {
+    number: str(input.number, 20) || '1', size_label: sizeLabel, area_m2: m2 || 144, price, polygon,
+    frontage: str(input.frontage, 120), unit_type: kind === 'land' ? '' : unitType, property_type: kind === 'land' ? '' : type,
+    rent_monthly: rent, nightly_rate: nightly, title_no: str(input.title_no, 80),
+  };
+  return { kind, plot, approximate };
 }
 
 /** A stacking plan: the same units on every floor; higher floors cost a little more. */
@@ -248,6 +302,24 @@ export function buildProject(input = {}) {
   if (s.name.length < 2) throw new SalesError('Name the project');
   if (!s.location || !s.county) throw new SalesError('Enter where the project is (location and county)');
   const id = projectSlug(s.name);
+  if (input.source === 'single') {
+    const one = single(s, input);
+    const plans = Array.isArray(input.plans) && input.plans.length
+      ? [...new Set(input.plans.map((m) => num(m, { min: 0, max: 120, int: true, label: 'payment plans (months)' })))].sort((a, b) => a - b) : [0];
+    return {
+      project: { id, ...s, kind: one.kind, single: true, center_lat: s.origin.lat, center_lon: s.origin.lon, boundary: one.plot.polygon, roads: [],
+        building: one.kind === 'land' ? null : { height: { houses: 6.5, apartments: 3, commercial: 4.5 }[one.kind] },
+        deposit_pct: num(input.deposit_pct ?? 10, { min: 0, max: 100, int: true, label: 'deposit %' }),
+        // A sale online starts with an M-Pesa booking fee, so a listing for sale needs one: 1% of the price, rounded.
+        booking_fee: num(input.booking_fee ?? (one.plot.price ? Math.max(1000, Math.round(one.plot.price * 0.01 / 1000) * 1000) : 0), { min: 0, max: 10_000_000, int: true, label: 'booking fee' }),
+        title_fee: num(input.title_fee ?? 0, { min: 0, max: 10_000_000, int: true, label: 'title fee' }),
+        plans, title_days: one.kind === 'land' ? '30 working days' : '60 days',
+        completion: str(input.completion, 60), agent_id: input.agent_id ? num(input.agent_id, { min: 1, int: true, label: 'agent' }) : null,
+        seller: cleanSeller(input.seller) },
+      plots: [one.plot],
+      approximate: one.approximate,
+    };
+  }
   if (input.kind === 'apartments') {
     let spec;
     let rows = null;
@@ -279,7 +351,7 @@ export function buildProject(input = {}) {
       p.unit_type ||= fallback[0].toUpperCase() + fallback.slice(1);
     }
     return {
-      project: { id, ...s, kind, center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, building: { height: kind === 'houses' ? 6.5 : 4.5 },
+      project: { id, ...s, kind, center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, road_lines: l.roadLines, entrance: l.entrance, building: { height: kind === 'houses' ? 6.5 : 4.5 },
         ...landTerms(input), deposit_pct: num(input.deposit_pct ?? 10, { min: 0, max: 100, int: true, label: 'deposit %' }), plans: [0, 12],
         title_days: '60 days', completion: str(input.completion, 60) || 'Ready to move in' },
       plots: l.plots,
@@ -289,7 +361,7 @@ export function buildProject(input = {}) {
     p.property_type = '';
     p.rent_monthly = p.nightly_rate = null; // land is sold, not let
   }
-  return { project: { id, ...s, kind: 'land', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, ...landTerms(input) }, plots: l.plots };
+  return { project: { id, ...s, kind: 'land', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, road_lines: l.roadLines, entrance: l.entrance, ...landTerms(input) }, plots: l.plots };
 }
 
 /** Create the tenant, its owner, its brand and its first project in one transaction. */
@@ -308,6 +380,7 @@ export async function signUp(input = {}) {
     if (built) {
       // A new company's first project must fit the default plan (and the trial's one project).
       await billing.check(id, 'listings', built.plots.length, q);
+      built.project.agent_id = built.project.single ? userId : null;   // the owner looks after their first listing
       await insertProject(q, id, built.project);
       for (const p of built.plots) await insertPlot(q, id, built.project.id, p);
     }

@@ -1,11 +1,13 @@
 // Staff portal: Projects and prices. Each project's terms and words, its units with prices and
 // on/off sale, many prices changed at once (with a preview), the price list as a CSV to edit in
-// Excel and load back, and a new project or phase. Owners change things; everyone else can look.
+// Excel and load back, and a new project or phase; its roads (names, reserves, building lines) and the site
+// entrance, drawn on the map. Owners change things; everyone else can look.
 import { api, esc, kes, toast } from './common.js';
 import { filterBar, matchesText, typeOf, PROPERTY_TYPES } from './filters.js';
 
 let ctx = null;          // { token, canEdit, isOwner, body, note }
 let data = null;
+let team = [];           // who a project's leads can go to
 let open = '';           // the project shown
 let filter = { type: '', status: '', q: '' };
 let typing = null;        // the unit search waits a moment after each key
@@ -16,14 +18,14 @@ const UNIT = { available: 'Available', reserved: 'Reserved', held: 'Reserved', s
 
 export async function renderStock(c, projectId = open) {
   ctx = c;
-  data = await call('/api/admin/stock');
+  [data, team] = await Promise.all([call('/api/admin/stock'), call('/api/admin/team').catch(() => [])]);
   open = data.some((p) => p.id === projectId) ? projectId : '';
   ctx.note(`${data.length} project${data.length === 1 ? '' : 's'} · ${data.reduce((n, p) => n + p.units.length, 0)} units`);
   if (open) return projectView(data.find((p) => p.id === open));
   const own = ctx.isOwner();
   ctx.body.innerHTML = `
     <div class="spread" style="margin-bottom:.8rem"><p class="muted" style="margin:0">Prices, terms and what is on sale. Changes show on the site straight away${data.some(() => true) ? ' and reach Clik shortly' : ''}.</p>
-      ${own ? '<button class="btn btn-sm" id="stk-add">Add a project or phase</button>' : ''}</div>
+      ${own ? '<span class="row" style="gap:.4rem"><button class="btn btn-sm btn-ghost" id="stk-one">Add a listing</button><button class="btn btn-sm" id="stk-add">Add a project or phase</button></span>' : ''}</div>
     <div id="fbar"></div><div id="fres"></div>
     <div id="stk-new"></div>`;
   const bar = filterBar($('fbar'), 'stock', [
@@ -49,6 +51,7 @@ export async function renderStock(c, projectId = open) {
   }
   draw(bar.filters);
   if (own) $('stk-add').onclick = newProjectForm;
+  if (own) $('stk-one').onclick = newListingForm;
 }
 
 function projectView(p) {
@@ -79,12 +82,24 @@ function projectView(p) {
           <label>A reservation holds for (days) <input name="reservation_days" type="number" min="1" max="120" value="${p.reservation_days}" ${dis}></label>
           <label>Title takes <input name="title_days" value="${esc(p.title_days)}" ${dis}></label>
           <label>Ready <input name="completion" value="${esc(p.completion)}" placeholder="e.g. Ready to move in, or Q3 2027" ${dis}></label>
+          <label>New leads go to <select name="agent_id" ${dis}><option value="">Nobody yet</option>${team.map((u) => `<option value="${u.id}" ${String(p.agent_id) === String(u.id) ? 'selected' : ''}>${esc(u.name || u.email)}</option>`).join('')}</select></label>
         </div>
+        ${p.single ? `<fieldset class="card card-quiet"><legend class="small"><b>Seller</b> <span class="xs muted">private: never shown on the site or sent to Clik</span></legend>
+          <div class="grid2"><label>Name <input name="seller_name" value="${esc(p.seller?.name || '')}" ${dis}></label>
+          <label>Phone <input name="seller_phone" value="${esc(p.seller?.phone || '')}" ${dis}></label>
+          <label>Agency agreement ref. <input name="seller_agreement" value="${esc(p.seller?.agreement || '')}" ${dis}></label></div></fieldset>` : ''}
         <label>Description <textarea name="description" rows="3" ${dis}>${esc(p.description)}</textarea></label>
         <label>Nearby and included <span class="xs muted">one per line</span><textarea name="amenities" rows="3" ${dis}>${esc(p.amenities.join('\n'))}</textarea></label>
         <label>Directions <textarea name="directions" rows="2" ${dis}>${esc(p.directions)}</textarea></label>
         ${own ? '<div><button class="btn btn-sm">Save the terms</button></div>' : ''}
       </form></details>
+    ${own && !p.single ? `<details class="card" id="stk-roads" style="margin-top:1rem"><summary><b>Roads and entrance</b> <span class="small muted">names, road reserves, building lines and the gate, on the map</span></summary>
+      <p class="small muted" style="margin:.6rem 0">Plots stay as they are. A road whose reserve would take in part of a plot is refused, so buyers never see a plot that is partly road. Plots facing a named road say so on the site.</p>
+      <div id="rd-tools"></div>
+      <div id="rd-map" style="height:440px;border-radius:10px;overflow:hidden;border:1px solid var(--line);margin:.4rem 0"></div>
+      <div id="rd-edit"></div><div id="rd-list"></div>
+      <div class="row" style="gap:.5rem;margin-top:.6rem"><button class="btn btn-sm" id="rd-save">Save roads and entrance</button><span class="small muted" id="rd-state"></span></div>
+    </details>` : ''}
     <div class="card" style="margin-top:1rem">
       <div class="spread" style="flex-wrap:wrap;gap:.5rem"><h3 style="margin:0">Units</h3>
         <div class="row" style="gap:.4rem;flex-wrap:wrap">
@@ -107,8 +122,10 @@ function projectView(p) {
         ${lets ? `<td>${own && ['available', 'not_for_sale'].includes(u.status) && !u.in_deal ? `<input class="stk-num" data-f="rent_monthly" type="number" min="0" value="${u.rent_monthly ?? ''}" placeholder="—" aria-label="Rent of ${esc(u.number)}">` : esc(u.rent_monthly == null ? '—' : kes(u.rent_monthly))}</td>` : ''}
         <td><span class="badge b-${esc(u.status)}">${esc(UNIT[u.status] || u.status)}</span>${u.in_deal ? ' <span class="xs muted">sale under way</span>' : ''}</td>
         <td>${own ? `<input data-f="title_no" value="${esc(u.title_no)}" style="width:9rem" aria-label="Title number of ${esc(u.number)}">` : esc(u.title_no)}</td>
-        ${own ? `<td>${!u.in_deal && u.status === 'available' ? '<button class="btn btn-ghost btn-sm" data-off>Take off sale</button>' : !u.in_deal && u.status === 'not_for_sale' ? '<button class="btn btn-ghost btn-sm" data-on>Put on sale</button>' : ''}</td>` : ''}
+        ${own ? `<td style="white-space:nowrap"><button class="btn btn-ghost btn-sm" data-photos>Photos${u.photos?.length ? ` (${u.photos.length})` : ''}</button>
+          ${!u.in_deal && u.status === 'available' ? '<button class="btn btn-ghost btn-sm" data-off>Take off sale</button>' : !u.in_deal && u.status === 'not_for_sale' ? '<button class="btn btn-ghost btn-sm" data-on>Put on sale</button>' : ''}</td>` : ''}
       </tr>`).join('') || `<tr><td colspan="8" class="muted">No units match.</td></tr>`}</tbody></table></div>
+      <div id="stk-photos"></div>
       ${own ? `<details style="margin-top:.8rem"><summary class="small"><b>Load a price list from a CSV</b></summary>
         <p class="small muted">Download the price list, change prices in Excel or Google Sheets, save as CSV and load it here. Units are matched by number. You see every change before it is made.</p>
         <input type="file" id="stk-file" accept=".csv,text/csv"><div id="stk-import"></div></details>` : ''}
@@ -124,10 +141,16 @@ function projectView(p) {
     typing = setTimeout(() => { if (!e.target.isConnected) return; filter.q = e.target.value; projectView(p); const q = $('stk-q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
   };
   if (!own) return;
+  if ($('stk-roads')) $('stk-roads').ontoggle = (e) => e.target.open && mountRoads(p);
 
   $('stk-terms').onsubmit = async (e) => {
     e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target));
+    if (!team.length) delete body.agent_id;   // the team list didn't load: don't clear who has the leads
+    if (p.single) {
+      body.seller = { name: body.seller_name, phone: body.seller_phone, agreement: body.seller_agreement };
+      delete body.seller_name; delete body.seller_phone; delete body.seller_agreement;
+    }
     try {
       const r = await call(`/api/admin/projects/${encodeURIComponent(p.id)}`, { method: 'PATCH', body });
       toast(Object.keys(r.changed).length ? 'Saved' : 'Nothing changed', 'ok');
@@ -179,6 +202,7 @@ function projectView(p) {
       };
     } catch (err) { toast(err.message, 'error'); }
   };
+  ctx.body.querySelectorAll('[data-photos]').forEach((b) => (b.onclick = () => photoEditor(p, p.units.find((u) => u.id === b.closest('tr').dataset.unit))));
   $('stk-file').onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -213,6 +237,86 @@ async function download(p) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   } catch (err) { toast(err.message, 'error'); }
+}
+
+/** One property on its own: a house, a flat, a plot or a shop, listed for its owner or the company. */
+function newListingForm() {
+  $('stk-new').innerHTML = `<div class="card" style="margin-top:1rem"><h3>Add a listing</h3>
+    <p class="small muted">One property on its own. It gets its own page and goes to Clik like any unit. Add photos and a walk-through from its page afterwards.</p>
+    <form id="nl" class="vstack" style="gap:.6rem">
+      <div class="grid2">
+        <label>Title <input name="name" required maxlength="80" placeholder="3 bedroom house, Kitengela"></label>
+        <label>What it is <select name="property_type"><option value="house">House</option><option value="apartment">Apartment</option><option value="plot">Plot of land</option><option value="shop">Shop</option><option value="office">Office</option><option value="warehouse">Warehouse</option></select></label>
+        <label>Location <input name="location" required placeholder="e.g. Kitengela, off Namanga Road"></label>
+        <label>County <input name="county" required></label>
+        <label>Latitude <input name="lat" required inputmode="decimal" placeholder="-1.4741"></label>
+        <label>Longitude <input name="lon" required inputmode="decimal" placeholder="36.9612"></label>
+        <label>Bedrooms <input name="bedrooms" type="number" min="0" max="30"></label>
+        <label>Lot size (m²) <input name="area_m2" type="number" min="5"></label>
+        <label>Price to buy (KES) <input name="price" type="number" min="0" placeholder="Blank if only to let"></label>
+        <label>Rent a month (KES) <input name="rent_monthly" type="number" min="0" placeholder="If to let"></label>
+        <label>Rate a night (KES) <input name="nightly_rate" type="number" min="0" placeholder="If let by the night"></label>
+        <label>Title no. <input name="title_no" maxlength="80"></label>
+        <label>New leads go to <select name="agent_id"><option value="">Nobody yet</option>${team.map((u) => `<option value="${u.id}">${esc(u.name || u.email)}</option>`).join('')}</select></label>
+      </div>
+      <fieldset class="card card-quiet"><legend class="small"><b>Seller</b> <span class="xs muted">optional, private</span></legend>
+        <div class="grid2"><label>Name <input name="seller_name"></label><label>Phone <input name="seller_phone"></label><label>Agency agreement ref. <input name="seller_agreement"></label></div></fieldset>
+      <div class="row" style="gap:.4rem"><button class="btn btn-sm">Check it</button><span id="nl-msg" class="small"></span></div>
+    </form></div>`;
+  $('nl').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    const blank = (v) => (v === '' ? undefined : v);
+    const input = { source: 'single', name: f.name, property_type: f.property_type, location: f.location, county: f.county, lat: Number(f.lat), lon: Number(f.lon),
+      bedrooms: blank(f.bedrooms), area_m2: blank(f.area_m2), price: blank(f.price), rent_monthly: blank(f.rent_monthly), nightly_rate: blank(f.nightly_rate),
+      title_no: f.title_no, agent_id: blank(f.agent_id), seller: { name: f.seller_name, phone: f.seller_phone, agreement: f.seller_agreement } };
+    try {
+      const r = await call('/api/admin/projects', { method: 'POST', body: { ...input, preview: true } });
+      $('nl-msg').innerHTML = `${esc(r.project.name)}${r.approximate ? ' <span class="xs muted">(lot drawn as a square round the pin)</span>' : ''}. <button type="button" class="btn btn-sm" id="nl-go">Add it</button>`;
+      $('nl-go').onclick = async () => {
+        try {
+          const done = await call('/api/admin/projects', { method: 'POST', body: input });
+          toast('Listing added', 'ok');
+          renderStock(ctx, done.id);
+        } catch (err) { toast(err.message, 'error'); }
+      };
+    } catch (err) { $('nl-msg').textContent = err.message; }
+  };
+}
+
+/** The project's roads, boundary and entrance on the drawing map; plots are shown but stay put. */
+let roadsCtl = null;
+async function mountRoads(p) {
+  if (roadsCtl?.projectId === p.id && document.body.contains($('rd-map').firstChild)) return;
+  roadsCtl?.destroy?.();
+  roadsCtl = null;
+  $('rd-state').textContent = 'Loading the map…';
+  try {
+    const [pub, { mountDrawMap, roadFromRect }, { projector }] = await Promise.all([
+      api(`/api/projects/${encodeURIComponent(p.id)}`), import('./drawmap.js'), import('./shapes.js')]);
+    const pr = projector(pub.center_lat, pub.center_lon);
+    // Projects set up before roads kept their lines have only the road surfaces: start from those.
+    const roads = pub.roadLines?.length ? structuredClone(pub.roadLines) : (pub.roads || []).filter((x) => x.length === 4).map((x) => roadFromRect(x, pr));
+    const value = { plots: pub.plots.map((u) => ({ number: u.number, polygon: u.polygon, floor: u.floor, price: u.price })), roads, boundary: structuredClone(pub.boundary || []), entrance: pub.entrance || null };
+    const ctl = await mountDrawMap({
+      mapEl: $('rd-map'), toolsEl: $('rd-tools'), listEl: $('rd-list'), editEl: $('rd-edit'),
+      site: { lon: pub.center_lon, lat: pub.center_lat }, value, roadsOnly: true, newPlot: () => ({}),
+      onChange: () => { $('rd-state').textContent = 'Not saved yet'; },
+    });
+    roadsCtl = { ...ctl, projectId: p.id };
+    $('rd-state').textContent = pub.roadLines?.length ? '' : 'Roads drawn before were turned into lines: check their widths, name them, then save.';
+    $('rd-save').onclick = async () => {
+      if (value.boundary.length < 3) return toast('Draw the site boundary before saving: an estate needs one.', 'error');
+      try {
+        const r = await call(`/api/admin/projects/${encodeURIComponent(p.id)}/roads`, { method: 'PUT',
+          body: { roads: value.roads.map(({ line, width, name, reserve, buildingLine }) => ({ line, width, name, reserve, buildingLine })), boundary: value.boundary.length >= 3 ? value.boundary : undefined, entrance: value.entrance } });
+        $('rd-state').textContent = `Saved: ${r.roads} road${r.roads === 1 ? '' : 's'}${r.named ? `, ${r.named} named` : ''}${r.entrance ? ', the entrance' : ''}${r.frontages ? `; ${r.frontages} plot${r.frontages === 1 ? '' : 's'} now say which road they face` : ''}.`;
+        toast('Roads saved');
+      } catch (e) { toast(e.message, 'error'); }
+    };
+  } catch (e) {
+    $('rd-state').textContent = e.message;
+  }
 }
 
 function newProjectForm() {
@@ -250,4 +354,65 @@ function newProjectForm() {
       };
     } catch (err) { $('np-msg').textContent = err.message; }
   };
+}
+
+// ---------- a unit's photos ----------
+/** A photo at most 2048 px on its long side, as a JPEG: phones take 12 MP photos, and a listing doesn't need them. */
+async function shrinkPhoto(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 2048 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * k);
+  canvas.height = Math.round(bmp.height * k);
+  const g = canvas.getContext('2d');
+  // JPEG has no transparency: a PNG's clear parts would come out black.
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  return new Promise((ok, no) => canvas.toBlob((b) => (b ? ok(b) : no(new Error(`${file.name} could not be read`))), 'image/jpeg', 0.85));
+}
+
+function photoEditor(p, u) {
+  const list = (u.photos || []).map((x) => ({ ...x }));
+  const box = $('stk-photos');
+  const draw = () => {
+    box.innerHTML = `<div class="card card-quiet" style="margin-top:.8rem"><div class="spread"><b>Photos of ${esc(u.number)}</b><span class="xs muted">${list.length} of 20 · the first is the cover</span></div>
+      <div class="stk-photos">${list.map((x, i) => `<figure data-i="${i}"><img src="${esc(x.url)}" alt="">
+        <input data-cap value="${esc(x.caption)}" placeholder="Caption, e.g. Kitchen" maxlength="120" aria-label="Caption of photo ${i + 1}">
+        <div class="row" style="gap:.2rem">${i ? '<button type="button" class="btn btn-ghost btn-sm" data-up aria-label="Move earlier">←</button>' : ''}
+          <button type="button" class="btn btn-ghost btn-sm" data-rm aria-label="Remove photo ${i + 1}">Remove</button></div></figure>`).join('') || '<p class="small muted">No photos yet.</p>'}</div>
+      <div class="row" style="gap:.4rem;margin-top:.6rem"><label class="btn btn-ghost btn-sm">Add photos<input type="file" id="ph-add" accept="image/jpeg,image/png,image/webp" multiple hidden></label>
+        <button type="button" class="btn btn-sm" id="ph-save">Save the photos</button><button type="button" class="btn btn-ghost btn-sm" id="ph-close">Close</button><span id="ph-msg" class="small"></span></div></div>`;
+    box.querySelectorAll('figure').forEach((fig) => {
+      const i = Number(fig.dataset.i);
+      fig.querySelector('[data-cap]').oninput = (e) => (list[i].caption = e.target.value);
+      fig.querySelector('[data-rm]').onclick = () => (list.splice(i, 1), draw());
+      const up = fig.querySelector('[data-up]');
+      if (up) up.onclick = () => ([list[i - 1], list[i]] = [list[i], list[i - 1]], draw());
+    });
+    $('ph-add').onchange = async (e) => {
+      const files = [...e.target.files].slice(0, 20 - list.length);
+      for (const [n, f] of files.entries()) {
+        $('ph-msg').textContent = `Uploading ${n + 1} of ${files.length}…`;
+        try {
+          const blob = await shrinkPhoto(f);
+          const res = await fetch('/api/admin/media', { method: 'POST', headers: { 'Content-Type': 'image/jpeg', Authorization: `Bearer ${ctx.token()}` }, body: blob });
+          const out = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(out.error || `Upload failed (${res.status})`);
+          if (!list.some((x) => x.url === out.url)) list.push({ url: out.url, caption: '' });
+        } catch (err) { toast(`${f.name}: ${err.message}`, 'error'); }
+      }
+      draw();
+    };
+    $('ph-close').onclick = () => (box.innerHTML = '');
+    $('ph-save').onclick = async () => {
+      try {
+        await call(`/api/admin/units/${encodeURIComponent(u.id)}`, { method: 'PATCH', body: { photos: list } });
+        toast('Photos saved', 'ok');
+        renderStock(ctx, p.id);
+      } catch (err) { toast(err.message, 'error'); }
+    };
+  };
+  draw();
+  box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }

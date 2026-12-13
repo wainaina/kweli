@@ -191,8 +191,10 @@ test('Sign in with Clik: a buyer sees their deal, its timeline and chat, and can
   const cb = await signIn('buyer', 'p1');
   assert.equal(cb.status, 303);
   assert.equal(cb.headers.location, '/account.html');
-  const cookie = cb.headers['set-cookie'][0].split(';')[0];
-  assert.match(cb.headers['set-cookie'][0], /HttpOnly; SameSite=Lax/);
+  const session = cb.headers['set-cookie'].find((c) => c.startsWith('kweli_buyer='));
+  const cookie = session.split(';')[0];
+  assert.match(session, /HttpOnly; SameSite=Lax/);
+  assert.ok(cb.headers['set-cookie'].some((c) => /^kweli_oidc=;.*Max-Age=0/.test(c)), 'the sign-in state is cleared');
   const me = (await h.request(MLI, 'GET', '/api/me', { headers: { Cookie: cookie } })).body;
   assert.equal(me.customer.name, 'Wanjiru Kamau (test)');
   const mine = me.deals.find((d) => d.onClik && d.timeline?.state === 'completed');
@@ -205,7 +207,7 @@ test('Sign in with Clik: a buyer sees their deal, its timeline and chat, and can
   assert.equal(help.status, 200);
   assert.ok((await h.request(MLI, 'GET', '/api/admin/notifications', { token: sales })).body.items.some((n) => /Help asked/.test(n.title)));
   // Another person can't open this deal.
-  const other = (await signIn('buyer', 'p2')).headers['set-cookie'][0].split(';')[0];
+  const other = (await signIn('buyer', 'p2')).headers['set-cookie'].find((c) => c.startsWith('kweli_buyer=')).split(';')[0];
   assert.equal((await h.request(MLI, 'GET', `/api/me/deals/${mine.ref}`, { headers: { Cookie: other } })).status, 404);
   // Nor can a forged or replayed callback.
   const bad = await h.request(MLI, 'GET', '/clik/auth/callback?code=clik_ac_x&state=nope');

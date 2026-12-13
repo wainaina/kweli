@@ -1,5 +1,6 @@
 import { api, esc, kes, abroad, date, planLabel, loadBrand, toast, paymentPrompt } from './common.js';
 import { remember, cameFrom } from './campaign.js';
+import { projector, facingRoad, open as openRing } from './shapes.js';
 
 remember();
 
@@ -30,14 +31,15 @@ const params = new URLSearchParams(location.search);
 const EMBED = params.get('embed') === '1';
 if (EMBED) document.body.classList.add('embed');
 const state = { brand: null, projects: [], project: null, plot: null, months: null, entities: [], quote: null, floorCut: null };
-const isApt = (p = state.project) => p?.kind === 'apartments';
+// A single apartment listed on its own has no stacking plan: it stands as one block, like a house.
+const isApt = (p = state.project) => p?.kind === 'apartments' && !p?.single;
 // Ground level under the current project. 0 on the plain globe; with Google's 3D city tiles the
 // ground is at its real height above the ellipsoid (about 1,700 m in Nairobi), sampled on open.
 const H = (h) => h + (state.ground || 0);
 // Draped shapes follow the real ground (the 3D city mesh, or the globe) instead of sitting at one flat height.
 const DRAPE = Cesium.ClassificationType.BOTH;
 // Houses and commercial units stand as simple blocks on their lots (one row along a road).
-const isRow = (p = state.project) => p?.kind === 'houses' || p?.kind === 'commercial';
+const isRow = (p = state.project) => p?.kind === 'houses' || p?.kind === 'commercial' || (p?.single && p.kind !== 'land');
 const UNIT_NOUN = { house: 'House', shop: 'Shop', office: 'Office', warehouse: 'Warehouse', apartment: 'Apartment' };
 const noun = (p = state.project, plot = state.plot) =>
   UNIT_NOUN[plot?.property_type] || (isApt(p) ? 'Apartment' : p?.kind === 'houses' ? 'House' : p?.kind === 'commercial' ? 'Unit' : 'Plot');
@@ -77,6 +79,11 @@ const centroid = (poly) => [poly.reduce((s, p) => s + p[0], 0) / poly.length, po
 function clearEstate() {
   state.entities.forEach((e) => viewer.entities.remove(e));
   state.entities = [];
+  state.massing = [];
+  if (state.siteModel) viewer.scene.primitives.remove(state.siteModel);
+  state.siteModel = null;
+  state.modelLoad = null; // a load still in flight is dropped when it lands
+  state.modelFor = null;
   state.city3d?.clippingPolygons?.removeAll();
 }
 
@@ -125,6 +132,15 @@ function drawOverview() {
 
 function plotStyle(plot) {
   const selected = state.plot?.id === plot.id;
+  // Over the architect's model the units are a light wash of their status colour, so the model shows through.
+  if (state.siteModel) {
+    return {
+      material: STATUS_COLOR[plot.status].withAlpha(selected ? 0.55 : 0.22),
+      outlineColor: selected ? Cesium.Color.WHITE : Cesium.Color.BLACK.withAlpha(0.2),
+      outlineWidth: selected ? 4 : 1,
+      show: plot.floor == null || state.floorCut == null || plot.floor <= state.floorCut,
+    };
+  }
   if (plot.floor != null) {
     return {
       material: STATUS_COLOR[plot.status].withAlpha(selected ? 0.95 : 0.6),
@@ -160,10 +176,11 @@ function drawBuilding(project, fly = true) {
     },
   });
   const top = b.podiumHeight + b.floors * b.floorHeight;
-  add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(b.footprint)), height: H(0), extrudedHeight: H(b.podiumHeight - 0.2),
-    material: Cesium.Color.fromCssColorString('#6d7a82').withAlpha(0.9), outline: true, outlineColor: Cesium.Color.WHITE.withAlpha(0.5) } });
-  add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(b.core)), height: H(b.podiumHeight), extrudedHeight: H(top + 3),
-    material: Cesium.Color.fromCssColorString('#d8d4cc').withAlpha(0.95), outline: true, outlineColor: Cesium.Color.BLACK.withAlpha(0.3) } });
+  state.massing = [];
+  state.massing.push(add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(b.footprint)), height: H(0), extrudedHeight: H(b.podiumHeight - 0.2),
+    material: Cesium.Color.fromCssColorString('#6d7a82').withAlpha(0.9), outline: true, outlineColor: Cesium.Color.WHITE.withAlpha(0.5) } }));
+  state.massing.push(add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(b.core)), height: H(b.podiumHeight), extrudedHeight: H(top + 3),
+    material: Cesium.Color.fromCssColorString('#d8d4cc').withAlpha(0.95), outline: true, outlineColor: Cesium.Color.BLACK.withAlpha(0.3) } }));
   state.roof = add({ polygon: { hierarchy: Cesium.Cartesian3.fromDegreesArray(flat(b.footprint)), height: H(top), extrudedHeight: H(top + 0.5),
     material: Cesium.Color.fromCssColorString('#cfcac0').withAlpha(0.95) } });
   for (const u of project.plots) {
@@ -217,9 +234,102 @@ function viewFromUnit(u) {
   };
 }
 
+// ---------- roads and the gate ----------
+/** How to get there: the written directions, and a map link to the gate (else the site). */
+function directionsHtml(p) {
+  const [lon, lat] = p.entrance || [p.center_lon, p.center_lat];
+  const link = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lon}`)}`;
+  return `<p class="small muted" style="margin-top:.6rem">${p.directions ? `<b>Directions:</b> ${esc(p.directions)} ` : ''}
+    <a href="${esc(link)}" target="_blank" rel="noopener">${p.entrance ? 'Directions to the gate' : 'Directions to the site'} ↗</a></p>`;
+}
+
+/** The building line of the road a plot faces: how far back from the road reserve a house must stand. */
+function buildingLineHtml(p, plot) {
+  if (plot.floor != null || !p.roadLines?.length) return '';
+  const pr = projector(p.center_lat, p.center_lon);
+  const f = facingRoad(openRing(plot.polygon).map(pr.toXY), p.roadLines.map((r) => ({ line: r.line.map(pr.toXY), reserve: r.reserve || r.width })));
+  const r = f && p.roadLines[f.index];
+  if (!r?.buildingLine) return '';
+  return `<p class="small muted">Building line: build at least ${esc(r.buildingLine)} m back from the road reserve of ${r.name ? esc(r.name) : 'the road it faces'}.</p>`;
+}
+
+/** Road names along the roads, and the gate, on the buyer map. */
+function drawRoadsAndGate(project, add) {
+  const pr = projector(project.center_lat, project.center_lon);
+  for (const r of project.roadLines || []) {
+    if (!r.name || r.line.length < 2) continue;
+    const xy = r.line.map(pr.toXY);
+    const m = Math.floor((xy.length - 1) / 2);
+    const [lon, lat] = pr.toLL([(xy[m][0] + xy[m + 1][0]) / 2, (xy[m][1] + xy[m + 1][1]) / 2]);
+    add({ position: Cesium.Cartesian3.fromDegrees(lon, lat), label: { text: r.name, font: 'italic 600 13px system-ui', fillColor: Cesium.Color.fromCssColorString('#3b3326'),
+      outlineColor: Cesium.Color.WHITE, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY, distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 1500) } });
+  }
+  if (project.entrance) {
+    const [lon, lat] = project.entrance;
+    add({ position: Cesium.Cartesian3.fromDegrees(lon, lat), point: { pixelSize: 12, color: Cesium.Color.fromCssColorString('#e8a33d'), outlineColor: Cesium.Color.BLACK, outlineWidth: 2,
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+      // The label sits clear of a road name at the gate.
+      label: { text: 'Entrance', font: '700 12px system-ui', pixelOffset: new Cesium.Cartesian2(0, -30), fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 3,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY } });
+  }
+}
+
+// ---------- the architect's model ----------
+const MODEL_UNITS = { m: 1, cm: 0.01, mm: 0.001, in: 0.0254, ft: 0.3048 };
+/** The project's published 3D model, placed where staff put it; it stands in for the drawn blocks. */
+async function drawSiteModel(project) {
+  const m = project.siteModel;
+  if (!m?.file || !m.placement) return;
+  const p = m.placement;
+  // Heights are above sea level; the map draws on the ground it measured, which can differ (or be a flat 0 with no
+  // 3D city), so the model keeps its height above the project's ground, like the drawn blocks.
+  const z = H(p.height - (project.elevation || 0));
+  const frame = Cesium.Transforms.headingPitchRollToFixedFrame(Cesium.Cartesian3.fromDegrees(p.lon, p.lat, z),
+    new Cesium.HeadingPitchRoll(Cesium.Math.toRadians(p.heading), 0, 0));
+  Cesium.Matrix4.multiplyByUniformScale(frame, (MODEL_UNITS[p.units] || 1) * (p.scale || 1), frame);
+  const load = (state.modelLoad = {});
+  let model;
+  try {
+    // glTF as architects export it: +x east, +y up, -z north. Cesium's default would also turn +z to face east.
+    model = await Cesium.Model.fromGltfAsync({ url: m.file, modelMatrix: frame, upAxis: Cesium.Axis.Y, forwardAxis: Cesium.Axis.X });
+  } catch (e) {
+    console.warn('The 3D model could not be loaded; showing the drawn blocks', e);
+    return;
+  }
+  // The buyer moved on, or the estate was redrawn (the ground was measured) while it loaded.
+  if (state.modelLoad !== load || state.project?.id !== project.id) return model.destroy();
+  viewer.scene.primitives.add(model);
+  state.siteModel = model;
+  state.modelFor = project.id;
+  for (const e of state.massing || []) e.show = false;
+  if (state.roof) state.roof.show = false;
+  for (const plot of project.plots) if (plot.block) plot.block.show = false;
+  restyle();
+}
+
+/** The unit a clicked shape of the model belongs to: the shape's own part, or the nearest part above it. */
+function modelPartUnit(m, node) {
+  if (!m?.parts || !node) return null;
+  const mapped = (name) => (name && Object.hasOwn(m.parts, name) ? m.parts[name] : null);
+  if (mapped(node.name)) return mapped(node.name);
+  const t = m.tree;
+  let i = node.index;
+  for (let hops = 0; t && Number.isInteger(i) && i >= 0 && i < t.parent.length && hops < 64; hops++, i = t.parent[i]) {
+    const id = mapped(t.name[i]);
+    if (id) return id;
+  }
+  return null;
+}
+
 function drawEstate(project, fly = true) {
   clearEstate();
-  if (isApt(project)) return drawBuilding(project, fly);
+  if (isApt(project)) {
+    drawBuilding(project, fly);
+    drawRoadsAndGate(project, (e) => state.entities.push(viewer.entities.add(e)));
+    drawSiteModel(project);
+    return;
+  }
   const add = (e) => state.entities.push(viewer.entities.add(e));
   const ring = (poly) => Cesium.Cartesian3.fromDegreesArray(flat([...poly, poly[0]]));
   // Roads, boundary and plots are draped onto the real ground, so every plot shows at its true height on a slope.
@@ -261,6 +371,8 @@ function drawEstate(project, fly = true) {
       state.entities.push(plot.block);
     }
   }
+  drawRoadsAndGate(project, add);
+  drawSiteModel(project);
   const pts = project.boundary.map(([lon, lat]) => Cesium.Cartesian3.fromDegrees(lon, lat, H(0)));
   const bs = Cesium.BoundingSphere.fromPoints(pts);
   if (fly) viewer.camera.flyToBoundingSphere(bs, { offset: new Cesium.HeadingPitchRange(Cesium.Math.toRadians(20), Cesium.Math.toRadians(-48), bs.radius * 3.0), duration: 2.2 });
@@ -275,7 +387,7 @@ function restyle() {
     if (s.show != null) plot.entity.show = s.show;
   }
   if (isApt() && state.roof) {
-    state.roof.show = state.floorCut == null;
+    state.roof.show = state.floorCut == null && !state.siteModel;
     const u = state.plot;
     state.unitLabel.show = !!u;
     if (u) {
@@ -288,6 +400,12 @@ function restyle() {
 
 viewer.screenSpaceEventHandler.setInputAction((click) => {
   const picked = viewer.scene.pick(click.position);
+  // A part of the architect's model that staff mapped to a unit opens that unit.
+  if (state.siteModel && picked?.primitive === state.siteModel) {
+    const plotId = modelPartUnit(state.project?.siteModel, picked.detail?.node?.node);
+    if (plotId) selectPlot(plotId);
+    return;
+  }
   const props = picked?.id?.properties;
   if (!props) return;
   if (props.projectId) openProject(props.projectId.getValue());
@@ -355,11 +473,13 @@ function renderResults() {
         <div class="chips">${p.kind === 'apartments' || p.kind === 'houses' || p.kind === 'commercial'
           ? `${p.kind === 'apartments' ? '<span class="chip chip-3d">Walk-through</span>' : ''}${p.unit_types.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}`
           : p.sizes.map((s) => `<span class="chip">${esc(s.split(' (')[0])}</span>`).join('')}</div>
-        <div class="spread"><span>From <span class="price">${esc(kes(p.from_price))}</span></span>
-          <span class="small"><b>${p.available}</b> of ${p.total} available</span></div>
-        ${abroad(p.from_price, state.brand.fx) ? `<div class="xs muted">${esc(abroad(p.from_price, state.brand.fx))}</div>` : ''}
+        ${p.single ? `<div class="spread"><span class="price">${esc([p.from_price ? kes(p.from_price) : '', p.from_rent ? `${kes(p.from_rent)} a month` : '', p.from_night ? `${kes(p.from_night)} a night` : ''].filter(Boolean).join(' · ') || 'Taken')}</span>
+          <span class="small">${p.available ? 'Available' : 'Not available'}</span></div>`
+        : `<div class="spread"><span>From <span class="price">${esc(kes(p.from_price))}</span></span>
+          <span class="small"><b>${p.available}</b> of ${p.total} available</span></div>`}
+        ${p.from_price && abroad(p.from_price, state.brand.fx) ? `<div class="xs muted">${esc(abroad(p.from_price, state.brand.fx))}</div>` : ''}
         ${p.completion ? `<div class="small"><b>${esc(p.completion)}</b></div>` : ''}
-        <div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on installments)` : ', no interest'}</div>
+        ${p.single && (!p.from_price || Math.max(...p.plans) === 0) ? '' : `<div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on installments)` : ', no interest'}</div>`}
         ${(() => { const a = affordable(p); return a ? `<div class="small" style="color:var(--ok,#1f7a4d)">You could afford up to <b>${esc(kes(a.max))}</b> here${a.months ? ` over ${a.months} months` : ''}</div>` : ''; })()}
       </article>`).join('')}`;
   document.querySelectorAll('#results [data-project]').forEach((el) => {
@@ -394,7 +514,7 @@ function renderApartmentSide(p) {
     <h3>Walk through the show apartments</h3>
     <div class="tourcards">${types.map((u) => `
       <button class="tourcard" data-tourtype="${esc(u.unit_type)}">
-        <span class="tc-play">▶</span><span><b>${esc(u.unit_type)}</b><br><span class="small muted">${esc(u.size_label.split('·')[1] || '')} · real ${u.tour_kind === 'splat' ? '3D scan' : '360° photos'}</span></span>
+        <span class="tc-play">▶</span><span><b>${esc(u.unit_type)}</b><br><span class="small muted">${esc(u.size_label.split('·')[1] || '')} · ${u.tour_kind === 'model' ? 'architect\'s 3D model' : u.tour_kind === 'splat' ? 'real 3D scan' : 'real 360° photos'}</span></span>
       </button>`).join('')}</div>
     <div class="spread" style="margin-top:1rem"><h3 style="margin:0">${avail.length} apartments available</h3>
       <label class="small check" style="margin:0"><input type="checkbox" id="cutaway" ${state.floorCut != null ? 'checked' : ''}/> Cut away floors above</label></div>
@@ -408,7 +528,7 @@ function renderApartmentSide(p) {
     <ul class="amenities small">${p.amenities.map((a) => `<li>${esc(a)}</li>`).join('')}</ul>
     <div class="card small"><b>Payment terms</b>
       <p class="muted" style="margin:.3rem 0 0">Booking fee ${esc(kes(p.booking_fee))} holds an apartment for ${p.reservation_days} days. ${p.deposit_pct}% deposit, then cash or ${p.plans.filter(Boolean).join(' or ')} monthly installments. Legal and sectional-title fees ${esc(kes(p.title_fee))}.</p></div>
-    ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
+    ${directionsHtml(p)}
     <button class="btn btn-accent btn-block" id="visitbtn" style="margin-top:.6rem">Book an in-person viewing</button>`;
   $('back').onclick = backToAll;
   $('visitbtn').onclick = () => openVisitForm();
@@ -455,7 +575,7 @@ function renderProjectSide(p) {
     ${trustFacts(p)}
     <h3 style="margin-top:1rem">${avail.length} ${word}${avail.length === 1 ? '' : 's'} available${toLet ? ` (${toLet} to let)` : ''}</h3>
     <div class="chips">${p.plots.map((x) => `<button class="chip" style="border:0;cursor:pointer;opacity:${x.status === 'available' ? 1 : 0.45}" data-plot="${esc(x.id)}">${esc(x.number)}</button>`).join('')}</div>
-    ${p.directions ? `<p class="small muted" style="margin-top:.6rem"><b>Directions:</b> ${esc(p.directions)}</p>` : ''}
+    ${directionsHtml(p)}
     <button class="btn btn-accent btn-block" id="visitbtn" style="margin-top:.6rem">Book a free ${visitWord(p)}</button>`;
   $('back').onclick = backToAll;
   $('visitbtn').onclick = () => openVisitForm();
@@ -482,6 +602,8 @@ async function openProject(id) {
   drawEstate(state.project);
   if (state.city3d) refineGround(state.project);
   if (!EMBED) history.replaceState(null, '', `#${id}`);
+  // A single listing is its one unit: open it straight away.
+  if (state.project.single && state.project.plots[0]) await selectPlot(state.project.plots[0].id, true);
 }
 
 /** Re-read plot statuses without moving the camera (after a reservation or payment). */
@@ -539,7 +661,9 @@ async function renderDrawer() {
     <button class="btn btn-ghost btn-sm" data-share="/p/${encodeURIComponent(state.project.id)}/${encodeURIComponent(plot.number)}" data-title="${esc(`${noun()} ${plot.number}, ${state.project.name}`)}">Share this ${noun().toLowerCase()}</button>
     <div class="row" style="margin-bottom:.6rem"><span class="badge b-${esc(plot.status)}">${esc(plot.status.replace(/_/g, ' '))}</span>
       <span class="small muted">${esc(plot.size_label)}${isApt() || isRow() ? '' : ` · ${Math.round(plot.area_m2)} m²`}</span></div>
+    ${plot.photos?.length ? `<div class="unit-photos">${plot.photos.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.caption || `${noun()} ${plot.number}`)}" loading="lazy"></a>`).join('')}</div>` : ''}
     <p class="small">${esc(plot.frontage)}</p>
+    ${buildingLineHtml(project, plot)}
     ${isApt() ? `<div class="row" style="gap:.4rem;margin-bottom:.6rem">
       ${plot.tour ? `<button class="btn btn-sm" id="walkbtn">▶ Walk through it</button>` : ''}
       <button class="btn btn-ghost btn-sm" id="viewbtn">See the view from floor ${plot.floor}</button></div>` : ''}
