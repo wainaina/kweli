@@ -2,7 +2,9 @@
 // recorded in Kweli, and suspension when an invoice is left unpaid past its grace period.
 // Money is collected outside Kweli (the invoice says how); the super-admin marks an invoice paid.
 //
-//   trial ──(trial ends)──▶ invoice for the first month, due after the grace period ──▶ active
+//   pending (signed up; Clik hasn't verified the business) ──(Clik verifies)──▶ trial
+//   trial ──(day 90, or the first Clik deal whose deposit is held or confirmed)──▶ invoice for the first
+//   month, due after the grace period ──▶ active
 //   active ──(period ends)──▶ next month's invoice
 //   any open invoice past its due date ──▶ site suspended (reason: billing) ──(marked paid)──▶ active
 //   comp: never invoiced (Kweli's own demo companies)
@@ -18,6 +20,13 @@ const DAY = 86400000;
 const SYSTEM = { kind: 'system', name: 'billing' };
 
 export const plan = (id) => config.plans[id] || config.plans[config.default_plan];
+const TRIAL_DAYS = Number(config.trial_days) || 90;
+const TRIAL_PROJECTS = config.trial_projects ?? 1;
+/** For the sign-up page: the trial in plain words and the plans' prices. */
+export const offer = () => ({
+  trial: { days: TRIAL_DAYS, projects: TRIAL_PROJECTS, note: config.trial_note || '' }, currency: config.currency,
+  plans: Object.entries(config.plans).map(([id, p]) => ({ id, name: p.name, price_monthly: p.price_monthly, limits: p.limits })),
+});
 const addMonth = (d) => {
   const x = new Date(d);
   x.setUTCMonth(x.getUTCMonth() + 1);
@@ -28,7 +37,7 @@ const addMonth = (d) => {
 export async function usage(tenantId, q = db) {
   const row = await q.get(
     `SELECT (SELECT COUNT(*) FROM projects WHERE tenant_id = ?) AS projects,
-            (SELECT COUNT(*) FROM plots WHERE tenant_id = ?) AS listings,
+            (SELECT COUNT(*) FROM plots WHERE tenant_id = ? AND status IN ('available', 'held', 'reserved')) AS listings,
             (SELECT COUNT(*) FROM staff_users WHERE tenant_id = ?) AS staff,
             (SELECT COALESCE(SUM(bytes), 0) FROM media WHERE tenant_id = ?) AS media_bytes,
             (SELECT COUNT(*) FROM tenant_hosts WHERE tenant_id = ? AND kind = 'custom') AS custom_domains`,
@@ -37,7 +46,7 @@ export async function usage(tenantId, q = db) {
   return { ...row, media_mb: +(row.media_bytes / 1048576).toFixed(2) };
 }
 
-const WORDS = { projects: 'projects', listings: 'listings', staff: 'team members', media_mb: 'MB of photos and files', custom_domains: 'custom domains' };
+const WORDS = { projects: 'projects', listings: 'listings on offer', staff: 'team members', media_mb: 'MB of photos and files', custom_domains: 'custom domains' };
 
 /**
  * Throw a plain-words 402 if adding `adding` more of `what` would go over the plan.
@@ -46,20 +55,25 @@ const WORDS = { projects: 'projects', listings: 'listings', staff: 'team members
 export async function check(tenantId, what, adding = 1, q = db) {
   const t = await q.get('SELECT plan, billing_state FROM tenants WHERE id = ?', [tenantId]);
   if (!t || t.billing_state === 'comp') return;
-  const max = plan(t.plan).limits[what];
+  let max = plan(t.plan).limits[what];
+  // The free trial (and the time before Clik verifies the business) is for one project.
+  const trial = ['trial', 'pending'].includes(t.billing_state) && what === 'projects' && TRIAL_PROJECTS != null;
+  if (trial) max = max == null ? TRIAL_PROJECTS : Math.min(max, TRIAL_PROJECTS);
   if (max === null || max === undefined) return;
   const used = (await usage(tenantId, q))[what];
   if (used + adding > max) {
+    if (trial) throw new SalesError(`The free trial is for ${max} project${max === 1 ? '' : 's'}. Choose a plan in Settings → Plan to add more once the trial ends, or ask Kweli to start your plan now.`, 402);
     throw new SalesError(`Your ${plan(t.plan).name} plan allows ${max} ${WORDS[what]} (you have ${Math.round(used * 100) / 100}). Choose a bigger plan in Settings → Plan.`, 402);
   }
 }
 
 /** The owner's view: plan, trial, usage against limits, invoices and how to pay. */
 export async function summary(tenantId) {
-  const t = await db.get('SELECT id, plan, billing_state, trial_ends_at, status, suspended_reason FROM tenants WHERE id = ?', [tenantId]);
+  const t = await db.get('SELECT id, plan, billing_state, trial_ends_at, trial_started_at, trial_end_reason, kyb_verified, status, suspended_reason FROM tenants WHERE id = ?', [tenantId]);
   const invoices = await db.all('SELECT * FROM invoices WHERE tenant_id = ? ORDER BY period_start DESC LIMIT 24', [tenantId]);
   return {
     plan: t.plan, planName: plan(t.plan).name, state: t.billing_state, trialEndsAt: t.trial_ends_at, status: t.status, suspendedReason: t.suspended_reason,
+    verified: t.kyb_verified, trialStartedAt: t.trial_started_at, trialEndReason: t.trial_end_reason, trial: offer().trial,
     limits: plan(t.plan).limits, usage: await usage(tenantId), invoices, payTo: config.pay_to, currency: config.currency,
     plans: Object.entries(config.plans).map(([id, p]) => ({ id, name: p.name, price_monthly: p.price_monthly, limits: p.limits })),
   };
@@ -110,8 +124,7 @@ export async function run(now = new Date()) {
     try { await db.tx(async (q) => {
       if (t.billing_state === 'trial') {
         if (new Date(t.trial_ends_at) > now) return;
-        const inv = await issue(q, t, new Date(t.trial_ends_at), now);
-        await q.run("UPDATE tenants SET billing_state = 'active' WHERE id = ? AND billing_state = 'trial'", [t.id]);
+        const inv = await endTrial(q, t.id, 'trial_days', new Date(t.trial_ends_at), now);
         if (inv) out.invoiced.push(inv.number);
         return;
       }
@@ -139,6 +152,31 @@ export async function run(now = new Date()) {
     out.suspended.push(id);
   }
   return out;
+}
+
+/**
+ * End a trial (day 90, or the first sale on Clik): invoice the first month from `start` and go active.
+ * Runs inside the caller's transaction; does nothing unless the company is still on trial.
+ */
+export async function endTrial(q, tenantId, reason, start = new Date(), now = new Date()) {
+  const t = await q.get("UPDATE tenants SET billing_state = 'active', trial_end_reason = ?, trial_ends_at = LEAST(trial_ends_at, ?) WHERE id = ? AND billing_state = 'trial' RETURNING *",
+    [reason, start.toISOString(), tenantId]);
+  if (!t) return null;
+  const inv = await issue(q, t, start, now);
+  await audit.record({ tenantId, actor: SYSTEM, action: 'billing.trial_end', target: reason, detail: { invoice: inv?.number } }, q);
+  return inv;
+}
+
+/** Clik has verified the business (KYB): it may publish, and its free trial starts now (once). */
+export async function markVerified(tenantId, now = new Date()) {
+  const t = await db.get('UPDATE tenants SET kyb_verified = true WHERE id = ? AND NOT kyb_verified RETURNING billing_state', [tenantId]);
+  if (!t) return false;
+  if (t.billing_state === 'pending') {
+    await db.run("UPDATE tenants SET billing_state = 'trial', trial_started_at = ?, trial_ends_at = ?, trial_end_reason = '' WHERE id = ? AND billing_state = 'pending'",
+      [now.toISOString(), new Date(now.getTime() + TRIAL_DAYS * DAY).toISOString(), tenantId]);
+  }
+  await audit.record({ tenantId, actor: SYSTEM, action: 'billing.verified', target: tenantId, detail: { trial: t.billing_state === 'pending' } });
+  return true;
 }
 
 /** Record a payment made outside Kweli. Lifts a billing suspension once nothing is overdue. */
@@ -172,7 +210,7 @@ export async function setState(tenantId, { state, trialDays }, actor) {
   if (state === 'comp') await db.run("UPDATE tenants SET billing_state = 'comp' WHERE id = ?", [tenantId]);
   else if (state === 'trial') {
     const days = Math.min(Math.max(Number(trialDays) || config.trial_days, 1), 365);
-    await db.run("UPDATE tenants SET billing_state = 'trial', trial_ends_at = now() + make_interval(days => ?::int) WHERE id = ?", [days, tenantId]);
+    await db.run("UPDATE tenants SET billing_state = 'trial', trial_started_at = COALESCE(trial_started_at, now()), trial_end_reason = '', trial_ends_at = now() + make_interval(days => ?::int) WHERE id = ?", [days, tenantId]);
   } else if (state === 'active') await db.run("UPDATE tenants SET billing_state = 'active' WHERE id = ?", [tenantId]);
   else throw new SalesError('State must be trial, active or comp');
   await audit.record({ tenantId, actor, action: 'billing.state', target: state, detail: { trialDays } });

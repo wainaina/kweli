@@ -177,6 +177,8 @@ export async function syncListings(tenant, { all = true } = {}) {
   const plots = await db.all('SELECT * FROM plots WHERE tenant_id = ? ORDER BY project_id, number', [t]);
   const site = await siteOrigin(t);
   const live = /^clik_live_/.test(keyFor(tenant) || '');
+  // Listings go live on Clik only once Clik has verified the business (test keys work for setting up).
+  if (live && !(await db.get("SELECT 1 FROM tenants WHERE id = ? AND (kyb_verified OR billing_state = 'comp')", [t]))) return { not_verified: plots.length };
   const items = plots.map((p) => ({ plot: p, item: feedItem(p, projects.get(p.project_id), site, { live }) })).map((x) => ({ ...x, hash: hashOf(x.item) }));
   const due = all ? items : items.filter((x) => x.hash !== x.plot.clik_hash || x.plot.clik_sync !== 'synced');
   const counts = {};

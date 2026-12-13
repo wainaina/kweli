@@ -191,6 +191,9 @@ test('billing: trial, invoice, suspension for an overdue invoice, staff can stil
   assert.equal((await signUp('baraka-bill')).status, 200);
   const host = 'baraka-bill.localhost';
   const tok = await h.login(host, 'owner@baraka-bill.test', owner.password);
+  // Not on trial (and not billed) until Clik verifies the business.
+  assert.equal((await h.request(host, 'GET', '/api/admin/billing', { token: tok })).body.state, 'pending');
+  assert.equal(await billing.markVerified('baraka-bill'), true);
   let b = (await h.request(host, 'GET', '/api/admin/billing', { token: tok })).body;
   assert.equal(b.state, 'trial');
   assert.equal(b.plan, 'growth');

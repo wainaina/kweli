@@ -624,6 +624,14 @@ CREATE INDEX IF NOT EXISTS deals_tenant_stage ON deals (tenant_id, stage);
 CREATE INDEX IF NOT EXISTS payments_deal ON payments (tenant_id, deal_id);
 CREATE INDEX IF NOT EXISTS events_deal ON events (tenant_id, deal_id);
 CREATE INDEX IF NOT EXISTS visits_deal ON site_visits (tenant_id, deal_id);
+
+-- Licence trial (SC-6): free for one project until the first sale on Clik or 90 days, for companies Clik has
+-- verified (KYB). Companies that existed before this are counted as verified (added true, then the default
+-- turns false for new ones), so nobody is locked out. billing_state gains 'pending': signed up, not verified.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS kyb_verified BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE tenants ALTER COLUMN kyb_verified SET DEFAULT false;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS trial_started_at TIMESTAMPTZ;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS trial_end_reason TEXT NOT NULL DEFAULT '';   -- '' | trial_days | first_sale
 `;
 
 /** Open the database named by the environment and create the schema. */

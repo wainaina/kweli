@@ -389,7 +389,8 @@ export async function seed({ reset = false } = {}) {
       const t = spec.id;
       if (!(await q.get('SELECT 1 FROM tenants WHERE id = ?', [t]))) await createTenant(q, { id: t, name: spec.name, brand: cleanBrand(spec.brand()) });
       // Kweli's own demo companies are never invoiced (also for databases made before billing existed).
-      await q.run("UPDATE tenants SET billing_state = 'comp', plan = 'scale' WHERE id = ? AND billing_state = 'trial'", [t]);
+      await q.run("UPDATE tenants SET billing_state = 'comp', plan = 'scale' WHERE id = ? AND billing_state IN ('trial', 'pending')", [t]);
+      await q.run('UPDATE tenants SET kyb_verified = true WHERE id = ?', [t]);
       if (reset) for (const table of TENANT_TABLES) await q.run(`DELETE FROM ${table} WHERE tenant_id = ?`, [t]);
       const has = async (id) => q.get('SELECT 1 FROM projects WHERE tenant_id = ? AND id = ?', [t, id]);
       for (const p of spec.land) if (!(await has(p.id))) await insertLand(q, t, p);
