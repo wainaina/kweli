@@ -467,16 +467,21 @@ async function putModelPart(tenantId, c, uploadId, buf, range, type) {
   if (c.status === 'published') throw new SalesError('This model is published: take it back to review before replacing it');
   if (!Buffer.isBuffer(buf) || buf.length !== end - start + 1) throw new SalesError('The part is not the size its range says');
   // Every part carries the whole size: it must stay what the first part said, and under the limit.
-  if (total > models.GLB_MAX_BYTES) throw new SalesError(`A model can be up to ${models.GLB_MAX_BYTES / 1048576} MB: export with fewer details`);
+  // Every part carries the whole size: it must stay what the first part said, and under the limit for its format.
+  if (total > models.IFC_MAX_BYTES) throw new SalesError(`A model can be up to ${models.GLB_MAX_BYTES / 1048576} MB as .glb, ${models.IFC_MAX_BYTES / 1048576} MB as IFC`);
   const sizeFile = `${partFile(tenantId, c.id, uploadId)}.size`;
-  if (start > 0 && Number(await fs.promises.readFile(sizeFile, 'utf8').catch(() => NaN)) !== total) {
-    throw new SalesError('The parts of this upload disagree about its size: start the upload again');
-  }
-  if (start === 0) {
-    if (models.isIfc(buf)) throw new SalesError('IFC files can\'t be converted yet: export the model as .glb');
-    if (!models.isGlb(buf)) throw new SalesError('That isn\'t a .glb file. Export the model as binary glTF (.glb)');
+  let format;
+  if (start > 0) {
+    const said = await fs.promises.readFile(sizeFile, 'utf8').catch(() => '');
+    const [n, f] = said.split(' ');
+    if (Number(n) !== total) throw new SalesError('The parts of this upload disagree about its size: start the upload again');
+    format = f === 'ifc' ? 'ifc' : 'glb';
+  } else {
+    format = models.isIfc(buf) ? 'ifc' : 'glb';
+    if (format === 'glb' && !models.isGlb(buf)) throw new SalesError('That isn\'t a .glb or .ifc file. Export the model as binary glTF (.glb) or IFC');
+    if (format === 'glb' && total > models.GLB_MAX_BYTES) throw new SalesError(`A .glb model can be up to ${models.GLB_MAX_BYTES / 1048576} MB: export with fewer details`);
     // Big models wait as raw files: a few per company at a time, as for videos.
-    if (total > models.PUBLISHED_MAX_BYTES) {
+    if (format === 'ifc' || total > models.PUBLISHED_MAX_BYTES) {
       const open = (await db.get(`SELECT count(*)::int AS n FROM captures WHERE tenant_id = ? AND kind = 'model' AND id <> ?
         AND status IN ('queued', 'processing', 'failed') AND manifest LIKE '%"upload"%'`, [tenantId, c.id])).n;
       if (open >= MAX_OPEN_VIDEOS) throw new SalesError(`${open} models are waiting to be processed or failed: publish or archive some first`, 429);
@@ -488,13 +493,13 @@ async function putModelPart(tenantId, c, uploadId, buf, range, type) {
   const have = (await fs.promises.stat(file).catch(() => null))?.size || 0;
   if (start === 0 && have === 0) {
     await makeRoom(path.dirname(file));
-    await fs.promises.writeFile(sizeFile, String(total));
+    await fs.promises.writeFile(sizeFile, `${total} ${format}`);
   }
   if (start !== have) throw Object.assign(new SalesError(`Expected the part starting at byte ${have}`, 409), { received: have });
   await fs.promises.appendFile(file, buf);
   if (end + 1 < total) return { done: false, received: end + 1 };
   await fs.promises.rm(sizeFile, { force: true });
-  return finishModel(tenantId, c, file, total);
+  return format === 'ifc' ? finishIfc(tenantId, c, file, total) : finishModel(tenantId, c, file, total);
 }
 
 /**
@@ -539,6 +544,30 @@ async function finishModel(tenantId, c, file, total) {
   await db.run('UPDATE captures SET manifest = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [JSON.stringify(m), tenantId, c.id]);
   const job = await jobs.enqueue(tenantId, c.id, 'model');
   return { done: true, queued: true, job, bytes: total, nodes: m.nodes.length };
+}
+
+/**
+ * A whole IFC file arrived. It is kept privately (never published as it is: BIM files hold far more than
+ * buyers should see) until the worker has turned it into a model, and deleted when the model is published.
+ */
+async function finishIfc(tenantId, c, file, total) {
+  const st = await fs.promises.stat(file);
+  const fh = await fs.promises.open(file, 'r');
+  const head = Buffer.alloc(64);
+  await fh.read(head, 0, 64, 0);
+  await fh.close();
+  if (st.size !== total || !models.isIfc(head)) {
+    await fs.promises.rm(file, { force: true });
+    throw new SalesError(st.size !== total ? 'The upload came out the wrong size: try again' : "That file isn't an IFC file");
+  }
+  const raw = jobs.rawVideo(tenantId, c.id);
+  await fs.promises.mkdir(path.dirname(raw), { recursive: true });
+  await fs.promises.rename(file, raw);
+  const m = JSON.parse(c.manifest || '{}');
+  m.upload = { format: 'ifc', bytes: total, at: new Date().toISOString() };
+  await db.run('UPDATE captures SET manifest = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [JSON.stringify(m), tenantId, c.id]);
+  const job = await jobs.enqueue(tenantId, c.id, 'ifc');
+  return { done: true, queued: true, job, bytes: total, format: 'ifc' };
 }
 
 /** A whole video arrived: check it is one, keep it privately, queue the processing. */

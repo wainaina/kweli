@@ -52,8 +52,7 @@ test('upload: a small model is stored as it is; wrong files are refused', async 
   const made = await create();
   assert.equal(made.capture.kind, 'model');
   id = made.capture.id;
-  assert.match((await upload(MLI, sales, id, Buffer.from('ISO-10303-21;\nHEADER;'), 'application/octet-stream')).body.error, /IFC/);
-  assert.match((await upload(MLI, sales, id, Buffer.from('not a model at all, sorry'), 'application/octet-stream')).body.error, /isn't a \.glb/);
+  assert.match((await upload(MLI, sales, id, Buffer.from('not a model at all, sorry'), 'application/octet-stream')).body.error, /isn't a \.glb or \.ifc/);
   assert.match((await upload(MLI, sales, id, buildGlb([box('A', 0)]), 'image/jpeg')).body.error, /\.glb/);
   const names = plots.slice(0, 3).map((p, i) => `Flat ${p.number}`);
   const r = await upload(MLI, sales, id, buildGlb(names.map((n, i) => box(n, i * 8)).concat([box('Lobby', 40)])));
@@ -199,7 +198,7 @@ test('a part upload can\'t grow past the size its first part declared, or past t
   const head = glb.subarray(0, 100);
   assert.equal((await part(head, 0, glb.length)).status, 200);
   assert.match((await part(glb.subarray(100, 200), 100, glb.length * 1000)).body.error, /disagree/);
-  assert.match((await part(glb.subarray(100, 200), 100, models.GLB_MAX_BYTES + 1)).body.error, /up to/);
+  assert.match((await part(glb.subarray(100, 200), 100, models.IFC_MAX_BYTES + 1)).body.error, /up to/);
   const done = await part(glb.subarray(100), 100, glb.length);
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.equal(done.body.done, true);

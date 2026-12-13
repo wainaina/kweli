@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { makeScan, tools, missingTools, ScanError } from './pipeline.mjs';
+import { convertIfc, ifcLibs } from './ifc.mjs';
 import { modelLibs, optimizeModel } from './models.mjs';
 
 const BASE = String(process.env.KWELI_URL || '').replace(/\/$/, '');
@@ -119,11 +120,20 @@ async function runJob(job) {
     await report(job.kind === 'splat' ? 'frames' : 'optimize', 0, true);
     await download(job, video);
     const t0 = Date.now();
-    if (job.kind === 'model') {
-      // An architect's model: optimize it (the input is a .glb).
-      const input = path.join(dir, 'input.glb');
-      fs.renameSync(video, input);
-      const r = await optimizeModel({ input, work: dir, stage: (s, f) => { current = [s, f || 0]; report(s, f || 0); } });
+    if (job.kind === 'model' || job.kind === 'ifc') {
+      // An architect's model: an IFC file is converted first; then it is optimized like any .glb.
+      const stage = (s, f) => { current = [s, f || 0]; report(s, f || 0); };
+      let input = path.join(dir, 'input.glb');
+      let converted = null;
+      if (job.kind === 'ifc') {
+        const ifc = path.join(dir, 'input.ifc');
+        fs.renameSync(video, ifc);
+        converted = await convertIfc({ input: ifc, output: input, stage });
+        fs.rmSync(ifc, { force: true });
+        log(`job ${job.id}: IFC converted: ${converted.parts} parts, ${converted.spaces} rooms, ${converted.triangles} triangles`);
+      } else fs.renameSync(video, input);
+      const r = await optimizeModel({ input, work: dir, stage });
+      if (converted) r.stats = { ...r.stats, ifcParts: converted.parts, ifcSpaces: converted.spaces, ifcTriangles: converted.triangles };
       current = ['upload', 0];
       await report('upload', 0, true);
       await upload(job, 'model.glb', r.model);
@@ -164,9 +174,10 @@ async function runJob(job) {
 const t = tools();
 const missing = missingTools(t);
 const canModels = Boolean(await modelLibs());
-// What this computer can do: 3D scans (all the scan tools), models (the packages in worker/package.json).
-const kinds = [...(missing.length ? [] : ['splat']), ...(canModels ? ['model'] : [])];
-const info = { os: `${os.platform()} ${os.arch()}`, cpus: os.cpus().length, memGb: Math.round(os.totalmem() / 1073741824), tools: { ...Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Boolean(v)])), models: canModels }, kinds };
+const canIfc = canModels && Boolean(await ifcLibs());
+// What this computer can do: 3D scans (all the scan tools), models and IFC (the packages in worker/package.json).
+const kinds = [...(missing.length ? [] : ['splat']), ...(canModels ? ['model'] : []), ...(canIfc ? ['ifc'] : [])];
+const info = { os: `${os.platform()} ${os.arch()}`, cpus: os.cpus().length, memGb: Math.round(os.totalmem() / 1073741824), tools: { ...Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Boolean(v)])), models: canModels, ifc: canIfc }, kinds };
 if (!kinds.length) {
   console.error(`Missing tools: ${missing.join(', ')}, and the model packages (cd worker && npm install). See worker/README.md.`);
   process.exit(2);

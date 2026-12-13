@@ -585,15 +585,17 @@ const UNIT_WORDS = { m: 'metres', cm: 'centimetres', mm: 'millimetres', in: 'inc
 function modelCard() {
   const c = cur.capture, m = cur.manifest, j = cur.job;
   const drop = locked() ? '' : `<label class="cap-drop" id="cap-mdrop">
-      <input type="file" id="cap-model" accept=".glb,model/gltf-binary" hidden>
-      <b>${m.file ? 'Upload a new version of the model' : 'Add the model'}</b><span class="small muted">A single .glb file, up to 150 MB</span>
-    </label><div id="cap-mup" style="margin-top:.5rem"></div>`;
+      <input type="file" id="cap-model" accept=".glb,.ifc,model/gltf-binary" hidden>
+      <b>${m.file ? 'Upload a new version of the model' : 'Add the model'}</b><span class="small muted">A single .glb file up to 150 MB, or an IFC file up to 300 MB</span>
+    </label><div id="cap-mup" style="margin-top:.5rem"></div>
+    <p class="xs muted" style="margin:.4rem 0 0">An IFC file is kept privately while it is turned into a model, and deleted when the model is published. Rooms (IfcSpace) come out named as in the file, ready to map to units.</p>`;
   if (c.status === 'uploading') return `<div class="card"><h3 style="margin-top:0">The model</h3>${drop}</div>`;
   if (c.status === 'queued' || c.status === 'processing') {
-    return `<div class="card"><h3 style="margin-top:0">${c.status === 'queued' ? 'Waiting for the processing computer' : 'Making the model smaller for phones'}</h3>
+    const ifc = m.upload?.format === 'ifc';
+    return `<div class="card"><h3 style="margin-top:0">${c.status === 'queued' ? 'Waiting for the processing computer' : ifc ? (j?.stage === 'convert' ? 'Turning the IFC file into a 3D model' : 'Making the model smaller for phones') : 'Making the model smaller for phones'}</h3>
       ${j && !j.workersOnline && c.status === 'queued' ? '<div class="alert alert-info small">No processing computer is on right now. It starts as soon as one is; you can leave this page.</div>' : ''}
       <div class="progress" style="margin:.8rem 0"><div style="width:${Math.round((j?.progress || 0) * 100)}%"></div></div>
-      <p class="small muted" style="margin-bottom:0">Usually a few minutes.</p></div>`;
+      <p class="small muted" style="margin-bottom:0">Usually a few minutes${ifc ? '; a big IFC file can take half an hour' : ''}.</p></div>`;
   }
   if (c.status === 'failed') {
     return `<div class="card"><h3 style="margin-top:0">The model didn't work</h3>
@@ -712,13 +714,14 @@ async function uploadModel(file) {
   const s = box.querySelector('[data-s]'), bar = box.querySelector('.progress > div');
   try {
     if (/\.gltf$/i.test(file.name)) throw new Error('is a .gltf with separate files: export as a single .glb');
-    if (/\.ifc$/i.test(file.name)) throw new Error('is an IFC file: export the model as .glb');
-    const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
-    if (String.fromCharCode(...head) !== 'glTF') throw new Error('isn\'t a .glb file');
-    if (file.size > 150 * 1048576) throw new Error('is over 150 MB: export with fewer details');
+    const head = new TextDecoder('latin1').decode(await file.slice(0, 64).arrayBuffer());
+    const ifc = /^\s*ISO-10303-21;/.test(head);
+    if (!ifc && !head.startsWith('glTF')) throw new Error('isn\'t a .glb or IFC file');
+    if (!ifc && file.size > 150 * 1048576) throw new Error('is over 150 MB: export with fewer details');
+    if (ifc && file.size > 300 * 1048576) throw new Error('is over 300 MB: export only the buildings buyers need to see');
     s.textContent = `Uploading ${(file.size / 1048576).toFixed(1)} MB`;
-    const out = await sendInParts(cur.capture.id, file, (p) => (bar.style.width = `${Math.round(p * 100)}%`), 'model/gltf-binary');
-    toast(out.queued ? 'Model uploaded: it is being made smaller for phones' : `Model uploaded: ${out.nodes} named part${out.nodes === 1 ? '' : 's'}`);
+    const out = await sendInParts(cur.capture.id, file, (p) => (bar.style.width = `${Math.round(p * 100)}%`), ifc ? 'application/x-step' : 'model/gltf-binary');
+    toast(out.format === 'ifc' ? 'IFC file uploaded: it is being turned into a 3D model' : out.queued ? 'Model uploaded: it is being made smaller for phones' : `Model uploaded: ${out.nodes} named part${out.nodes === 1 ? '' : 's'}`);
     cur = await call(`/api/admin/captures/${cur.capture.id}`);
     drawEditor(true);
   } catch (e) {
