@@ -1,6 +1,6 @@
 # Plan: single listings, imported 3D models, gated tours and roads
 
-Status: 2026-12-13. **A plan only; nothing here is built yet.** It is written against `main` at
+Status: 2026-12-13. **Being built slice by slice on stacked branches, with every default below taken** (see "Decisions taken"). It is written against `main` at
 10e8288. Every "today" below was checked in that code.
 
 The four asks, in the user's words: define roads from the tool, make a single listing of a house,
@@ -621,3 +621,21 @@ sign-ins cost about KES 800 (about $6). Sign in with Clik costs Kweli nothing.
 11. **Plan limits for single listings:** should a one-unit project count toward the plan's
     *projects* limit? *Default: no. It counts as one listing only, so agents are billed by
     listings.*
+
+## Decisions taken
+
+The user said to build everything without stopping, so the recommended default was taken for each
+decision above. Each can be changed later.
+
+- **1, 2, 10, 11:** as recommended.
+- **3:** the gate setting is `tourGate`, and it is `off` for every company until an owner turns it
+  on.
+- **4:** both sign-in methods. The SMS code uses the existing message providers. Until
+  `KWELI_MESSAGES_LIVE` is set, those are simulated.
+- **5:** as recommended.
+- **6:** the code supports signed private links on the local store and on S3/R2. No bucket was
+  created.
+- **7:** the worker.
+- **8:** as recommended.
+- **9: roads.** Building road names, a road reserve that plots must keep out of, and the site
+  entrance. Road edits after setup (a) are built underneath them. Curved roads (d) are left out.
