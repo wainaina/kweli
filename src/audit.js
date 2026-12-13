@@ -19,13 +19,16 @@ export function actorOf(req) {
   return { kind: 'public', name: '' };
 }
 
-/** Record one action. q may be a transaction. Never throws: a failed audit write is logged, not fatal. */
+/** Record one action. q may be a transaction. Outside one it never throws (a failed audit write is logged,
+ *  not fatal). Inside one it throws: Postgres has already aborted the transaction, and swallowing the error
+ *  would let the caller believe a rolled-back change was saved. */
 export async function record({ tenantId = null, actor = { kind: 'system', name: '' }, action, target = '', detail = {}, ip = '' }, q = db) {
   try {
     await q.run('INSERT INTO audit_log (tenant_id, actor_kind, actor, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?, ?)',
       [tenantId, actor.kind, String(actor.name || '').slice(0, 200), action, String(target).slice(0, 200), JSON.stringify(clean(detail)), String(ip || '').slice(0, 64)]);
   } catch (e) {
     console.error('[audit]', action, e.message);
+    if (q !== db) throw e;
   }
 }
 

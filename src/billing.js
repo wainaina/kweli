@@ -218,7 +218,7 @@ export async function setState(tenantId, { state, trialDays }, actor) {
   if (state === 'comp') await db.run("UPDATE tenants SET billing_state = 'comp' WHERE id = ?", [tenantId]);
   else if (state === 'trial') {
     const days = Math.min(Math.max(Number(trialDays) || config.trial_days, 1), 365);
-    await db.run("UPDATE tenants SET billing_state = 'trial', trial_started_at = COALESCE(trial_started_at, now()), trial_end_reason = '', trial_ends_at = now() + make_interval(days => ?::int) WHERE id = ?", [days, tenantId]);
+    await db.run("UPDATE tenants SET billing_state = 'trial', trial_started_at = CASE WHEN billing_state = 'trial' THEN trial_started_at ELSE COALESCE(trial_started_at, now()) END, trial_end_reason = '', trial_ends_at = now() + make_interval(days => ?::int) WHERE id = ?", [days, tenantId]);
   } else if (state === 'active') await db.run("UPDATE tenants SET billing_state = 'active' WHERE id = ?", [tenantId]);
   else throw new SalesError('State must be trial, active or comp');
   await audit.record({ tenantId, actor, action: 'billing.state', target: state, detail: { trialDays } });

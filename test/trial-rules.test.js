@@ -125,3 +125,9 @@ test('trials started before these rules keep the plan\'s project limit and run t
   await billing.check('trial-key', 'projects', 1);   // a second project: within Growth's limit
   assert.equal(await h.db.tx((q) => billing.endTrial(q, 'trial-key', 'first_sale')), null, 'a first sale does not end an old trial');
 });
+
+test('extending an old trial keeps it old (no project cap, a sale does not end it)', async () => {
+  await h.db.run("UPDATE tenants SET billing_state = 'trial', kyb_verified = true, trial_started_at = NULL WHERE id = 'trial-key'");
+  await billing.setState('trial-key', { state: 'trial', trialDays: 30 }, { kind: 'super', name: 'super-admin' });
+  assert.equal((await state('trial-key')).trial_started_at, null);
+});
