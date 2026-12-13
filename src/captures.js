@@ -11,6 +11,11 @@
 //
 // Phase 3, 3D scans: staff upload a phone video the same way; it is kept privately and a processing
 // job is queued (capture-jobs.js). status: uploading -> queued -> processing -> ready_for_review | failed.
+//
+// 3D models (kind "model", models.js): staff upload an architect's .glb. One that is small enough is checked
+// and stored as it is; a bigger one is kept privately and the worker optimizes it (job "model"). Staff then
+// place it on the map and may map its parts to units; publishing it shows it on the project's map
+// (projects.model) and lets buyers walk through it.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,8 +24,10 @@ import { SalesError } from './sales.js';
 import * as media from './media.js';
 import * as jobs from './capture-jobs.js';
 import * as billing from './billing.js';
+import * as models from './models.js';
 
-export const KINDS = ['pano', 'splat', 'drone_site'];
+export const KINDS = ['pano', 'splat', 'model', 'drone_site'];
+const MODEL_TYPES = new Set(['model/gltf-binary', 'application/octet-stream', 'application/x-step', 'application/ifc', 'application/x-ifc']);
 export const PANO_MAX_BYTES = 25 * 1024 * 1024;
 export const PART_MAX_BYTES = 4 * 1024 * 1024;
 export const VIDEO_MAX_BYTES = 3 * 1024 * 1024 * 1024;   // a phone video of a home: 1 to 4 minutes
@@ -111,7 +118,7 @@ export async function get(tenantId, id) {
   const units = await db.all(`SELECT id, number, unit_type, floor, status, tour FROM plots WHERE tenant_id = ? ${c.project_id ? 'AND project_id = ?' : ''} ORDER BY floor NULLS FIRST, number`,
     c.project_id ? [tenantId, c.project_id] : [tenantId]);
   return { capture: shape(c, used[c.id] || []), manifest: media.signRefs(manifestOf(c), { tenantId }), units: c.project_id ? units : [],
-    job: c.kind === 'splat' && c.source !== 'builtin' ? await jobs.latest(tenantId, c.id) : null };
+    job: (c.kind === 'splat' || c.kind === 'model') && c.source !== 'builtin' ? await jobs.latest(tenantId, c.id) : null };
 }
 
 /** What tour.html plays. Uploaded captures are put together here from the record. */
@@ -120,8 +127,8 @@ function manifestOf(c) {
   if (c.source === 'builtin') return m;
   return {
     ...m, id: c.id, kind: c.kind, title: c.title || 'Walk-through', scope: c.scope,
-    capture: c.kind === 'pano' ? 'Real 360° photographs, not a computer rendering' : 'Real 3D capture',
-    credit: c.captured_by ? `${c.kind === 'pano' ? 'Photos' : 'Filmed by'}: ${c.captured_by}${c.captured_on ? `, ${new Date(c.captured_on).toISOString().slice(0, 10)}` : ''}` : '',
+    capture: c.kind === 'pano' ? 'Real 360° photographs, not a computer rendering' : c.kind === 'model' ? 'The architect\'s 3D model: how it is designed, not a photograph' : 'Real 3D capture',
+    credit: c.captured_by ? `${c.kind === 'pano' ? 'Photos' : c.kind === 'model' ? 'Model' : 'Filmed by'}: ${c.captured_by}${c.captured_on ? `, ${new Date(c.captured_on).toISOString().slice(0, 10)}` : ''}` : '',
   };
 }
 
@@ -154,6 +161,11 @@ export function previewOf(m, gate) {
     const first = m.rooms?.[0];
     return { ...base, rooms: first ? [{ ...first, hotspots: [] }] : [], locked: locked(names.slice(1)) };
   }
+  if (m.kind === 'model') {
+    // The light copy if the worker made one; else no model until they sign in (the map keeps its blocks).
+    const { file, lod, lodTree, tree, fileBytes, upload, nodes, stations, ...view } = m;
+    return { ...view, ...base, ...(lod && { file: lod, tree: lodTree || null }), stations: (stations || []).slice(0, 1), locked: locked(names.slice(1)) };
+  }
   if (m.kind === 'splat') {
     const { file, lite, scanBytes, liteBytes, stations, ...view } = m;
     return { ...view, ...base, ...(lite && { file: lite }), stations: (stations || []).slice(0, 1), locked: locked(names.slice(1)) };
@@ -169,7 +181,7 @@ export async function forBuyer(tenant, id, { signedIn = false } = {}) {
   const m = manifestOf(await publishedRow(tenant.id, id));
   const gate = GATES.includes(tenant.tour_gate) ? tenant.tour_gate : 'off';
   if (gate === 'off' || signedIn) {
-    const { lite, liteBytes, ...rest } = m;
+    const { lite, liteBytes, lod, lodTree, upload, nodes, ...rest } = m;
     return media.signRefs({ ...rest, full: true, gate }, { tenantId: tenant.id });
   }
   return media.signRefs(previewOf(m, gate), { tenantId: tenant.id });
@@ -186,7 +198,7 @@ async function projectOf(tenantId, projectId) {
 
 export async function create(tenantId, body, actor) {
   const kind = text(body?.kind, 20) || 'pano';
-  if (kind !== 'pano' && kind !== 'splat') throw new SalesError('Drone captures are not open yet: start with 360° photos or a 3D scan');
+  if (!['pano', 'splat', 'model'].includes(kind)) throw new SalesError('Drone captures are not open yet: start with 360° photos, a 3D scan or a 3D model');
   const title = text(body?.title, 120);
   if (!title) throw new SalesError('Give the walk-through a name, for example "3-bedroom show flat"');
   const id = 'cap_' + crypto.randomBytes(8).toString('hex');
@@ -249,10 +261,30 @@ export async function update(tenantId, id, body) {
     const used = await usage(tenantId, [c.id]);
     if (used[c.id]?.length) throw new SalesError('Take it off its listings before moving it to another project');
     set.project_id = await projectOf(tenantId, body.projectId);
+    if (c.kind === 'model' && set.project_id !== c.project_id) {
+      // Its position and units belong to the old project.
+      if (c.status === 'published') throw new SalesError('Take the model back to review before moving it to another project');
+      delete m.placement;
+      delete m.parts;
+      set.manifest = JSON.stringify(m);
+    }
   }
   if (body?.stations !== undefined) {
     if (c.kind !== 'splat' || !m.file) throw new SalesError('Spots can be set once the 3D scan is ready');
     Object.assign(m, jobs.checkScanManifest({ ...m, stations: body.stations }, { forStaff: true }));
+    set.manifest = JSON.stringify(m);
+  }
+  if (c.kind === 'model' && (body?.placement !== undefined || body?.parts !== undefined || body?.modelStations !== undefined)) {
+    const projectId = set.project_id ?? c.project_id;
+    if (!projectId) throw new SalesError('Pick the project the model belongs to first');
+    if (!m.file && body?.placement !== undefined) throw new SalesError('Wait for the model to be ready');
+    const project = await db.get('SELECT center_lat, center_lon, elevation FROM projects WHERE tenant_id = ? AND id = ?', [tenantId, projectId]);
+    if (body.placement !== undefined) m.placement = models.checkPlacement(body.placement, project);
+    if (body.parts !== undefined) {
+      const plots = (await db.all('SELECT id FROM plots WHERE tenant_id = ? AND project_id = ?', [tenantId, projectId])).map((x) => x.id);
+      m.parts = models.checkParts(body.parts, m.nodes, plots);
+    }
+    if (body.modelStations !== undefined) m.stations = models.checkStations(body.modelStations);
     set.manifest = JSON.stringify(m);
   }
   if (body?.rooms !== undefined) {
@@ -277,14 +309,26 @@ export async function publish(tenantId, id, body, actor) {
   const m = JSON.parse(c.manifest || '{}');
   if (c.kind === 'pano' && !m.rooms?.length) throw new SalesError('Add at least one 360° photo first');
   if (c.kind === 'splat' && (!m.file || !['ready_for_review', 'published'].includes(c.status))) throw new SalesError('Wait for the 3D scan to be ready');
+  if (c.kind === 'model') {
+    if (!m.file || !['ready_for_review', 'published'].includes(c.status)) throw new SalesError('Wait for the model to be ready');
+    if (!c.project_id) throw new SalesError('Pick the project the model belongs to first');
+    if (!m.placement) throw new SalesError('Place the model on the map first');
+  }
   if (body?.noFacesOrPlates !== true) throw new SalesError('Confirm that no faces or number plates can be seen');
   if (body?.occupantsAgreed !== true) throw new SalesError('Confirm that anyone living there agreed to the photos (or that it is empty)');
   const checks = { noFacesOrPlates: true, occupantsAgreed: true, by: text(actor, 200), at: new Date().toISOString() };
   if (c.kind === 'splat') delete m.video;
   await db.run("UPDATE captures SET status = 'published', checks = ?, manifest = ?, published_at = now(), published_by = ?, updated_at = now() WHERE tenant_id = ? AND id = ?",
     [JSON.stringify(checks), JSON.stringify(m), text(actor, 200), tenantId, c.id]);
-  // The scan is what buyers see; the raw video isn't needed any more.
-  if (c.kind === 'splat') await fs.promises.rm(jobs.rawVideo(tenantId, c.id), { force: true });
+  // The scan or model is what buyers see; the raw upload isn't needed any more.
+  if (c.kind === 'splat' || c.kind === 'model') await fs.promises.rm(jobs.rawVideo(tenantId, c.id), { force: true });
+  // A project shows one model at a time: the newest published.
+  if (c.kind === 'model') {
+    await db.run('UPDATE projects SET model = ? WHERE tenant_id = ? AND id = ?', [c.id, tenantId, c.project_id]);
+    // The model it replaces goes back to review, so staff see which one buyers get.
+    await db.run(`UPDATE captures SET status = 'ready_for_review', updated_at = now()
+      WHERE tenant_id = ? AND kind = 'model' AND project_id = ? AND id <> ? AND status = 'published'`, [tenantId, c.project_id, c.id]);
+  }
   return get(tenantId, c.id);
 }
 
@@ -295,6 +339,7 @@ export async function unpublish(tenantId, id) {
   const used = (await usage(tenantId, [c.id]))[c.id] || [];
   if (used.length) throw new SalesError(`${used.length} listing${used.length > 1 ? 's show' : ' shows'} it: take it off ${used.length > 1 ? 'them' : 'it'} first`);
   await db.run("UPDATE captures SET status = 'ready_for_review', updated_at = now() WHERE tenant_id = ? AND id = ? AND status = 'published'", [tenantId, c.id]);
+  await db.run("UPDATE projects SET model = '' WHERE tenant_id = ? AND model = ?", [tenantId, c.id]);
   return get(tenantId, c.id);
 }
 
@@ -305,6 +350,7 @@ export async function archive(tenantId, id) {
   if (used.length) throw new SalesError('Take it off its listings first');
   await jobs.cancelOpen(tenantId, c.id);
   await db.run("UPDATE captures SET status = 'archived', updated_at = now() WHERE tenant_id = ? AND id = ?", [tenantId, c.id]);
+  await db.run("UPDATE projects SET model = '' WHERE tenant_id = ? AND model = ?", [tenantId, c.id]);
   await fs.promises.rm(jobs.rawVideo(tenantId, c.id), { force: true });
   return { ok: true };
 }
@@ -313,10 +359,10 @@ export async function archive(tenantId, id) {
 export async function retry(tenantId, id) {
   const c = await row(tenantId, id);
   editable(c);
-  if (c.kind !== 'splat') throw new SalesError('Only 3D scans are processed');
+  if (c.kind !== 'splat' && c.kind !== 'model') throw new SalesError('Only 3D scans and models are processed');
   if (c.status !== 'failed') throw new SalesError(['queued', 'processing'].includes(c.status) ? 'It is already being processed' : 'There is nothing to try again');
-  if (!fs.existsSync(jobs.rawVideo(tenantId, c.id))) throw new SalesError('Upload the video again');
-  await jobs.enqueue(tenantId, c.id, 'splat');
+  if (!fs.existsSync(jobs.rawVideo(tenantId, c.id))) throw new SalesError(c.kind === 'model' ? 'Upload the model again' : 'Upload the video again');
+  await jobs.enqueue(tenantId, c.id, c.kind === 'model' ? (JSON.parse(c.manifest || '{}').upload?.format === 'ifc' ? 'ifc' : 'model') : 'splat');
   return get(tenantId, c.id);
 }
 
@@ -372,7 +418,9 @@ export async function putPart(tenantId, captureId, uploadId, buf, range, content
   editable(c);
   const type = String(contentType || '').split(';')[0].trim().toLowerCase();
   const video = c.kind === 'splat';
-  if (c.kind !== 'pano' && !video) throw new SalesError('This kind of walk-through is set up by Kweli for now');
+  const model = c.kind === 'model';
+  if (c.kind !== 'pano' && !video && !model) throw new SalesError('This kind of walk-through is set up by Kweli for now');
+  if (model) return putModelPart(tenantId, c, uploadId, buf, range, type);
   if (video && !VIDEO_TYPES[type]) throw new SalesError('Upload the video as MP4 or MOV, straight from the phone');
   if (!video && type !== 'image/jpeg') throw new SalesError('Upload 360° photos as JPEG');
   const { start, end, total } = range || {};
@@ -408,6 +456,89 @@ export async function putPart(tenantId, captureId, uploadId, buf, range, content
   // With private tours on, room photos are kept private (the first room of a gated tour is signed for anyone).
   const stored = await media.put(tenantId, whole, 'image/jpeg', actor, { maxBytes: PANO_MAX_BYTES, private: media.privateTours() });
   return { done: true, url: media.signedUrl(stored.url, { tenantId }), key: stored.key, width: size.width, height: size.height };
+}
+
+/** A 3D model arrives in parts like a video; the first part says whether it is a .glb (or an IFC). */
+async function putModelPart(tenantId, c, uploadId, buf, range, type) {
+  if (!MODEL_TYPES.has(type)) throw new SalesError('Upload the model as a .glb file');
+  const { start, end, total } = range || {};
+  if (![start, end, total].every(Number.isInteger) || start < 0 || end < start || end >= total) throw new SalesError('Send a Content-Range header: bytes start-end/total');
+  if (['queued', 'processing'].includes(c.status) && start === 0) throw new SalesError('This model is being processed: wait for it, or archive it and start again');
+  if (c.status === 'published') throw new SalesError('This model is published: take it back to review before replacing it');
+  if (!Buffer.isBuffer(buf) || buf.length !== end - start + 1) throw new SalesError('The part is not the size its range says');
+  // Every part carries the whole size: it must stay what the first part said, and under the limit.
+  if (total > models.GLB_MAX_BYTES) throw new SalesError(`A model can be up to ${models.GLB_MAX_BYTES / 1048576} MB: export with fewer details`);
+  const sizeFile = `${partFile(tenantId, c.id, uploadId)}.size`;
+  if (start > 0 && Number(await fs.promises.readFile(sizeFile, 'utf8').catch(() => NaN)) !== total) {
+    throw new SalesError('The parts of this upload disagree about its size: start the upload again');
+  }
+  if (start === 0) {
+    if (models.isIfc(buf)) throw new SalesError('IFC files can\'t be converted yet: export the model as .glb');
+    if (!models.isGlb(buf)) throw new SalesError('That isn\'t a .glb file. Export the model as binary glTF (.glb)');
+    // Big models wait as raw files: a few per company at a time, as for videos.
+    if (total > models.PUBLISHED_MAX_BYTES) {
+      const open = (await db.get(`SELECT count(*)::int AS n FROM captures WHERE tenant_id = ? AND kind = 'model' AND id <> ?
+        AND status IN ('queued', 'processing', 'failed') AND manifest LIKE '%"upload"%'`, [tenantId, c.id])).n;
+      if (open >= MAX_OPEN_VIDEOS) throw new SalesError(`${open} models are waiting to be processed or failed: publish or archive some first`, 429);
+    }
+    await billing.check(tenantId, 'media_mb', total / 1048576);
+  }
+  const file = partFile(tenantId, c.id, uploadId);
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  const have = (await fs.promises.stat(file).catch(() => null))?.size || 0;
+  if (start === 0 && have === 0) {
+    await makeRoom(path.dirname(file));
+    await fs.promises.writeFile(sizeFile, String(total));
+  }
+  if (start !== have) throw Object.assign(new SalesError(`Expected the part starting at byte ${have}`, 409), { received: have });
+  await fs.promises.appendFile(file, buf);
+  if (end + 1 < total) return { done: false, received: end + 1 };
+  await fs.promises.rm(sizeFile, { force: true });
+  return finishModel(tenantId, c, file, total);
+}
+
+/**
+ * A whole model arrived. Small enough: checked and stored as it is (private when private tours are on).
+ * Too big for buyers' phones: checked, kept privately, and the worker optimizes it.
+ */
+async function finishModel(tenantId, c, file, total) {
+  const whole = await fs.promises.readFile(file);
+  if (whole.length !== total) {
+    await fs.promises.rm(file, { force: true });
+    throw new SalesError('The upload came out the wrong size: try again');
+  }
+  let checked;
+  try {
+    checked = models.checkGlb(whole);
+  } catch (e) {
+    await fs.promises.rm(file, { force: true });
+    throw e;
+  }
+  const m = JSON.parse(c.manifest || '{}');
+  // A new version keeps the mappings of parts that still have the same names; its position and spots stay.
+  const kept = Object.entries(m.parts || {}).filter(([n]) => checked.nodes.includes(n));
+  if (kept.length) m.parts = Object.fromEntries(kept);
+  else delete m.parts;
+  m.nodes = checked.nodes;
+  m.tree = checked.tree;
+  delete m.lodTree;
+  const old = [m.file, m.lod];
+  m.upload = { format: 'glb', bytes: total, at: new Date().toISOString() };
+  if (total <= models.PUBLISHED_MAX_BYTES) {
+    await fs.promises.rm(file, { force: true });
+    const stored = await media.put(tenantId, whole, 'model/gltf-binary', 'upload', { maxBytes: models.PUBLISHED_MAX_BYTES, private: media.privateTours() });
+    Object.assign(m, { file: stored.url, fileBytes: total });
+    delete m.lod;
+    await db.run("UPDATE captures SET manifest = ?, status = 'ready_for_review', updated_at = now() WHERE tenant_id = ? AND id = ?", [JSON.stringify(m), tenantId, c.id]);
+    for (const u of old) if (u && u !== stored.url) await media.removeByUrl(tenantId, u);
+    return { done: true, queued: false, nodes: m.nodes.length };
+  }
+  const raw = jobs.rawVideo(tenantId, c.id);
+  await fs.promises.mkdir(path.dirname(raw), { recursive: true });
+  await fs.promises.rename(file, raw);
+  await db.run('UPDATE captures SET manifest = ?, updated_at = now() WHERE tenant_id = ? AND id = ?', [JSON.stringify(m), tenantId, c.id]);
+  const job = await jobs.enqueue(tenantId, c.id, 'model');
+  return { done: true, queued: true, job, bytes: total, nodes: m.nodes.length };
 }
 
 /** A whole video arrived: check it is one, keep it privately, queue the processing. */

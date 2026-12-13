@@ -626,6 +626,8 @@ ALTER TABLE projects ADD COLUMN IF NOT EXISTS agent_id BIGINT;                  
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS seller TEXT NOT NULL DEFAULT '{}';     -- JSON, private: { name, phone, agreement } of the owner selling through the agency
 -- A unit's own photos: JSON [{ url, caption }], the company's own media only, up to 20. Shown on its page and sent to Clik.
 ALTER TABLE plots ADD COLUMN IF NOT EXISTS photos TEXT NOT NULL DEFAULT '[]';
+-- The project's published 3D model (a capture of kind "model"), shown on its map instead of the drawn blocks.
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT '';
 
 -- Tours: a free preview, and the full tour after a quick sign-in (per company: off | full | all; off until an owner turns it on).
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS tour_gate TEXT NOT NULL DEFAULT 'off';

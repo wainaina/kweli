@@ -17,7 +17,7 @@ import * as billing from './billing.js';
 
 export const MAX_BYTES = 5 * 1024 * 1024;
 // application/x-sog: a compressed 3D scan (a zip of WebP textures), made by the capture workers, never uploaded by staff directly.
-const TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'application/x-sog': 'sog' };
+const TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'application/x-sog': 'sog', 'model/gltf-binary': 'glb' };
 export const CONTENT_TYPE = Object.fromEntries(Object.entries(TYPES).map(([t, e]) => [e, t]));
 
 export const store = () => (process.env.MEDIA_STORE === 's3' ? 's3' : 'local');
@@ -31,6 +31,7 @@ export function sniff(buf, claimed) {
     'image/jpeg': head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff,
     'image/webp': head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP',
     'application/x-sog': head.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])),
+    'model/gltf-binary': head.subarray(0, 4).toString('latin1') === 'glTF',
     'image/svg+xml': /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i.test(buf.subarray(0, 2048).toString('utf8')),
   };
   return Boolean(is[claimed]);
@@ -85,6 +86,8 @@ export async function put(tenantId, buf, contentType, createdBy = '', { maxBytes
   contentType = String(contentType || '').split(';')[0].trim().toLowerCase();
   const ext = TYPES[contentType];
   if (!ext) throw new SalesError('Upload a PNG, JPEG, WebP or SVG image');
+  // Logos and photos come through the media library; scans and models only through their own checked uploads.
+  if ((ext === 'glb' || ext === 'sog') && maxBytes === MAX_BYTES) throw new SalesError('Upload a PNG, JPEG, WebP or SVG image');
   if (!Buffer.isBuffer(buf) || !buf.length) throw new SalesError('The file is empty');
   if (buf.length > maxBytes) throw new SalesError(`Files can be up to ${Math.round(maxBytes / 1048576)} MB`);
   if (!sniff(buf, contentType)) throw new SalesError("That file isn't the image type it says it is");
@@ -120,6 +123,12 @@ export async function remove(tenantId, key) {
   return { ok: true };
 }
 
+/** Delete a stored file by its address or private ref, if it is one of this company's (a file replaced by a new one). */
+export async function removeByUrl(tenantId, url) {
+  const row = url && await db.get('SELECT key FROM media WHERE tenant_id = ? AND url = ?', [tenantId, String(url)]);
+  if (row) await remove(tenantId, row.key).catch(() => {});
+}
+
 export const list = async (tenantId) => (await db.all('SELECT key, url, content_type, bytes, created_by, created_at FROM media WHERE tenant_id = ? ORDER BY created_at DESC', [tenantId]))
   .map((r) => (isPrivate(r.url) ? { ...r, url: signedUrl(r.url, { tenantId }), private: true } : r));
 
@@ -131,7 +140,7 @@ export function ownsUrl(tenantId, url, { allowPrivate = false } = {}) {
   const u = String(url || '');
   const p = u.match(PRIVATE_REF);
   if (p) return allowPrivate && p[1] === tenantId;
-  const m = u.match(/^(?:\/media|(.+))\/([a-z0-9-]+)\/([0-9a-f]{32})\.(png|jpg|webp|svg|sog)$/);
+  const m = u.match(/^(?:\/media|(.+))\/([a-z0-9-]+)\/([0-9a-f]{32})\.(png|jpg|webp|svg|sog|glb)$/);
   if (!m || m[2] !== tenantId) return false;
   return m[1] === undefined ? true : store() === 's3' && m[1] === String(process.env.S3_PUBLIC_URL || '').replace(/\/$/, '');
 }
@@ -141,7 +150,7 @@ export const ownsPhoto = (tenantId, url) => ownsUrl(tenantId, url) && /\.(jpg|pn
 
 /** Local store: the path of a file to serve, or null. */
 export function localFile(tenantId, file) {
-  if (!/^[0-9a-f]{32}\.(png|jpg|webp|svg|sog)$/.test(file) || !/^[a-z0-9-]+$/.test(tenantId)) return null;
+  if (!/^[0-9a-f]{32}\.(png|jpg|webp|svg|sog|glb)$/.test(file) || !/^[a-z0-9-]+$/.test(tenantId)) return null;
   return path.join(localDir(), tenantId, file);
 }
 
@@ -217,7 +226,7 @@ export function refOf(url) {
  * A company's manifest on its way out: its private files signed, in the fields that hold files only.
  * A private reference anywhere else (a title, a name) or to another company's file is dropped.
  */
-const FILE_FIELDS = new Set(['file', 'preview', 'lite']);
+const FILE_FIELDS = new Set(['file', 'preview', 'lite', 'lod']);
 export function signRefs(value, opts, key = '') {
   if (typeof value === 'string') return isPrivate(value) ? (FILE_FIELDS.has(key) ? signedUrl(value, opts) : '') : value;
   if (Array.isArray(value)) return value.map((v) => signRefs(v, opts, key));
