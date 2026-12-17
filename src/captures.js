@@ -322,7 +322,7 @@ export async function publish(tenantId, id, body, actor) {
     [JSON.stringify(checks), JSON.stringify(m), text(actor, 200), tenantId, c.id]);
   // The scan or model is what buyers see; the raw upload isn't needed any more.
   if (c.kind === 'splat' || c.kind === 'model') await fs.promises.rm(jobs.rawVideo(tenantId, c.id), { force: true });
-  // A project shows one model at a time: the newest published.
+  // A project shows one model at a time: the newest published (taking it down falls back to the one before, see fallBackModel).
   if (c.kind === 'model') {
     await db.run('UPDATE projects SET model = ? WHERE tenant_id = ? AND id = ?', [c.id, tenantId, c.project_id]);
     // The model it replaces goes back to review, so staff see which one buyers get. A demo model shipped with
@@ -333,6 +333,13 @@ export async function publish(tenantId, id, body, actor) {
   return get(tenantId, c.id);
 }
 
+/** A project whose model was taken down shows its newest other published model (a shipped demo one too), or none. */
+async function fallBackModel(tenantId, id) {
+  await db.run(`UPDATE projects p SET model = COALESCE((SELECT c.id FROM captures c WHERE c.tenant_id = p.tenant_id AND c.project_id = p.id
+      AND c.kind = 'model' AND c.status = 'published' AND c.id <> ? ORDER BY c.published_at DESC NULLS LAST LIMIT 1), '')
+    WHERE p.tenant_id = ? AND p.model = ?`, [id, tenantId, id]);
+}
+
 /** Back to review. Not while listings show it: buyers would meet a broken button. */
 export async function unpublish(tenantId, id) {
   const c = await row(tenantId, id);
@@ -340,7 +347,7 @@ export async function unpublish(tenantId, id) {
   const used = (await usage(tenantId, [c.id]))[c.id] || [];
   if (used.length) throw new SalesError(`${used.length} listing${used.length > 1 ? 's show' : ' shows'} it: take it off ${used.length > 1 ? 'them' : 'it'} first`);
   await db.run("UPDATE captures SET status = 'ready_for_review', updated_at = now() WHERE tenant_id = ? AND id = ? AND status = 'published'", [tenantId, c.id]);
-  await db.run("UPDATE projects SET model = '' WHERE tenant_id = ? AND model = ?", [tenantId, c.id]);
+  await fallBackModel(tenantId, c.id);
   return get(tenantId, c.id);
 }
 
@@ -351,7 +358,7 @@ export async function archive(tenantId, id) {
   if (used.length) throw new SalesError('Take it off its listings first');
   await jobs.cancelOpen(tenantId, c.id);
   await db.run("UPDATE captures SET status = 'archived', updated_at = now() WHERE tenant_id = ? AND id = ?", [tenantId, c.id]);
-  await db.run("UPDATE projects SET model = '' WHERE tenant_id = ? AND model = ?", [tenantId, c.id]);
+  await fallBackModel(tenantId, c.id);
   await fs.promises.rm(jobs.rawVideo(tenantId, c.id), { force: true });
   return { ok: true };
 }

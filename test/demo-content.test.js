@@ -65,6 +65,27 @@ test('staff can reorder and recaption the demo listing\'s shipped pictures, but 
   assert.equal(bad.status, 400);
 });
 
+test('a model the owner publishes over the demo one: the house keeps its walk-through, and taking the new one down brings the demo back', async () => {
+  const fs = await import('node:fs');
+  const own = await h.login(SAV, 'owner@savanna.test');
+  const c = (await h.request(SAV, 'POST', '/api/admin/captures', { token: own, body: { kind: 'model', title: 'Owner model (test)', projectId: 'kitengela-bungalow', capturedBy: 'Architect (test)' } })).body.capture.id;
+  const buf = fs.readFileSync(new URL('../public/tours/demo-house.glb', import.meta.url));
+  const up = await h.request(SAV, 'PUT', `/api/admin/captures/${c}/uploads/m${'1'.repeat(18)}`, { token: own, raw: buf,
+    headers: { 'Content-Type': 'model/gltf-binary', 'Content-Range': `bytes 0-${buf.length - 1}/${buf.length}`, 'Content-Length': buf.length } });
+  assert.equal(up.status, 200, JSON.stringify(up.body));
+  assert.equal((await h.request(SAV, 'PATCH', `/api/admin/captures/${c}`, { token: own, body: { placement: { lat: -1.5262, lon: 36.9578 } } })).status, 200);
+  const pub = await h.request(SAV, 'POST', `/api/admin/captures/${c}/publish`, { token: own, body: { noFacesOrPlates: true, occupantsAgreed: true } });
+  assert.equal(pub.status, 200, JSON.stringify(pub.body));
+  const project = async () => (await h.request(SAV, 'GET', '/api/projects/kitengela-bungalow')).body;
+  assert.equal((await project()).siteModel.id, c, 'the newest model is on the map');
+  const [u] = (await project()).plots;
+  assert.equal(u.tour, 'demo-house');
+  assert.equal(u.tour_kind, 'model', 'the house still walks through the demo model');
+  const back = await h.request(SAV, 'POST', `/api/admin/captures/${c}/unpublish`, { token: own });
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.equal((await project()).siteModel.id, 'demo-house', 'the demo model is back on the map');
+});
+
 test('an owner who takes the demo model off the listing keeps it off after the next boot', async () => {
   await h.db.run("UPDATE projects SET model = '' WHERE tenant_id = 'savanna' AND id = 'kitengela-bungalow'");
   await h.db.run("UPDATE plots SET tour = '' WHERE tenant_id = 'savanna' AND id = 'kitengela-bungalow-1'");
