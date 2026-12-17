@@ -464,7 +464,7 @@ function renderProjects() {
   const kinds = [...new Set(state.projects.map((p) => p.kind || 'land'))];
   $('side').innerHTML = `
     <h2>Homes and land for sale</h2>
-    <p class="muted small">Explore every project in 3D, walk through real captured apartments, see exactly what is still free, and reserve with M-Pesa.</p>
+    <p class="muted small">Explore every project in 3D, walk through real captured apartments, see exactly what is still free, and reserve online.</p>
     <form id="finder" class="finder" role="search" aria-label="Find a property">
       <label class="sr-only" for="f-q">Search by name or place</label><input id="f-q" name="q" type="search" placeholder="Search by name or place" value="${esc(finder.q)}">
       <div class="row" style="gap:.4rem;flex-wrap:wrap">
@@ -689,9 +689,9 @@ async function renderDrawer() {
     ${plot.photos?.length ? `<div class="unit-photos">${plot.photos.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.caption || `${noun()} ${plot.number}`)}" loading="lazy"></a>`).join('')}</div>` : ''}
     <p class="small">${esc(plot.frontage)}</p>
     ${buildingLineHtml(project, plot)}
-    ${isApt() ? `<div class="row" style="gap:.4rem;margin-bottom:.6rem">
+    ${isApt() || plot.tour ? `<div class="row" style="gap:.4rem;margin-bottom:.6rem">
       ${plot.tour ? `<button class="btn btn-sm" id="walkbtn">▶ Walk through it</button>` : ''}
-      <button class="btn btn-ghost btn-sm" id="viewbtn">See the view from floor ${plot.floor}</button></div>` : ''}
+      ${isApt() ? `<button class="btn btn-ghost btn-sm" id="viewbtn">See the view from floor ${plot.floor}</button>` : ''}</div>` : ''}
     ${nightly ? `
       <div class="figures">
         <div class="figure"><b>${esc(kes(plot.nightly_rate))}</b><span>A night</span></div>
@@ -738,10 +738,8 @@ async function renderDrawer() {
     restyle();
     if (isApt()) renderApartmentSide(project);
   };
-  if (isApt()) {
-    if ($('walkbtn')) $('walkbtn').onclick = () => openTour(plot);
-    $('viewbtn').onclick = () => viewFromUnit(plot);
-  }
+  if ($('walkbtn')) $('walkbtn').onclick = () => openTour(plot);
+  if ($('viewbtn')) $('viewbtn').onclick = () => viewFromUnit(plot);
   d.querySelectorAll('[data-months]').forEach((b) => (b.onclick = () => ((state.months = Number(b.dataset.months)), renderDrawer())));
   if (open) {
     if ($('reservebtn')) $('reservebtn').onclick = () => openReserveForm();

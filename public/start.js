@@ -8,7 +8,7 @@ const state = {
   step: 1,
   company: { name: '', slug: '', phone: '', email: '' },
   owner: { name: '', email: '', password: '' },
-  brand: { tagline: 'Walk through it in 3D before you visit. Reserve it with M-Pesa.', primaryColor: '#1f7a4d', accentColor: '#f2b632', logoText: '', logoUrl: '' },
+  brand: { tagline: 'Walk through it in 3D before you visit. Reserve it with Clik.', primaryColor: '#1f7a4d', accentColor: '#f2b632', logoText: '', logoUrl: '' },
   project: { kind: 'land', source: 'layout', name: '', location: '', county: '', lat: -1.3, lon: 36.95, rotation: 0,
     rows: 2, perRow: 10, plotWidthFt: 50, plotDepthFt: 100, price: 1500000, deposit_pct: 30, booking_fee: 50000, title_fee: 30000,
     drawn: { plots: [], roads: [], boundary: [], entrance: null }, drawPrice: 1500000,

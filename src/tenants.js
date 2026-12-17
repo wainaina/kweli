@@ -79,7 +79,7 @@ const withBrand = (t) => ({ ...t, brand: { ...DEFAULT_BRAND, ...JSON.parse(t.bra
 
 // ---------- branding ----------
 export const DEFAULT_BRAND = {
-  tagline: 'Walk through it in 3D before you visit. Reserve it with M-Pesa.',
+  tagline: 'Walk through it in 3D before you visit. Reserve it with Clik.',
   logoText: '',
   logoUrl: '',
   primaryColor: '#1f7a4d',
