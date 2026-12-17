@@ -325,9 +325,10 @@ export async function publish(tenantId, id, body, actor) {
   // A project shows one model at a time: the newest published.
   if (c.kind === 'model') {
     await db.run('UPDATE projects SET model = ? WHERE tenant_id = ? AND id = ?', [c.id, tenantId, c.project_id]);
-    // The model it replaces goes back to review, so staff see which one buyers get.
+    // The model it replaces goes back to review, so staff see which one buyers get. A demo model shipped with
+    // Kweli can't be reviewed or published again, so it stays published (a unit may still use it as its tour).
     await db.run(`UPDATE captures SET status = 'ready_for_review', updated_at = now()
-      WHERE tenant_id = ? AND kind = 'model' AND project_id = ? AND id <> ? AND status = 'published'`, [tenantId, c.project_id, c.id]);
+      WHERE tenant_id = ? AND kind = 'model' AND project_id = ? AND id <> ? AND status = 'published' AND source <> 'builtin'`, [tenantId, c.project_id, c.id]);
   }
   return get(tenantId, c.id);
 }

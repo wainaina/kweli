@@ -309,9 +309,13 @@ async function ensureHouseModel(q, t, sp) {
       { name: 'Back garden', pos: [-9.0, 1.7, -10.0], look: [0, 2.2, -2] },
     ],
   };
+  if (await q.get('SELECT 1 FROM captures WHERE tenant_id = ? AND id = ?', [t, HOUSE_MODEL])) {
+    // Kept up to date with the shipped file; where it is shown is the owner's call after the first time.
+    await q.run("UPDATE captures SET manifest = ? WHERE tenant_id = ? AND id = ? AND source = 'builtin'", [JSON.stringify(manifest), t, HOUSE_MODEL]);
+    return;
+  }
   await q.run(`INSERT INTO captures (tenant_id, id, kind, status, source, title, scope, captured_by, manifest, project_id, published_at, published_by, created_by)
-    VALUES (?, ?, 'model', 'published', 'builtin', ?, 'unit', 'Kweli demo', ?, ?, now(), 'Kweli', 'Kweli')
-    ON CONFLICT (tenant_id, id) DO UPDATE SET manifest = EXCLUDED.manifest WHERE captures.source = 'builtin'`,
+    VALUES (?, ?, 'model', 'published', 'builtin', ?, 'unit', 'Kweli demo', ?, ?, now(), 'Kweli', 'Kweli')`,
   [t, HOUSE_MODEL, manifest.title, JSON.stringify(manifest), sp.id]);
   await q.run("UPDATE projects SET model = ? WHERE tenant_id = ? AND id = ? AND model = ''", [HOUSE_MODEL, t, sp.id]);
   await q.run("UPDATE plots SET tour = ? WHERE tenant_id = ? AND id = ? AND tour = ''", [HOUSE_MODEL, t, `${sp.id}-${sp.plot.number}`]);

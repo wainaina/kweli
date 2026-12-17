@@ -64,3 +64,11 @@ test('staff can reorder and recaption the demo listing\'s shipped pictures, but 
   const bad = await h.request(SAV, 'PATCH', `/api/admin/units/${id}`, { token: own, body: { photos: [...next, { url: '/tours/demo-house-bedroom.jpg' }, { url: 'https://example.com/x.jpg' }] } });
   assert.equal(bad.status, 400);
 });
+
+test('an owner who takes the demo model off the listing keeps it off after the next boot', async () => {
+  await h.db.run("UPDATE projects SET model = '' WHERE tenant_id = 'savanna' AND id = 'kitengela-bungalow'");
+  await h.db.run("UPDATE plots SET tour = '' WHERE tenant_id = 'savanna' AND id = 'kitengela-bungalow-1'");
+  await (await import('../src/seed.js')).seed();
+  assert.equal((await h.db.get("SELECT model FROM projects WHERE tenant_id = 'savanna' AND id = 'kitengela-bungalow'")).model, '');
+  assert.equal((await h.db.get("SELECT tour FROM plots WHERE tenant_id = 'savanna' AND id = 'kitengela-bungalow-1'")).tour, '');
+});
