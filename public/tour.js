@@ -10,6 +10,9 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { api, esc, kes, loadBrand } from './common.js';
 
+/** What to call a unit: an apartment, a house, a unit (shops and offices) or a plot. */
+const unitNoun = (u) => ({ apartments: 'Apartment', houses: 'House', commercial: 'Unit' })[u.project.kind] || 'Plot';
+
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const DEBUG = params.get('debug') === '1';
@@ -333,7 +336,7 @@ let unit = null;
 let lastBrand = {};
 function renderChrome(brand) {
   const t = tour;
-  $('title').textContent = unit ? `${unit.project.kind === 'apartments' ? 'Apartment' : 'Plot'} ${unit.number}` : t.title;
+  $('title').textContent = unit ? `${unitNoun(unit)} ${unit.number}` : t.title;
   $('sub').textContent = unit ? `${unit.project.name} · ${unit.project.location}` : brand.companyName;
   $('real').hidden = false;
   $('real').textContent = `● ${t.kind === 'splat' ? 'Real 3D capture' : t.kind === 'model' ? 'Architect\'s 3D model' : 'Real 360° photos'}`;
@@ -354,7 +357,7 @@ function renderChrome(brand) {
   $('cta').hidden = false;
   $('cta').innerHTML = `
     <div class="muted small">${esc(unit.size_label)}${unit.floor ? ` · floor ${unit.floor}` : ''}</div>
-    <h2>${esc(unit.project.kind === 'apartments' ? 'Apartment' : 'Plot')} ${esc(unit.number)}</h2>
+    <h2>${esc(unitNoun(unit))} ${esc(unit.number)}</h2>
     <div class="price">${esc(kes(unit.price))}</div>
     <div class="small muted">${unit.project.deposit_pct}% deposit · ${esc(unit.project.completion || '')}</div>
     ${tour.signedIn && tour.full ? `<button class="btn btn-ghost btn-sm" id="t-save">♡ Save this home</button>` : ''}

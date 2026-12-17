@@ -8,6 +8,7 @@ import { db, init } from './db.js';
 import { FT, toLonLat, rect } from './geo.js';
 import { createTenant, addStaff, cleanBrand } from './tenants.js';
 import * as secrets from './secrets.js';
+import { checkGlb } from './models.js';
 
 const EIGHTH = { w: 50 * FT, h: 100 * FT, label: '1/8 acre (50 × 100 ft)' };
 const QUARTER = { w: 100 * FT, h: 100 * FT, label: '1/4 acre (100 × 100 ft)' };
@@ -15,9 +16,9 @@ const ROAD = 9; // metres, graded access road
 
 /**
  * Two rows of plots facing a central road. rows: [{ size, count, price }, { size, count, price }].
- * Returns plots, road polygon and boundary.
+ * Returns plots, road polygons, the roads as named lines, the gate and the boundary.
  */
-function layout(origin, rot, rowA, rowB, prefix) {
+function layout(origin, rot, rowA, rowB, prefix, names = ['', '']) {
   const plots = [];
   const widthA = rowA.size.w * rowA.count;
   const widthB = rowB.size.w * rowB.count;
@@ -34,9 +35,17 @@ function layout(origin, rot, rowA, rowB, prefix) {
       polygon: rect(origin, rot, i * rowB.size.w, yB, rowB.size.w, rowB.size.h), frontage: i === 0 || i === rowB.count - 1 ? 'Corner plot, road on two sides' : '9 m road frontage' });
   }
   const total = yB + rowB.size.h;
+  const at = (x, y) => toLonLat(origin, rot, x, y);
+  const [main, access] = names;
   return {
     plots,
     roads: [rect(origin, rot, -ROAD, yRoad, width + 2 * ROAD, ROAD), rect(origin, rot, -ROAD, -2, ROAD, total + 4)],
+    // The same roads as drawn lines (named, with a reserve and a building line), and the gate where the access road meets the boundary.
+    roadLines: [
+      { line: [at(-ROAD / 2, yRoad + ROAD / 2), at(width + ROAD, yRoad + ROAD / 2)], width: ROAD, name: main, reserve: ROAD, buildingLine: 3 },
+      { line: [at(-ROAD / 2, -2), at(-ROAD / 2, total + 2)], width: ROAD, name: access, reserve: ROAD, buildingLine: 3 },
+    ],
+    entrance: at(-ROAD / 2, -2),
     boundary: rect(origin, rot, -ROAD - 2, -2, width + ROAD + 4, total + 4),
     center: toLonLat(origin, rot, width / 2, total / 2),
   };
@@ -45,6 +54,7 @@ function layout(origin, rot, rowA, rowB, prefix) {
 const PROJECTS = [
   {
     id: 'acacia-ridge',
+    roadNames: ['Acacia Close (test)', 'Ridge Lane (test)'],
     name: 'Acacia Ridge Gardens',
     location: 'Kitengela, off Kitengela–Namanga Road',
     county: 'Kajiado',
@@ -59,6 +69,7 @@ const PROJECTS = [
   },
   {
     id: 'mugumo-heights',
+    roadNames: ['Mugumo Drive (test)', 'Heights Lane (test)'],
     name: 'Mugumo Heights',
     location: 'Juja, 3 km from Thika Superhighway',
     county: 'Kiambu',
@@ -72,6 +83,7 @@ const PROJECTS = [
   },
   {
     id: 'kijani-valley',
+    roadNames: ['Kijani Road (test)', 'Valley Lane (test)'],
     name: 'Kijani Valley',
     location: 'Naromoru, near Mt. Kenya',
     county: 'Nyeri',
@@ -122,6 +134,7 @@ const APARTMENTS = [
 const MLIMA_PROJECTS = [
   {
     id: 'menengai-view',
+    roadNames: ['Crater View Road (test)', 'Bahati Lane (test)'],
     name: 'Menengai View',
     location: 'Bahati, 6 km from Nakuru town',
     county: 'Nakuru',
@@ -166,6 +179,7 @@ const MLIMA_APARTMENTS = [
 const MLIMA_ESTATES = [
   {
     id: 'lanet-gardens',
+    roadNames: ['Lanet Close (test)'],
     kind: 'houses',
     name: 'Lanet Gardens',
     location: 'Lanet, 8 km from Nakuru town',
@@ -219,9 +233,12 @@ export function rowLayout(e) {
     x += u.w;
     return out;
   });
+  const names = e.roadNames || [''];
   return {
     units,
     roads: [rect(o, rot, -road, depth, x + 2 * road, road)],
+    roadLines: [{ line: [toLonLat(o, rot, -road - 2, depth + road / 2), toLonLat(o, rot, x + road, depth + road / 2)], width: road, name: names[0], reserve: road, buildingLine: 0 }],
+    entrance: toLonLat(o, rot, -road - 2, depth + road / 2),
     boundary: rect(o, rot, -road - 2, -2, x + 2 * road + 4, depth + road + 4),
     center: toLonLat(o, rot, x / 2, (depth + road) / 2),
     building: { height: e.height },
@@ -230,7 +247,7 @@ export function rowLayout(e) {
 
 async function insertRow(q, t, e) {
   const l = rowLayout(e);
-  await insertProject(q, t, { ...e, center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, building: l.building });
+  await insertProject(q, t, { ...e, center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, road_lines: l.roadLines, entrance: l.entrance, building: l.building });
   for (const u of l.units) {
     await insertPlot(q, t, e.id, {
       number: u.n, size_label: `${u.type} · ${u.area} m²`, area_m2: u.area, price: u.price, polygon: u.polygon,
@@ -239,6 +256,78 @@ async function insertRow(q, t, e) {
       rent_monthly: u.rent_monthly ?? null, nightly_rate: u.nightly_rate ?? null,
     });
   }
+}
+
+// ---------- a single listing ----------
+// One house on its own, listed by an agent for its (fictional) owner: unit photos, and a 3D model on the map
+// that buyers also walk through. The model and photos are made by scripts/demo-house.py (Blender) and shipped
+// in public/tours, like the other demo tours.
+const HOUSE_MODEL = 'demo-house';
+const SINGLES = [
+  {
+    id: 'kitengela-bungalow',
+    name: 'Three-bedroom bungalow, Kitengela (test)',
+    location: 'Kitengela, off Kitengela–Namanga Road',
+    county: 'Kajiado',
+    description: 'A finished three-bedroom bungalow on its own walled plot: open living and dining room, fitted kitchen, a bathroom and a paved drive. Sold by its owner through our agent.',
+    amenities: ['Walled plot with a gate', 'Borehole water and mains electricity', 'Paved driveway', 'Individual title deed'],
+    directions: 'From Kitengela town take the Namanga road for 4 km; the gate is 300 m past Acacia Ridge Gardens.',
+    origin: { lat: -1.5262, lon: 36.9578 }, elevation: 1592,
+    seller: { name: 'Owner (test)', phone: '+254 700 000 222', agreement: 'Sole agency to 30 June 2027 (test)' },
+    deposit_pct: 10, booking_fee: 95000, title_fee: 45000, plans: [0, 6], title_days: '60 days',
+    completion: 'Ready to move in', status: 'for_sale',
+    plot: { number: '1', size_label: '3 bedroom · 140 m² on 528 m²', area_m2: 528, price: 9500000, unit_type: '3 bedroom house', property_type: 'house',
+      frontage: 'Own gate onto the Namanga road service lane', title_no: 'DEMO/KB/1',
+      photos: [
+        { url: '/tours/demo-house-front.jpg', caption: 'From the gate (3D render)' },
+        { url: '/tours/demo-house-garden.jpg', caption: 'The back garden (3D render)' },
+        { url: '/tours/demo-house-living.jpg', caption: 'Living and dining room (3D render)' },
+        { url: '/tours/demo-house-bedroom.jpg', caption: 'Main bedroom (3D render)' },
+      ] },
+    // The garden is 24 m by 22 m round the house (the model's own ground).
+    lot: { w: 24, h: 22 },
+  },
+];
+
+/** The demo house's model as a published capture of the listing's project, once per company. */
+async function ensureHouseModel(q, t, sp) {
+  const file = path.join(ROOT, 'public', 'tours', `${HOUSE_MODEL}.glb`);
+  if (!fs.existsSync(file)) return;
+  const { nodes, tree } = checkGlb(fs.readFileSync(file));
+  const manifest = {
+    id: HOUSE_MODEL, kind: 'model', title: 'The bungalow in 3D', scope: 'unit',
+    capture: 'A 3D model made for this demo: how the house is laid out, not a photograph', credit: 'Model: Kweli demo',
+    file: `/tours/${HOUSE_MODEL}.glb`, nodes, tree,
+    placement: { lon: sp.origin.lon, lat: sp.origin.lat, height: sp.elevation, heading: 0, scale: 1, units: 'm' },
+    parts: { House: `${sp.id}-${sp.plot.number}` },
+    // glTF metres: +x east, +y up, -z north. Eye height 1.6 m over the 0.3 m floor.
+    stations: [
+      { name: 'Front door', pos: [-2.3, 1.9, 2.6], look: [-5, 1.4, 0] },
+      { name: 'Living room', pos: [-3.0, 1.9, 1.5], look: [-6.2, 1.2, 3.8] },
+      { name: 'Kitchen', pos: [-2.0, 1.9, -2.5], look: [-6.5, 1.2, -4.2] },
+      { name: 'Main bedroom', pos: [6.4, 1.9, 1.0], look: [5.4, 0.8, 3.6] },
+      { name: 'Back garden', pos: [-9.0, 1.7, -10.0], look: [0, 2.2, -2] },
+    ],
+  };
+  if (await q.get('SELECT 1 FROM captures WHERE tenant_id = ? AND id = ?', [t, HOUSE_MODEL])) {
+    // Kept up to date with the shipped file; where it is shown is the owner's call after the first time.
+    await q.run("UPDATE captures SET manifest = ? WHERE tenant_id = ? AND id = ? AND source = 'builtin'", [JSON.stringify(manifest), t, HOUSE_MODEL]);
+    return;
+  }
+  await q.run(`INSERT INTO captures (tenant_id, id, kind, status, source, title, scope, captured_by, manifest, project_id, published_at, published_by, created_by)
+    VALUES (?, ?, 'model', 'published', 'builtin', ?, 'unit', 'Kweli demo', ?, ?, now(), 'Kweli', 'Kweli')`,
+  [t, HOUSE_MODEL, manifest.title, JSON.stringify(manifest), sp.id]);
+  await q.run("UPDATE projects SET model = ? WHERE tenant_id = ? AND id = ? AND model = ''", [HOUSE_MODEL, t, sp.id]);
+  await q.run("UPDATE plots SET tour = ? WHERE tenant_id = ? AND id = ? AND tour = ''", [HOUSE_MODEL, t, `${sp.id}-${sp.plot.number}`]);
+}
+
+async function insertSingle(q, t, sp) {
+  const polygon = rect(sp.origin, 0, -sp.lot.w / 2, -sp.lot.h / 2, sp.lot.w, sp.lot.h);
+  await insertProject(q, t, { ...sp, kind: 'houses', single: true, center_lat: sp.origin.lat, center_lon: sp.origin.lon, boundary: polygon, roads: [],
+    building: { height: 6.5 } });
+  const { photos, ...plot } = sp.plot;
+  await insertPlot(q, t, sp.id, { ...plot, polygon });
+  await q.run('UPDATE plots SET photos = ? WHERE tenant_id = ? AND id = ?', [JSON.stringify(photos), t, `${sp.id}-${plot.number}`]);
 }
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -253,7 +342,7 @@ const savannaBrand = () => {
 export const DEMO_TENANTS = [
   {
     id: 'savanna', name: 'Savanna Homes (test)', brand: savannaBrand,
-    land: PROJECTS, apartments: APARTMENTS,
+    land: PROJECTS, apartments: APARTMENTS, singles: SINGLES,
     elevation: { 'jacaranda-court': 1745, 'acacia-ridge': 1592, 'mugumo-heights': 1510, 'kijani-valley': 2000 },
   },
   {
@@ -324,8 +413,8 @@ export async function insertPlot(q, t, projectId, u) {
 }
 
 async function insertLand(q, t, p) {
-  const l = layout(p.origin, p.rot, p.rows[0], p.rows[1], p.prefix);
-  await insertProject(q, t, { ...p, kind: 'land', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads });
+  const l = layout(p.origin, p.rot, p.rows[0], p.rows[1], p.prefix, p.roadNames);
+  await insertProject(q, t, { ...p, kind: 'land', center_lat: l.center[1], center_lon: l.center[0], boundary: l.boundary, roads: l.roads, road_lines: l.roadLines, entrance: l.entrance });
   for (const plot of l.plots) {
     await insertPlot(q, t, p.id, {
       number: plot.number, size_label: plot.size.label, area_m2: +(plot.size.w * plot.size.h).toFixed(1), price: Math.round(plot.price / 10000) * 10000,
@@ -357,9 +446,12 @@ async function syncGeometry(q, t, spec) {
   // Roads and the boundary an owner changed since are kept as they are.
   const setProject = 'UPDATE projects SET center_lat = ?, center_lon = ?, boundary = CASE WHEN geometry_edited THEN boundary ELSE ? END, roads = CASE WHEN geometry_edited THEN roads ELSE ? END WHERE tenant_id = ? AND id = ?';
   const setPlot = 'UPDATE plots SET polygon = ? WHERE tenant_id = ? AND id = ?';
+  // Named roads and the gate for demo estates made before roads were drawn as lines (never over an owner's edit).
+  const setLines = "UPDATE projects SET road_lines = ?, entrance = ? WHERE tenant_id = ? AND id = ? AND NOT geometry_edited AND road_lines = '[]'";
   for (const p of spec.land) {
-    const l = layout(p.origin, p.rot, p.rows[0], p.rows[1], p.prefix);
+    const l = layout(p.origin, p.rot, p.rows[0], p.rows[1], p.prefix, p.roadNames);
     await q.run(setProject, [l.center[1], l.center[0], JSON.stringify(l.boundary), JSON.stringify(l.roads), t, p.id]);
+    await q.run(setLines, [JSON.stringify(l.roadLines), JSON.stringify(l.entrance), t, p.id]);
     for (const plot of l.plots) await q.run(setPlot, [JSON.stringify(plot.polygon), t, `${p.id}-${plot.number}`]);
   }
   for (const a of spec.apartments) {
@@ -371,6 +463,10 @@ async function syncGeometry(q, t, spec) {
       await q.run('UPDATE plots SET frontage = ?, aspect = ? WHERE tenant_id = ? AND id = ?', [`Floor ${u.floor}. ${u.aspect}`, u.aspect, t, `${a.id}-${u.number}`]);
     }
     await setRents(q, t, a);
+  }
+  for (const e of spec.rows || []) {
+    const l = rowLayout(e);
+    await q.run(setLines, [JSON.stringify(l.roadLines), JSON.stringify(l.entrance), t, e.id]);
   }
   for (const [id, m] of Object.entries(spec.elevation || {})) await q.run('UPDATE projects SET elevation = ? WHERE tenant_id = ? AND id = ? AND elevation = 0', [m, t, id]);
 }
@@ -393,11 +489,22 @@ export async function seed({ reset = false } = {}) {
       // Kweli's own demo companies are never invoiced (also for databases made before billing existed).
       await q.run("UPDATE tenants SET billing_state = 'comp', plan = 'scale' WHERE id = ? AND billing_state IN ('trial', 'pending')", [t]);
       await q.run('UPDATE tenants SET kyb_verified = true WHERE id = ?', [t]);
+      // Buyers reserve through Clik now: the old demo tagline said M-Pesa (an owner's own wording is kept).
+      const old = await q.get('SELECT brand FROM tenants WHERE id = ?', [t]);
+      const brand = JSON.parse(old?.brand || '{}');
+      if (brand.tagline === 'Walk through it in 3D before you visit. Reserve it with M-Pesa.') {
+        brand.tagline = 'Walk through it in 3D before you visit. Reserve it with Clik.';
+        await q.run('UPDATE tenants SET brand = ? WHERE id = ?', [JSON.stringify(brand), t]);
+      }
       if (reset) for (const table of TENANT_TABLES) await q.run(`DELETE FROM ${table} WHERE tenant_id = ?`, [t]);
       const has = async (id) => q.get('SELECT 1 FROM projects WHERE tenant_id = ? AND id = ?', [t, id]);
       for (const p of spec.land) if (!(await has(p.id))) await insertLand(q, t, p);
       for (const a of spec.apartments) if (!(await has(a.id))) await insertApartments(q, t, a);
       for (const e of spec.rows || []) if (!(await has(e.id))) await insertRow(q, t, e);
+      for (const sp of spec.singles || []) {
+        if (!(await has(sp.id))) await insertSingle(q, t, sp);
+        await ensureHouseModel(q, t, sp);
+      }
       await syncGeometry(q, t, spec);
       // Demo staff: one per role. Emails end in .test; the password comes from DEMO_STAFF_PASSWORD (or ADMIN_PASSWORD), if 10+ characters.
       for (const role of ['owner', 'sales', 'viewer']) {

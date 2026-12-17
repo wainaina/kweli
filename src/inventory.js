@@ -11,14 +11,16 @@ import * as clik from './clik.js';
 import * as media from './media.js';
 
 export const MAX_PHOTOS = 20;
-/** A unit's photos: the company's own pictures, with a short caption each, in the order shown. */
-export function cleanPhotos(tenantId, v) {
+/** A unit's photos: the company's own pictures, with a short caption each, in the order shown. Pictures the
+ *  unit already has may stay (the demo listing's pictures ship with Kweli rather than being uploaded). */
+export function cleanPhotos(tenantId, v, kept = []) {
+  const had = new Set(kept.map((x) => x?.url).filter(Boolean));
   if (!Array.isArray(v)) throw new SalesError('photos must be a list');
   if (v.length > MAX_PHOTOS) throw new SalesError(`Up to ${MAX_PHOTOS} photos a unit`);
   const seen = new Set();
   return v.map((x, i) => {
     const url = String(x?.url || '');
-    if (!media.ownsPhoto(tenantId, url)) throw new SalesError(`Photo ${i + 1} must be one you uploaded (JPEG, PNG or WebP)`);
+    if (!had.has(url) && !media.ownsPhoto(tenantId, url)) throw new SalesError(`Photo ${i + 1} must be one you uploaded (JPEG, PNG or WebP)`);
     if (seen.has(url)) throw new SalesError(`Photo ${i + 1} is in the list twice`);
     seen.add(url);
     return { url, caption: String(x?.caption ?? '').replace(/\s+/g, ' ').trim().slice(0, 120) };
@@ -118,7 +120,7 @@ export async function updateUnit(tenantId, plotId, b = {}) {
   if (b.size_label !== undefined) next.size_label = str(b.size_label, 80);
   if (b.area_m2 !== undefined) { next.area_m2 = Number(b.area_m2); if (!(next.area_m2 > 0 && next.area_m2 < 10_000_000)) throw new SalesError('Check the area'); }
   for (const k of ['unit_type', 'aspect', 'frontage', 'title_no']) if (b[k] !== undefined) next[k] = str(b[k], k === 'frontage' ? 200 : 80);
-  if (b.photos !== undefined) next.photos = JSON.stringify(cleanPhotos(tenantId, b.photos));
+  if (b.photos !== undefined) next.photos = JSON.stringify(cleanPhotos(tenantId, b.photos, (() => { try { return JSON.parse(u.photos || '[]'); } catch { return []; } })()));
   if (b.status !== undefined && b.status !== u.status) {
     const move = `${u.status}>${b.status}`;
     if (!['available>not_for_sale', 'not_for_sale>available'].includes(move)) throw new SalesError('Units can only be taken off sale or put back on sale here; sales move them along the pipeline');
