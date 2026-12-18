@@ -71,7 +71,7 @@
   --focus-ring: 0 0 0 3px color-mix(in srgb, var(--brand) 35%, transparent);
   --focus-outline: 3px solid var(--brand-ink);
   --dur-fast: 150ms; --dur-base: 220ms; --ease-out: cubic-bezier(.2, .7, .2, 1);
-  --tap: 44px;                   /* smallest tap target on a phone */
+  --tap: 44px; --tabbar-h: 56px;                   /* smallest tap target on a phone */
   --header-h: 62px;
 }
 

@@ -25,7 +25,7 @@ export function createShell({ onGo, foldKey = 'kweli-nav-folded', barLabel = 'Ma
   }
 
   function go(id) {
-    if (narrow() && document.body.classList.contains('nav-open')) { opener = null; setDrawer(false); }
+    if (document.body.classList.contains('nav-open')) { opener = null; setDrawer(false); }
     onGo(id);
   }
 
@@ -36,6 +36,8 @@ export function createShell({ onGo, foldKey = 'kweli-nav-folded', barLabel = 'Ma
   }
 
   function build(list, { primary = [], foot = [] } = {}) {
+    // A rebuild (a refresh) closes the menu first, so the new buttons and the page agree on its state.
+    if (document.body.classList.contains('nav-open')) { opener = null; setDrawer(false); }
     $('sidenav').innerHTML = `<div class="nav-items">${list.map((x) => `<button class="nav-item" data-nav="${esc(x.id)}" title="${esc(x.label)}">${icon(x.icon, 19)}<span>${esc(x.label)}</span></button>`).join('')}</div>
       <div class="nav-foot">
         ${foot.map((f) => `<a class="nav-item" href="${esc(f.href)}" target="_blank" title="${esc(f.label)}">${icon(f.icon, 19)}<span>${esc(f.label)}</span></a>`).join('')}
@@ -94,6 +96,10 @@ export function createShell({ onGo, foldKey = 'kweli-nav-folded', barLabel = 'Ma
     else $('navfold')?.click();
   };
   $('scrim').onclick = () => setDrawer(false);
+  // Crossing the phone/desktop line closes a menu that was open as a drawer.
+  matchMedia('(max-width: 900px)').addEventListener('change', () => {
+    if (document.body.classList.contains('nav-open')) { opener = null; setDrawer(false); }
+  });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && document.body.classList.contains('nav-open') && !document.querySelector('dialog[open]')) setDrawer(false);
   });
