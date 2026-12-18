@@ -5,6 +5,7 @@
 // "Move and turn all" drags the site pin (everything moves with it) or swings everything about it.
 // The server measures and checks every outline again (shapes.js); this only draws.
 import { esc } from './common.js';
+import { confirmDialog } from './ui.js';
 import { projector, area, centroid, open as openRing, bufferLine, selfIntersects, findOverlaps, reserveClashes, nearestOnRing,
   rotateAbout, translate, scaleToArea, sideLength, setSideLength, insertCorner, removeCorner } from './shapes.js';
 import { loadCesium, newViewer, placeSearch, sitePin, dragOnMap } from './sitemap.js';
@@ -191,9 +192,9 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
 
   if (searchEl) {
     placeSearch(searchEl, {
-      onPick: (r) => {
+      onPick: async (r) => {
         const has = value.plots.length || value.roads.length || value.boundary?.length;
-        if (has && confirm('Move the plots you have drawn to this place too?')) {
+        if (has && (await confirmDialog({ title: 'Move your drawing here too?', message: 'The plots, roads and boundary you have drawn move with the map to this place.', confirmLabel: 'Move them', cancelLabel: 'Leave them' }))) {
           const d = projector(site.lat, site.lon).toXY([r.lon, r.lat]);
           transformAll((pts) => translate(pts, d));
         }

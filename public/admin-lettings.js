@@ -2,6 +2,7 @@
 // tenancy, let a unit, and repairs. Staff record rent paid; Kweli moves no money.
 import { filterBar, optionsOf, matchesText } from './filters.js';
 import { api, esc, kes, date, dateTime, toast } from './common.js';
+import { confirmDialog } from './ui.js';
 
 let ctx = null;
 const call = (path, opts = {}) => api(path, { ...opts, token: ctx.token() });
@@ -128,7 +129,7 @@ async function openTenancy(id) {
   };
   const endBtn = document.getElementById('let-end');
   if (endBtn) endBtn.onclick = async () => {
-    if (!confirm(`End ${l.tenant}'s tenancy today? The unit goes back on the list. Rent charged so far stays on the ledger.`)) return;
+    if (!(await confirmDialog({ title: `End ${l.tenant}'s tenancy today?`, message: 'The unit goes back on the list. Rent charged so far stays on the ledger.', confirmLabel: 'End tenancy', destructive: true }))) return;
     try { await call(`/api/admin/lettings/${id}/end`, { method: 'POST', body: {} }); toast('Tenancy ended', 'ok'); openTenancy(id); } catch (err) { toast(err.message, 'error'); }
   };
 }

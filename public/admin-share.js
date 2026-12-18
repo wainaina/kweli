@@ -1,6 +1,7 @@
 // Share and ads: every listing's own page, how it looks when shared, ad pictures in the sizes ad tools
 // want, and ad links tagged so each lead shows which ad or post it came from.
 import { api, esc, toast } from './common.js';
+import { copyText } from './ui.js';
 import { filterBar, matchesText, typeOf, PROPERTY_TYPES } from './filters.js';
 
 let ctx = null;          // { token, canEdit, body, note }
@@ -182,14 +183,7 @@ function wire(p) {
   };
 }
 
-async function copy(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast('Copied', 'ok');
-  } catch {
-    prompt('Copy this link', text);
-  }
-}
+const copy = (text) => copyText(text);
 
 async function upload(blob) {
   const res = await fetch('/api/admin/media', { method: 'POST', headers: { 'Content-Type': blob.type, Authorization: `Bearer ${ctx.token()}` }, body: blob });

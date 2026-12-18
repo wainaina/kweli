@@ -1,5 +1,6 @@
 import { api, esc, kes, abroad, date, planLabel, statusLabel, loadBrand, toast, paymentPrompt } from './common.js';
 import { remember, cameFrom } from './campaign.js';
+import { copyText } from './ui.js';
 import { projector, facingRoad, open as openRing } from './shapes.js';
 
 remember();
@@ -10,12 +11,7 @@ document.addEventListener('click', async (e) => {
   if (!b) return;
   const url = location.origin + b.dataset.share;
   if (navigator.share) return navigator.share({ title: b.dataset.title, url }).catch(() => {});
-  try {
-    await navigator.clipboard.writeText(url);
-    toast('Link copied: paste it into WhatsApp or a post', 'ok');
-  } catch {
-    prompt('Copy this link', url);
-  }
+  await copyText(url, { done: 'Link copied: paste it into WhatsApp or a post' });
 });
 
 const Cesium = window.Cesium;

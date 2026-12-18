@@ -40,10 +40,10 @@ export default defineConfig({
   webServer: { command: 'node scripts/ui-server.js', url: `http://127.0.0.1:${port}/health`, reuseExistingServer: false, timeout: 60_000 },
   projects: [
     { name: 'setup', testMatch: /setup\.js/ },
-    { name: 'phone', dependencies: ['setup'], testMatch: /screens\.spec\.js/, use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true } },
-    { name: 'desktop', dependencies: ['setup'], testMatch: /screens\.spec\.js/, use: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 } },
+    { name: 'phone', dependencies: ['setup'], testMatch: /\.spec\.js/, use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true } },
+    { name: 'desktop', dependencies: ['setup'], testMatch: /\.spec\.js/, use: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 } },
     // Dark: the same screens with the system set to dark (tokens.css has a dark set).
-    { name: 'phone-dark', dependencies: ['setup'], testMatch: /screens\.spec\.js/, use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, colorScheme: 'dark' } },
-    { name: 'desktop-dark', dependencies: ['setup'], testMatch: /screens\.spec\.js/, use: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, colorScheme: 'dark' } },
+    { name: 'phone-dark', dependencies: ['setup'], testMatch: /\.spec\.js/, use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, colorScheme: 'dark' } },
+    { name: 'desktop-dark', dependencies: ['setup'], testMatch: /\.spec\.js/, use: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, colorScheme: 'dark' } },
   ],
 });

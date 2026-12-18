@@ -115,13 +115,7 @@ export async function openDocument(url, opts = {}) {
   }
 }
 
-export function toast(msg, kind = 'info') {
-  const t = document.createElement('div');
-  t.className = `toast toast-${kind}`;
-  t.textContent = msg;
-  document.body.append(t);
-  setTimeout(() => t.remove(), 4500);
-}
+export { toast } from './ui.js';
 
 /** Wait for an M-Pesa request to finish. Resolves with the final payment row. */
 export async function waitForPayment(checkoutId, { timeoutMs = 120000 } = {}) {

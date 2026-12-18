@@ -1,6 +1,7 @@
 // Onboarding wizard: company → brand → first project → done. Nothing is saved until the last step.
 import { api, esc, kes, toast } from './common.js';
 import { textOn } from './contrast.js';
+import { confirmDialog } from './ui.js';
 import { projector } from './shapes.js';
 import { placeSearch, mountSiteMap, reverseLookup } from './sitemap.js';
 
@@ -299,8 +300,8 @@ function project() {
   if ($('tomap')) $('tomap').onclick = toMap;
   preview();
   $('back').onclick = () => go(2);
-  $('skip').onclick = () => {
-    if (confirm('Create the site without a project? You can add projects later with Kweli support.')) create(true);
+  $('skip').onclick = async () => {
+    if (await confirmDialog({ title: 'Create the site without a project?', message: 'You can add projects later with Kweli support.', confirmLabel: 'Create the site', cancelLabel: 'Go back' })) create(true);
   };
   f.onsubmit = (e) => (e.preventDefault(), create(false));
 }
