@@ -210,7 +210,7 @@ ${l.cardFresh && image.endsWith(l.share.card) ? '<meta property="og:image:width"
 <body>
 ${b.demoBanner ? `<div class="l-banner">${esc(b.demoBanner)}</div>` : ''}
 <header class="l-top"><a href="/" class="l-brand"><span class="l-logo">${logo}</span><span>${esc(tenant.name)}</span></a>
-${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}">Call ${esc(b.phone)}</a>` : ''}</header>
+${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}" aria-label="Call ${esc(b.phone)}">Call<span class="l-call-no"> ${esc(b.phone)}</span></a>` : ''}</header>
 <main class="l-main">
   ${hero ? `<figure class="l-hero"><img src="${esc(hero)}" alt="${esc(l.photos[0]?.caption || l.title)}" fetchpriority="high"></figure>` : '<div class="l-band"></div>'}
   ${l.photos.length > 1 ? `<div class="l-gallery">${l.photos.slice(1).map((x) => `<a href="${esc(abs(base, x.url))}" target="_blank" rel="noopener"><img src="${esc(abs(base, x.url))}" alt="${esc(x.caption || l.title)}" loading="lazy"></a>`).join('')}</div>` : ''}
@@ -223,8 +223,8 @@ ${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}">Cal
     <ul class="l-facts">${l.facts.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
   </section>
   <section class="l-actions">
-    ${wa ? `<a class="l-btn l-wa" href="${esc(wa)}" data-track="whatsapp" target="_blank" rel="noopener">Chat on WhatsApp</a>` : ''}
     ${open || !l.unit ? '<a class="l-btn l-main-btn" href="#visit">Book a site visit</a>' : ''}
+    ${wa ? `<a class="l-btn l-wa" href="${esc(wa)}" data-track="whatsapp" target="_blank" rel="noopener"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8s-.4-.1-.6.1-.7.8-.8 1-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.2-.4.7-1.4.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.1 5.1 0 0 0 1.1 2.7 11.7 11.7 0 0 0 4.5 4c1.7.7 2.3.8 3.1.6a2.7 2.7 0 0 0 1.8-1.2 2.2 2.2 0 0 0 .2-1.3c-.1-.1-.3-.2-.5-.3z"/></svg>Chat on WhatsApp</a>` : ''}
     <a class="l-btn l-ghost" href="${esc(explore)}" data-keep>Explore it in 3D</a>
     ${tourUnit ? `<a class="l-btn l-ghost" href="/tour.html?unit=${encodeURIComponent(tourUnit)}" data-keep>Walk through it</a>` : ''}
   </section>
@@ -258,7 +258,7 @@ ${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}">Cal
   </section>
 </main>
 <footer class="l-foot">${b.legalFooter ? `<p>${esc(b.legalFooter)}</p>` : ''}<p>${esc(tenant.name)} · <a href="/">All listings</a> · <a href="/privacy">Privacy</a> · Powered by Kweli</p></footer>
-${wa ? `<a class="l-float" hidden href="${esc(wa)}" data-track="whatsapp" target="_blank" rel="noopener" aria-label="Chat on WhatsApp">WhatsApp</a>` : ''}
+${wa || open || !l.unit ? `<aside class="l-float" aria-label="Quick actions" hidden>${open || !l.unit ? '<a class="l-btn l-main-btn" href="#visit">Book a site visit</a>' : ''}${wa ? `<a class="l-btn l-wa${open || !l.unit ? ' l-wa-icon' : ''}" href="${esc(wa)}" data-track="whatsapp" target="_blank" rel="noopener" aria-label="Chat on WhatsApp"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8s-.4-.1-.6.1-.7.8-.8 1-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.2-.4.7-1.4.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.1 5.1 0 0 0 1.1 2.7 11.7 11.7 0 0 0 4.5 4c1.7.7 2.3.8 3.1.6a2.7 2.7 0 0 0 1.8-1.2 2.2 2.2 0 0 0 .2-1.3c-.1-.1-.3-.2-.5-.3z"/></svg><span>${open || !l.unit ? 'WhatsApp' : 'Chat on WhatsApp'}</span></a>` : ''}</aside>` : ''}
 <script type="module" src="/listing.js"></script>
 </body>
 </html>`;

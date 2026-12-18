@@ -69,11 +69,20 @@ if (ask) {
   };
 }
 
-// The floating WhatsApp button shows once the page's own buttons have scrolled away.
+// The floating actions show once the page's own buttons have scrolled away, and step aside at the booking form.
 const float = document.querySelector('.l-float');
 const actions = document.querySelector('.l-actions');
+const visit = document.getElementById('visit');
 if (float && actions && 'IntersectionObserver' in window) {
-  new IntersectionObserver(([e]) => (float.hidden = e.isIntersecting || e.boundingClientRect.top > 0)).observe(actions);
+  const seen = new Map();
+  const sync = () => {
+    const a = seen.get(actions), v = seen.get(visit);
+    float.hidden = !a || a.isIntersecting || a.boundingClientRect.top > 0 || Boolean(v?.isIntersecting);
+  };
+  const watch = (el, rootMargin) => new IntersectionObserver((es) => { es.forEach((e) => seen.set(e.target, e)); sync(); }, { rootMargin }).observe(el);
+  watch(actions, '0px');
+  // The booking form counts as reached once it fills the upper part of the screen, not when its edge first peeks in.
+  if (visit) watch(visit, '0px 0px -45% 0px');
 }
 
 // Going on to the 3D site keeps the visitor's tab, so the ad stays with them (sessionStorage is per tab).
