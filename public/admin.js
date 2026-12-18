@@ -216,6 +216,12 @@ function renderBoard() {
     const rows = data.deals.filter((d) => dealMatches(d, f) && (!f.source || d.cameFrom === f.source)
       && (!f.flag || (f.flag === 'behind' ? d.arrears > 0 : f.flag === 'call' ? d.follow_up_on && d.follow_up_on <= today : !!d.clik)));
     bar.count(rows.length, data.deals.length, 'deals');
+    if (!data.deals.length) {
+      $('fres').innerHTML = '<div class="card empty"><h3>No deals yet</h3><p class="muted">A deal starts here when a buyer books a site visit, reserves a unit or asks on your listings. Share a listing to get the first one.</p><button type="button" class="btn btn-primary btn-sm" data-tab="share">Open Share and ads</button></div>';
+      $('fres').querySelector('[data-tab]').onclick = () => go('share');
+      return;
+    }
+    if (!rows.length) { $('fres').innerHTML = '<div class="card empty"><h3>No deals match these filters</h3><p class="muted">Clear a filter above to see more.</p></div>'; return; }
     $('fres').innerHTML = `<div class="board" role="region" aria-label="Pipeline stages">${data.stages
       .map((s) => {
         const ds = rows.filter((d) => d.stage === s.id);
@@ -805,7 +811,7 @@ async function renderSettings() {
     </section>
     <section class="card">
       <h3>Team</h3>
-      <table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr></thead><tbody>
+      <table class="cards-sm"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr></thead><tbody>
       ${s.staff.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td>
         <td>${u.email === me.email ? '<span class="small muted">you</span>' : `<button class="btn btn-ghost btn-sm" data-unstaff="${u.id}" data-who="${esc(u.name || u.email)}" aria-label="Remove ${esc(u.name || u.email)} from the team">Remove</button>`}</td></tr>`).join('')}
       </tbody></table>
@@ -825,7 +831,7 @@ async function renderSettings() {
         ${[['off', 'Everyone', 'No sign-in. You don\'t learn who looked.'],
           ['full', 'A free preview, then a quick sign-in', 'The first room (or a lighter scan) is free. Buyers confirm their phone to see the rest, agreeing that you may contact them about it, and become a lead.'],
           ['all', 'Signed-in buyers only', 'Only the title and a picture until they sign in.']].map(([v, l, d]) =>
-          `<label class="row" style="align-items:flex-start;gap:.5rem"><input type="radio" name="gate" value="${v}" ${s.tours.gate === v ? 'checked' : ''} style="margin-top:.3rem"><span><b>${l}</b><br><span class="small muted">${d}</span></span></label>`).join('')}
+          `<label class="choice"><input type="radio" name="gate" value="${v}" ${s.tours.gate === v ? 'checked' : ''}><span><b>${l}</b><span class="small muted">${d}</span></span></label>`).join('')}
         <p class="small ${s.tours.clikSignIn || s.tours.codes ? 'muted' : 'bad'}">Sign-in: ${[s.tours.clikSignIn ? 'Sign in with Clik' : '', s.tours.codes ? 'a code by text' : ''].filter(Boolean).join(' or ') || 'not available yet: connect Clik with sign-in, or switch on your SMS provider, before you turn this on'}.</p>
         <div><button class="btn btn-sm">Save</button></div>
       </form>
@@ -981,7 +987,7 @@ async function renderPlan() {
       ${b.invoices.length ? `<div id="invbar"></div><div id="invres"></div>` : '<p class="small muted">No invoices yet.</p>'}
       <p class="small"><b>How to pay:</b> ${esc(b.payTo)}</p>
     </section></div>`;
-  const invoiceRows = (list) => `<div style="overflow-x:auto"><table><thead><tr><th>Number</th><th>Period</th><th>Plan</th><th class="num">Amount</th><th>Due</th><th>Status</th></tr></thead><tbody>
+  const invoiceRows = (list) => `<div style="overflow-x:auto"><table class="cards-sm"><thead><tr><th>Number</th><th>Period</th><th>Plan</th><th class="num">Amount</th><th>Due</th><th>Status</th></tr></thead><tbody>
       ${list.map((i) => `<tr><td>${esc(i.number)}</td><td>${esc(date(i.period_start))} to ${esc(date(i.period_end))}</td><td>${esc(i.plan)}</td>
         <td class="num">${esc(kes(i.amount))}</td><td>${esc(date(i.due_at))}</td>
         <td><span class="badge ${i.status === 'paid' ? 'b-available' : i.status === 'open' ? 'b-reserved' : 'b-not_for_sale'}">${esc(statusLabel(i.status))}</span>${i.paid_ref ? ` <span class="small muted">${esc(i.paid_ref)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No invoices match these filters.</td></tr>'}
@@ -1049,7 +1055,7 @@ async function loadActivity(before) {
   if (!before) {
     activityFilters.count(rows.length, rows.length, rows.length >= 100 ? 'entries, the newest first ("Older" shows more)' : 'entries');
     $('fres').innerHTML = `<section class="card"><h3>Activity</h3><p class="small muted">Who did what in your staff area, and what Kweli did for you (billing, Clik).</p>
-      <table><thead><tr><th>When</th><th>Who</th><th>What</th><th>On</th><th>Details</th></tr></thead><tbody id="auditrows"></tbody></table>
+      <table class="cards-sm"><thead><tr><th>When</th><th>Who</th><th>What</th><th>On</th><th>Details</th></tr></thead><tbody id="auditrows"></tbody></table>
       <button class="btn btn-ghost btn-sm" id="auditmore" hidden>Older</button></section>`;
   }
   $('auditrows').insertAdjacentHTML('beforeend', html);

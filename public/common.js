@@ -175,11 +175,27 @@ function wireLabels(root) {
 // A box that scrolls sideways (the pipeline board, a wide table in a card) must be reachable with the keyboard, so
 // arrow keys can scroll it. It joins the tab order only while it actually overflows.
 // It gets a role and a name (its heading, if it has one) so a screen reader says what it is.
+// Tables marked .cards-sm show each row as a card on a phone (styles.css): every cell carries its column's
+// heading as data-label, and explicit roles keep the table readable as a table once it is restyled.
+function labelCells() {
+  document.querySelectorAll('table.cards-sm').forEach((t) => {
+    const heads = [...t.querySelectorAll(':scope > thead > tr > th')].map((th) => th.textContent.trim());
+    if (!t.hasAttribute('role')) t.setAttribute('role', 'table');
+    t.querySelectorAll(':scope > thead > tr, :scope > tbody > tr').forEach((tr) => tr.setAttribute('role', 'row'));
+    t.querySelectorAll(':scope > thead > tr > th').forEach((th) => th.setAttribute('role', 'columnheader'));
+    t.querySelectorAll(':scope > tbody > tr').forEach((tr) => [...tr.children].forEach((td, i) => {
+      td.setAttribute('role', td.tagName === 'TH' ? 'rowheader' : 'cell');
+      if (heads[i] && !td.hasAttribute('colspan')) td.dataset.label = heads[i];
+    }));
+  });
+}
+
 const SCROLLERS = '.board, .table-wrap, .card, section';
 const hasTable = (el) => [...el.children].some((c) => c.tagName === 'TABLE');
 let scrollTimer = 0;
 function markScrollers() {
   clearTimeout(scrollTimer);
+  labelCells();
   scrollTimer = setTimeout(() => document.querySelectorAll(SCROLLERS).forEach((el) => {
     if (!el.matches('.board, .table-wrap') && !hasTable(el)) return;
     const scrolls = el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== 'visible';
