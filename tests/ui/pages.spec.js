@@ -56,3 +56,16 @@ test('super-admin companies: on a phone the action buttons stay inside their car
     expect(box.x + box.width, 'a button crosses the card edge').toBeLessThanOrEqual(card.x + card.width);
   }
 });
+
+test('onboarding: every step keeps its name for screen readers, and the current one is marked', async ({ page }) => {
+  await page.goto(`http://kweli.localhost:${PORT}/start.html`);
+  // What screen readers get, not the text content: on a phone the other names are hidden from the eye, never from them.
+  const list = page.getByRole('list').filter({ has: page.getByText('First project') });
+  await expect(list).toMatchAriaSnapshot(`
+    - list:
+      - listitem: 1 Company
+      - listitem: 2 Brand
+      - listitem: 3 First project
+      - listitem: 4 Done`);
+  await expect(list.getByRole('listitem').first()).toHaveAttribute('aria-current', 'step');
+});

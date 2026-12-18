@@ -47,6 +47,11 @@
 
   /* 3D views and dark overlays on them: the same in light and dark */
   --media-bg: #0b1410; --overlay: rgba(21, 32, 26, .86); --on-overlay: #ffffff; --on-overlay-muted: #c9d3ce;
+  --overlay-soft: rgba(14, 20, 17, .72);   /* buttons and notes floating on a 3D view */
+  --overlay-line: rgba(255, 255, 255, .22); /* their edge */
+  --overlay-fade: rgba(0, 0, 0, .55);       /* top and bottom fades, and the full-screen gate behind a card */
+  --on-overlay-soft: rgba(255, 255, 255, .75);
+  --shadow-on-media: 0 10px 30px rgba(0, 0, 0, .35); /* panels floating on a 3D view: strong in light and dark alike */
   --tour-card: linear-gradient(120deg, #15201a, #2c3a33);
   --logo-bg: #ffffff;            /* uploaded logos are drawn for white */
 
