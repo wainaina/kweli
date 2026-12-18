@@ -15,7 +15,7 @@ function login(error = '') {
         <div class="row" style="margin:1.1rem 0 .2rem;color:var(--muted)"><hr style="flex:1;border:0;border-top:1px solid var(--line)"><span class="xs">or open one booking</span><hr style="flex:1;border:0;border-top:1px solid var(--line)"></div>` : ''}
       <p class="muted small">Enter the booking reference from your receipt and the phone number you booked with.</p>
       <form id="login">
-        <label for="l-ref">Booking or tenancy reference</label><input id="l-ref" name="ref" required autocomplete="off" style="text-transform:uppercase" placeholder="e.g. SPAB12CD" />
+        <label for="l-ref">Booking or tenancy reference</label><input id="l-ref" name="ref" required autocomplete="off" class="upper" placeholder="e.g. SPAB12CD" />
         <label for="l-phone">Phone number</label><input id="l-phone" name="phone" required inputmode="tel" autocomplete="tel" />
         <div class="error" role="alert">${esc(error)}</div>
         <button class="btn btn-block" type="submit">Open my account</button>

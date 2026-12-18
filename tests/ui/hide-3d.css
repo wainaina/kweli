@@ -1,0 +1,3 @@
+/* For screenshots only: the 3D views (Cesium map, walk-through) draw a little differently on every run, so their
+   canvases are hidden. Everything drawn over them (buttons, labels, legends, panels) stays in the picture. */
+#map canvas, canvas#view { visibility: hidden !important; }

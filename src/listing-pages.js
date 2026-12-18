@@ -83,7 +83,7 @@ export async function listing(tenantId, projectId, unitNumber) {
   const sale = unit ? unit.status === 'available' && !isLet(unit) : forSale.length > 0;
   const maxPlan = Math.max(0, ...p.plans);
   if (sale) facts.push(`${p.deposit_pct}% deposit`, ...(maxPlan ? [`Pay over up to ${maxPlan} months`] : []));
-  if (p.completion) facts.push(`Ready ${p.completion}`);
+  if (p.completion) facts.push(/^ready\b/i.test(p.completion) ? p.completion : `Ready ${p.completion}`);
 
   const title = unit ? `${unitName(p, unit)} at ${p.name}` : share.headline || p.name;
   const place = [p.location, p.county].filter(Boolean).join(', ');
@@ -200,6 +200,8 @@ ${l.cardFresh && image.endsWith(l.share.card) ? '<meta property="og:image:width"
 <meta name="twitter:title" content="${esc(l.title)}">
 <meta name="twitter:description" content="${esc(l.description)}">
 <script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>
+<link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/fonts/inter.css">
 <link rel="stylesheet" href="/listing.css">
 <style>:root{--brand:${esc(b.primaryColor)};--accent:${esc(b.accentColor)}}</style>
 </head>
@@ -235,7 +237,7 @@ ${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}">Cal
       <label>Your name<input name="name" required maxlength="80" autocomplete="name"></label>
       <label>Phone number<input name="phone" required inputmode="tel" autocomplete="tel" placeholder="07…"></label>
       <label>Your question<textarea name="message" rows="3" maxlength="1000" placeholder="e.g. Is the title ready? Can I pay over 24 months?"></textarea></label>
-      <label class="l-check"><input type="checkbox" name="consent" value="1" required> I agree that ${esc(tenant.name)} may contact me about this and keep my details as its <a href="/privacy">privacy notice</a> explains.</label>
+      <label class="l-check"><input type="checkbox" name="consent" value="1" required> <span>I agree that ${esc(tenant.name)} may contact me about this and keep my details as its <a href="/privacy">privacy notice</a> explains.</span></label>
       <button class="l-btn l-ghost">Send</button>
       <p class="l-msg" id="askmsg" role="status"></p>
     </form>
@@ -247,7 +249,7 @@ ${b.phone ? `<a class="l-call" href="tel:${esc(b.phone.replace(/\s/g, ''))}">Cal
       <label>Phone number<input name="phone" required inputmode="tel" autocomplete="tel" placeholder="07…"></label>
       <label>Day<input name="date" type="date" required></label>
       <label>Pickup<select name="pickup">${b.siteVisitPickupPoints.map((x) => `<option>${esc(x)}</option>`).join('')}</select></label>
-      <label class="l-check"><input type="checkbox" name="consent" value="1" required> I agree that ${esc(tenant.name)} may contact me about this and keep my details as its <a href="/privacy">privacy notice</a> explains.</label>
+      <label class="l-check"><input type="checkbox" name="consent" value="1" required> <span>I agree that ${esc(tenant.name)} may contact me about this and keep my details as its <a href="/privacy">privacy notice</a> explains.</span></label>
       <button class="l-btn l-main-btn">Book my visit</button>
       <p class="l-msg" id="visitmsg" role="status"></p>
     </form>

@@ -27,10 +27,31 @@ jobs:
       # and real message sending stays off (KWELI_MESSAGES_LIVE is never set here).
       - run: npm test
 
+  # Every main screen at phone and desktop size in a real browser: an axe scan (WCAG 2.2 AA) and no console errors.
+  # Screenshots are compared on macOS only (npm run ui), where the baselines are approved; Linux draws fonts differently.
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --ignore-snapshots
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
+
   # Deploy only what passed: after the tests pass on main, move the `deploy` branch to that commit.
   # DigitalOcean App Platform watches `deploy` (not `main`) and deploys each push to it.
   deploy:
-    needs: test
+    needs: [test, ui]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
