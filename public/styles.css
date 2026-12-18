@@ -599,6 +599,7 @@ body.has-nav .card > table { min-width: 34rem; }
 .pill.active { background: var(--positive-bg); color: var(--positive); border-color: transparent; }
 .pill.suspended { background: var(--negative-bg); color: var(--bad); }
 .totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem; margin-bottom: .8rem; }
+@media (max-width: 600px) { .totals { grid-template-columns: 1fr 1fr; } .totals > :last-child:nth-child(odd) { grid-column: 1 / -1; } }
 .totals b { display: block; font-size: var(--text-xl); font-weight: 700; font-variant-numeric: tabular-nums; }
 .totals span { font-size: var(--text-xs); color: var(--muted); }
 

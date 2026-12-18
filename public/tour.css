@@ -2,13 +2,13 @@ body.tour { margin: 0; overflow: hidden; background: var(--media-bg); color: var
 body.tour canvas#view { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: grab; touch-action: none; }
 body.tour canvas#view:active { cursor: grabbing; }
 
-.t-btn { background: rgba(14, 20, 17, .72); color: var(--on-overlay); border: 1px solid rgba(255, 255, 255, .22); border-radius: var(--radius-pill);
+.t-btn { background: var(--overlay-soft); color: var(--on-overlay); border: 1px solid var(--overlay-line); border-radius: var(--radius-pill);
   padding: .45rem .9rem; font: 600 var(--text-sm) var(--font); cursor: pointer; backdrop-filter: blur(6px); }
-.t-btn:hover, .t-btn:focus-visible { background: rgba(14, 20, 17, .9); border-color: var(--on-overlay); }
+.t-btn:hover, .t-btn:focus-visible { background: var(--overlay); border-color: var(--on-overlay); }
 .t-btn[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: var(--brand-contrast); }
 
 .t-top { position: fixed; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: .9rem; padding: .8rem 1rem;
-  background: linear-gradient(rgba(0, 0, 0, .55), transparent); pointer-events: none; }
+  background: linear-gradient(var(--overlay-fade), transparent); pointer-events: none; }
 .t-top > * { pointer-events: auto; }
 .t-title h1 { margin: 0; font: 600 var(--text-xl) var(--font); text-shadow: 0 1px 4px #000; }
 .t-sub { font: var(--text-sm) var(--font); opacity: .85; text-shadow: 0 1px 3px #000; }
@@ -16,14 +16,14 @@ body.tour canvas#view:active { cursor: grabbing; }
 .t-real::first-letter { color: var(--map-sold); }
 
 .t-cta { position: fixed; right: 1rem; top: 4.6rem; width: 270px; background: var(--surface); color: var(--text);
-  border-radius: var(--radius-md); padding: var(--space-4); box-shadow: 0 10px 30px rgba(0, 0, 0, .35); font: var(--text-sm) var(--font); }
+  border-radius: var(--radius-md); padding: var(--space-4); box-shadow: var(--shadow-overlay); font: var(--text-sm) var(--font); }
 .t-cta h2 { margin: 0 0 .2rem; font-size: var(--text-lg); }
 .t-cta .price { font-size: var(--text-xl); font-weight: 700; color: var(--brand-ink); font-variant-numeric: tabular-nums; }
 .t-cta .btn { margin-top: .55rem; }
 .t-cta .wysiwyg { margin-top: .7rem; padding-top: .6rem; border-top: 1px solid var(--border); font-size: var(--text-xs); color: var(--text-muted); }
 
 .t-bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 1rem; display: flex; align-items: flex-end; gap: 1rem;
-  background: linear-gradient(transparent, rgba(0, 0, 0, .55)); pointer-events: none; }
+  background: linear-gradient(transparent, var(--overlay-fade)); pointer-events: none; }
 .t-bottom > * { pointer-events: auto; }
 .t-stations { display: flex; flex-wrap: wrap; gap: .45rem; }
 .t-help { font: var(--text-xs) var(--font); opacity: .85; text-shadow: 0 1px 3px #000; margin-left: auto; text-align: right; max-width: 330px; }
@@ -31,26 +31,26 @@ body.tour canvas#view:active { cursor: grabbing; }
 .t-pad .t-btn { width: 52px; height: 52px; padding: 0; font-size: var(--text-lg); }
 @media (pointer: coarse) { .t-pad { display: flex; } }
 
-.t-note { position: fixed; left: 1rem; top: 4.6rem; max-width: 330px; font: var(--text-xs) var(--font); background: rgba(14, 20, 17, .7);
+.t-note { position: fixed; left: 1rem; top: 4.6rem; max-width: 330px; font: var(--text-xs) var(--font); background: var(--overlay-soft);
   border-radius: 10px; padding: .55rem .75rem; line-height: 1.4; }
 .t-note:empty { display: none; }
-.t-credit { position: fixed; right: 1rem; bottom: 4.6rem; font: var(--text-xs) var(--font); color: rgba(255, 255, 255, .75); text-decoration: none; max-width: 360px; text-align: right; }
+.t-credit { position: fixed; right: 1rem; bottom: 4.6rem; font: var(--text-xs) var(--font); color: var(--on-overlay-soft); text-decoration: none; max-width: 360px; text-align: right; }
 .t-credit:hover { color: var(--on-overlay); text-decoration: underline; }
 
 .t-hotspots { position: fixed; inset: 0; pointer-events: none; }
 .t-hot { position: absolute; transform: translate(-50%, -50%); pointer-events: auto; display: flex; flex-direction: column; align-items: center; gap: .3rem;
   background: none; border: 0; color: var(--on-overlay); cursor: pointer; font: 600 var(--text-sm) var(--font); text-shadow: 0 1px 4px #000; }
-.t-hot i { width: 42px; height: 42px; border-radius: 50%; border: 3px solid var(--on-overlay); background: color-mix(in srgb, var(--brand) 75%, transparent); box-shadow: 0 0 0 6px rgba(255, 255, 255, .25);
+.t-hot i { width: 42px; height: 42px; border-radius: 50%; border: 3px solid var(--on-overlay); background: color-mix(in srgb, var(--brand) 75%, transparent); box-shadow: 0 0 0 6px var(--overlay-line);
   display: grid; place-items: center; font-style: normal; font-size: var(--text-lg); transition: transform var(--dur-fast); }
 .t-hot:hover i, .t-hot:focus-visible i { transform: scale(1.15); }
 
 .t-loading { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: .8rem; background: var(--media-bg); font: var(--text-md) var(--font); transition: opacity .6s; }
 .t-loading.done { opacity: 0; pointer-events: none; }
-.t-spinner { width: 38px; height: 38px; border-radius: 50%; border: 4px solid rgba(255, 255, 255, .2); border-top-color: var(--on-overlay); animation: tspin 1s linear infinite; }
+.t-spinner { width: 38px; height: 38px; border-radius: 50%; border: 4px solid var(--overlay-line); border-top-color: var(--on-overlay); animation: tspin 1s linear infinite; }
 @keyframes tspin { to { transform: rotate(360deg); } }
 .t-fade { position: fixed; inset: 0; background: var(--media-bg); opacity: 0; pointer-events: none; transition: opacity .35s; }
 .t-fade.on { opacity: 1; }
-.t-debug { position: fixed; left: 1rem; bottom: 5rem; background: rgba(0, 0, 0, .7); padding: .5rem; font: var(--text-xs) var(--font-mono); margin: 0; }
+.t-debug { position: fixed; left: 1rem; bottom: 5rem; background: var(--overlay); padding: .5rem; font: var(--text-xs) var(--font-mono); margin: 0; }
 
 @media (max-width: 720px) {
   .t-cta { top: auto; bottom: 5.6rem; right: .6rem; left: .6rem; width: auto; padding: .7rem; }
@@ -61,8 +61,8 @@ body.tour canvas#view:active { cursor: grabbing; }
 /* The gate: locked rooms, the bar, the sign-in dialog */
 .t-locked { opacity: .7; }
 .t-gatebar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 4.8rem; background: var(--brand); color: var(--brand-contrast); border: 0; border-radius: var(--radius-pill);
-  padding: .65rem 1.2rem; font: 600 var(--text-md) var(--font); cursor: pointer; box-shadow: 0 6px 20px rgba(0, 0, 0, .4); }
-.t-gate { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); display: grid; place-items: center; z-index: 20; padding: 1rem; }
+  padding: .65rem 1.2rem; font: 600 var(--text-md) var(--font); cursor: pointer; box-shadow: var(--shadow-overlay); }
+.t-gate { position: fixed; inset: 0; background: var(--overlay-fade); display: grid; place-items: center; z-index: 20; padding: 1rem; }
 .t-gate-box { position: relative; background: var(--surface); color: var(--text); border-radius: var(--radius-md); padding: var(--space-5); width: min(380px, 100%); font: var(--text-sm) var(--font); }
 .t-gate-box h2 { margin: 0 0 .4rem; font-size: var(--text-xl); }
 .t-gate-x { position: absolute; top: .5rem; right: .6rem; background: none; border: 0; font-size: var(--text-lg); cursor: pointer; color: inherit; }
