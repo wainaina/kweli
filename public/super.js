@@ -1,4 +1,5 @@
 import { api, esc, kes, date, dateTime, toast, icon, restoreTabFocus, statusLabel } from './common.js';
+import { confirmDialog, promptDialog } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem('kweli-super') || '';
@@ -88,15 +89,15 @@ async function companies(rows) {
       at this host's /s/&lt;slug&gt;/ address; press "Own subdomain live" after adding the record (and the app's domain).</p>
     <p class="small muted">Suspending closes the company's public site and staff area and signs its staff out. Nothing is deleted.
       A company suspended for an unpaid invoice can still sign in to see it, and is unsuspended when the invoice is marked paid.</p>`;
-  document.querySelectorAll('[data-to]').forEach((b) => (b.onclick = () => {
+  document.querySelectorAll('[data-to]').forEach((b) => (b.onclick = async () => {
     const to = b.dataset.to;
-    if (to === 'suspended' && !confirm(`Suspend ${b.dataset.id}? Their site goes offline until you unsuspend it.`)) return;
+    if (to === 'suspended' && !(await confirmDialog({ title: `Suspend ${b.dataset.id}?`, message: 'Their site goes offline and their staff are signed out until you unsuspend it.', confirmLabel: 'Suspend', destructive: true }))) return;
     act(() => call(`/api/super/tenants/${encodeURIComponent(b.dataset.id)}/status`, { method: 'POST', body: { status: to } }), to === 'suspended' ? 'Suspended' : 'Active again');
   }));
   document.querySelectorAll('[data-bill]').forEach((b) => (b.onclick = () => billingBox(b.dataset.bill)));
-  document.querySelectorAll('[data-sub]').forEach((b) => (b.onclick = () => {
+  document.querySelectorAll('[data-sub]').forEach((b) => (b.onclick = async () => {
     const id = b.dataset.sub, live = Boolean(b.dataset.live);
-    if (live && !confirm(`Move ${id} to its own subdomain? Only once it has paid and its DNS record and the app's domain are in place, or its site stops loading.`)) return;
+    if (live && !(await confirmDialog({ title: `Move ${id} to its own subdomain?`, message: "Only once it has paid and its DNS record and the app's domain are in place, or its site stops loading.", confirmLabel: 'Move it' }))) return;
     act(() => call(`/api/super/tenants/${encodeURIComponent(id)}/subdomain`, { method: 'POST', body: { live } }), live ? 'Now on its own subdomain' : 'Back on the /s/ address');
   }));
 }
@@ -134,13 +135,13 @@ async function invoices() {
     const r = await call('/api/super/billing/run', { method: 'POST' });
     toast(`Invoiced ${r.invoiced.length}, suspended ${r.suspended.length}`, 'ok');
   });
-  document.querySelectorAll('[data-paid]').forEach((b) => (b.onclick = () => {
-    const ref = prompt('Payment reference (e.g. the M-Pesa receipt)');
+  document.querySelectorAll('[data-paid]').forEach((b) => (b.onclick = async () => {
+    const ref = await promptDialog({ title: 'Mark this invoice paid', label: 'Payment reference', placeholder: 'For example, the M-Pesa receipt', maxLength: 60, confirmLabel: 'Mark paid' });
     if (ref === null) return;
     act(() => call(`/api/super/invoices/${b.dataset.paid}/paid`, { method: 'POST', body: { ref } }), 'Recorded');
   }));
-  document.querySelectorAll('[data-void]').forEach((b) => (b.onclick = () => {
-    const note = prompt('Why void this invoice?');
+  document.querySelectorAll('[data-void]').forEach((b) => (b.onclick = async () => {
+    const note = await promptDialog({ title: 'Void this invoice?', label: 'Why?', multiline: true, maxLength: 300, confirmLabel: 'Void invoice', destructive: true });
     if (note === null) return;
     act(() => call(`/api/super/invoices/${b.dataset.void}/void`, { method: 'POST', body: { note } }), 'Voided');
   }));
@@ -157,11 +158,11 @@ async function domains() {
         <button class="btn btn-ghost btn-sm" data-drop="${esc(d.host)}">Remove</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No custom domains yet.</td></tr>'}
     </tbody></table>
     <p class="small muted">Certificates are issued by the TLS proxy only for live domains (it asks <code>/api/platform/domain-check</code>).</p></div>`;
-  document.querySelectorAll('[data-drop]').forEach((b) => (b.onclick = () => {
-    if (confirm(`Remove ${b.dataset.drop} from ${'its company'}? The site stops answering there.`)) act(() => call('/api/super/domains/remove', { method: 'POST', body: { host: b.dataset.drop } }), 'Removed');
+  document.querySelectorAll('[data-drop]').forEach((b) => (b.onclick = async () => {
+    if (await confirmDialog({ title: `Remove ${b.dataset.drop}?`, message: "The company's site stops answering at this address.", confirmLabel: 'Remove', destructive: true })) act(() => call('/api/super/domains/remove', { method: 'POST', body: { host: b.dataset.drop } }), 'Removed');
   }));
-  document.querySelectorAll('[data-force]').forEach((b) => (b.onclick = () => {
-    if (confirm(`Route ${b.dataset.force} without the DNS check? Only if you confirmed the company owns it.`)) act(() => call('/api/super/domains/verify', { method: 'POST', body: { host: b.dataset.force } }), 'Verified');
+  document.querySelectorAll('[data-force]').forEach((b) => (b.onclick = async () => {
+    if (await confirmDialog({ title: `Route ${b.dataset.force} without the DNS check?`, message: 'Only if you have confirmed the company owns it.', confirmLabel: 'Mark verified' })) act(() => call('/api/super/domains/verify', { method: 'POST', body: { host: b.dataset.force } }), 'Verified');
   }));
 }
 
@@ -200,7 +201,7 @@ async function processing() {
     act(() => call('/api/super/compute', { method: 'POST', body: { mode: f.mode, cloud: { gpu: f.gpu, image: f.image, maxMachines: Number(f.maxMachines), maxHours: Number(f.maxHours), idleMinutes: Number(f.idleMinutes) } } }), 'Saved');
   };
   $('addw').onclick = async () => {
-    const name = prompt('Name this computer, for example "Office Mac"');
+    const name = await promptDialog({ title: 'Add a computer', label: 'Name', placeholder: 'For example, Office Mac', required: true, maxLength: 80, confirmLabel: 'Add' });
     if (!name) return;
     try {
       const r = await call('/api/super/compute/workers', { method: 'POST', body: { name } });
@@ -208,8 +209,8 @@ async function processing() {
         <pre style="white-space:pre-wrap;margin:.4rem 0 0">KWELI_URL=${esc(location.origin)} KWELI_WORKER_KEY=${esc(r.key)} node worker/capture-worker.mjs</pre></div>`;
     } catch (e) { toast(e.message, 'error'); }
   };
-  document.querySelectorAll('[data-revoke]').forEach((b) => (b.onclick = () => {
-    if (confirm('Remove this computer? Its key stops working and any scan it was making goes back to the queue.')) act(() => call(`/api/super/compute/workers/${b.dataset.revoke}`, { method: 'DELETE' }), 'Removed');
+  document.querySelectorAll('[data-revoke]').forEach((b) => (b.onclick = async () => {
+    if (await confirmDialog({ title: 'Remove this computer?', message: 'Its key stops working and any scan it was making goes back to the queue.', confirmLabel: 'Remove', destructive: true })) act(() => call(`/api/super/compute/workers/${b.dataset.revoke}`, { method: 'DELETE' }), 'Removed');
   }));
 }
 

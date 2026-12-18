@@ -1,6 +1,7 @@
 // Staff portal: changes to a sale (discount, late-payment charge, new plan, refund, move to another unit
 // or buyer). Sales staff ask; owners approve. Shown on the deal and, while waiting, on Follow-ups.
 import { api, esc, kes, dateTime, toast } from './common.js';
+import { promptDialog, confirmDialog } from './ui.js';
 
 const KINDS = {
   discount: 'Discount',
@@ -25,7 +26,7 @@ export function changeRows(list, { isOwner, showDeal = false }) {
 export function wireDecisions(root, { token, after }) {
   root.querySelectorAll('[data-approve],[data-reject]').forEach((b) => (b.onclick = async () => {
     const approve = Boolean(b.dataset.approve);
-    const reason = approve ? '' : prompt('Why? (the person who asked will see this)');
+    const reason = approve ? '' : await promptDialog({ title: 'Turn down this change?', label: 'Why? The person who asked will see this.', multiline: true, maxLength: 300, confirmLabel: 'Turn down', destructive: true });
     if (reason === null) return;
     try {
       await api(`/api/admin/changes/${b.dataset.approve || b.dataset.reject}/${approve ? 'approve' : 'reject'}`, { method: 'POST', token: token(), body: { reason } });
@@ -65,7 +66,7 @@ export async function changeBox(el, { token, dealId, deal, isOwner, after }) {
     const all = Object.fromEntries(new FormData(f));
     const keep = { discount: ['amount'], charge: ['amount', 'dueInDays'], refund: ['amount', 'receipt', 'cancel'], plan: ['months', 'start'], move_unit: ['plotId', 'price'], move_buyer: ['name', 'phone', 'email'] }[all.kind];
     const body = { kind: all.kind, note: all.note, ...Object.fromEntries(keep.map((k) => [k, all[k]])) };
-    if (body.cancel && !confirm('Cancel this sale? The unit goes back on sale and no more reminders go to the buyer.')) return;
+    if (body.cancel && !(await confirmDialog({ title: 'Cancel this sale?', message: 'The unit goes back on sale and no more reminders go to the buyer.', confirmLabel: 'Cancel the sale', cancelLabel: 'Keep it', destructive: true }))) return;
     try {
       const r = await api(`/api/admin/deals/${dealId}/changes`, { method: 'POST', token: token(), body });
       toast(r.status === 'approved' ? 'Changed' : 'Sent to an owner to approve', 'ok');

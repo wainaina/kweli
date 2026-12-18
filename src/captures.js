@@ -65,13 +65,14 @@ export async function ensureBuiltins(tenantId) {
   const ids = Object.keys(builtinTours());
   if (!ids.length) return;
   const used = await db.all(`SELECT DISTINCT tour FROM plots WHERE tenant_id = ? AND tour IN (${ids.map(() => '?').join(', ')})
-    AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.tenant_id = plots.tenant_id AND c.id = plots.tour)`, [tenantId, ...ids]);
-  for (const { tour } of used) {
-    const m = builtinTours()[tour];
-    await db.run(`INSERT INTO captures (tenant_id, id, kind, status, source, title, scope, captured_by, manifest, published_at, published_by, created_by)
-      VALUES (?, ?, ?, 'published', 'builtin', ?, ?, 'Kweli demo', ?, now(), 'Kweli', 'Kweli') ON CONFLICT DO NOTHING`,
-    [tenantId, m.id, m.kind, m.title, m.scope === 'unit' ? 'unit' : 'show', JSON.stringify(m)]);
-  }
+    AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.tenant_id = plots.tenant_id AND c.id = plots.tour) ORDER BY tour`, [tenantId, ...ids]);
+  if (!used.length) return;
+  // One statement, so every demo tour gets the same time and lists in a stable order (by id) even when two
+  // requests add them at once.
+  const rows = used.map(({ tour }) => builtinTours()[tour]);
+  await db.run(`INSERT INTO captures (tenant_id, id, kind, status, source, title, scope, captured_by, manifest, published_at, published_by, created_by)
+    VALUES ${rows.map(() => "(?, ?, ?, 'published', 'builtin', ?, ?, 'Kweli demo', ?, now(), 'Kweli', 'Kweli')").join(', ')} ON CONFLICT DO NOTHING`,
+  rows.flatMap((m) => [tenantId, m.id, m.kind, m.title, m.scope === 'unit' ? 'unit' : 'show', JSON.stringify(m)]));
 }
 
 // ---------------- reading ----------------
@@ -336,7 +337,7 @@ export async function publish(tenantId, id, body, actor) {
 /** A project whose model was taken down shows its newest other published model (a shipped demo one too), or none. */
 async function fallBackModel(tenantId, id) {
   await db.run(`UPDATE projects p SET model = COALESCE((SELECT c.id FROM captures c WHERE c.tenant_id = p.tenant_id AND c.project_id = p.id
-      AND c.kind = 'model' AND c.status = 'published' AND c.id <> ? ORDER BY c.published_at DESC NULLS LAST LIMIT 1), '')
+      AND c.kind = 'model' AND c.status = 'published' AND c.id <> ? ORDER BY c.published_at DESC NULLS LAST, c.id LIMIT 1), '')
     WHERE p.tenant_id = ? AND p.model = ?`, [id, tenantId, id]);
 }
 

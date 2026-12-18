@@ -6,6 +6,7 @@
 // 3D models: upload the architect's .glb; place it on the site, map its parts to units, set spots, publish
 // (it then shows on the project's map instead of the drawn blocks).
 import { api, esc, toast } from './common.js';
+import { confirmDialog } from './ui.js';
 import { filterBar, matchesText } from './filters.js';
 
 const LABEL = { pano: '360° photos', splat: '3D scan', model: '3D model', drone_site: 'Drone site' };
@@ -239,9 +240,9 @@ function wireEditor() {
     saveRooms(rs);
   }));
   ctx.body.querySelectorAll('[data-show]').forEach((b) => (b.onclick = () => frame({ type: 'tour-show', room: rooms()[Number(b.dataset.show)].name })));
-  ctx.body.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => {
+  ctx.body.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
     const gone = rooms()[Number(b.dataset.del)].name;
-    if (!confirm(`Remove "${gone}" and the links to it?`)) return;
+    if (!(await confirmDialog({ title: `Remove "${gone}"?`, message: 'The links to it from other rooms go too.', confirmLabel: 'Remove', destructive: true }))) return;
     const rs = structuredClone(rooms()).filter((r) => r.name !== gone);
     rs.forEach((r) => (r.hotspots = r.hotspots.filter((h) => h.to !== gone)));
     saveRooms(rs);
@@ -286,7 +287,7 @@ function wireEditor() {
     } catch (e) { toast(e.message, 'error'); }
   };
   if ($('cap-archive')) $('cap-archive').onclick = async () => {
-    if (!confirm('Archive this walk-through? It disappears from this list.')) return;
+    if (!(await confirmDialog({ title: 'Archive this walk-through?', message: 'It disappears from this list.', confirmLabel: 'Archive', destructive: true }))) return;
     try {
       await call(`/api/admin/captures/${c.id}/archive`, { method: 'POST' });
       renderCaptures(ctx);
@@ -524,7 +525,7 @@ function wireScan() {
     try { cur = await call(`/api/admin/captures/${c.id}/retry`, { method: 'POST' }); drawEditor(); } catch (e) { toast(e.message, 'error'); }
   };
   if ($('cap-cancel-scan')) $('cap-cancel-scan').onclick = async () => {
-    if (!confirm('Stop processing and archive this scan?')) return;
+    if (!(await confirmDialog({ title: 'Stop processing and archive this scan?', confirmLabel: 'Stop and archive', cancelLabel: 'Keep processing', destructive: true }))) return;
     try { await call(`/api/admin/captures/${c.id}/archive`, { method: 'POST' }); renderCaptures(ctx); } catch (e) { toast(e.message, 'error'); }
   };
   ctx.body.querySelectorAll('.cap-sname').forEach((inp) => (inp.onchange = () => {

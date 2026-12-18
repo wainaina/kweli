@@ -1,4 +1,5 @@
 import { api, esc, kes, date, dateTime, planLabel, statusLabel, loadBrand, toast, icon, openDocument } from './common.js';
+import { confirmDialog, promptDialog } from './ui.js';
 import { renderCaptures } from './admin-captures.js';
 import { renderShare } from './admin-share.js';
 import { renderStock } from './admin-stock.js';
@@ -301,11 +302,11 @@ async function renderFollowUps() {
   draw(bar.filters);
   wireDecisions($('tabbody'), { token: () => token, after: () => renderFollowUps() });
   document.querySelectorAll('[data-erase]').forEach((b) => (b.onclick = async () => {
-    if (!confirm("Delete this buyer's name, phone, email and messages? Payment records stay, without their name. This can't be undone.")) return;
+    if (!(await confirmDialog({ title: "Delete this buyer's details?", message: "Their name, phone, email and messages are deleted. Payment records stay, without their name. This can't be undone.", confirmLabel: 'Delete', destructive: true }))) return;
     try { await call(`/api/admin/privacy/${b.dataset.erase}/erase`, { method: 'POST' }); toast('Deleted', 'ok'); renderFollowUps(); } catch (e) { toast(e.message, 'error'); }
   }));
   document.querySelectorAll('[data-pclose]').forEach((b) => (b.onclick = async () => {
-    const outcome = prompt('What did you tell them? (kept with the request)');
+    const outcome = await promptDialog({ title: 'Close this request', label: 'What did you tell them? (kept with the request)', multiline: true, maxLength: 300, confirmLabel: 'Close request' });
     if (outcome === null) return;
     try { await call(`/api/admin/privacy/${b.dataset.pclose}/close`, { method: 'POST', body: { outcome } }); renderFollowUps(); } catch (e) { toast(e.message, 'error'); }
   }));
@@ -476,7 +477,7 @@ async function openDeal(id) {
   $('modalcard').querySelectorAll('[data-stage]').forEach(
     (b) =>
       (b.onclick = async () => {
-        const note = b.dataset.stage === 'lost' ? prompt('Reason (e.g. chose another company, no response):') : '';
+        const note = b.dataset.stage === 'lost' ? await promptDialog({ title: 'Mark as lost', label: 'Reason', placeholder: 'For example: chose another company, no response', confirmLabel: 'Mark as lost', destructive: true }) : '';
         if (note === null) return;
         try {
           await call(`/api/admin/deals/${id}/stage`, { method: 'POST', body: { stage: b.dataset.stage, note } });
@@ -554,7 +555,7 @@ async function renderClikPart(id) {
     ${canEdit() ? `<form class="composer" id="clikchat"><label class="sr-only" for="chattext">Message</label><input id="chattext" name="text" maxlength="4000" placeholder="Reply to the buyer…" autocomplete="off" /><label class="btn btn-ghost btn-sm" title="Attach an image or a PDF (up to 10 MB)">${icon('doc', 14)}<span class="sr-only">Attach a file</span><input type="file" name="file" accept="image/jpeg,image/png,image/webp,image/gif,application/pdf" hidden /></label><button class="btn btn-sm">Send</button></form><p class="xs muted" id="chatfile" hidden></p>` : ''}`;
   scrollChat(box);
   box.querySelectorAll('[data-clik]').forEach((b) => (b.onclick = async () => {
-    if (b.dataset.clik === 'withdraw' && !confirm('Withdraw this offer on Clik? The buyer will see it is no longer open.')) return;
+    if (b.dataset.clik === 'withdraw' && !(await confirmDialog({ title: 'Withdraw this offer on Clik?', message: 'The buyer will see it is no longer open.', confirmLabel: 'Withdraw', destructive: true }))) return;
     b.disabled = true;
     try {
       await call(`/api/admin/deals/${id}/clik/${b.dataset.clik}`, { method: 'POST' });
@@ -794,7 +795,7 @@ async function renderClik() {
     }
   };
   act($('clikremove'), async () => {
-    if (!confirm('Disconnect Clik? Listings stay on Clik until you remove them there.')) return;
+    if (!(await confirmDialog({ title: 'Disconnect Clik?', message: 'Listings stay on Clik until you remove them there.', confirmLabel: 'Disconnect', destructive: true }))) return;
     await call('/api/admin/clik/key', { method: 'PUT', body: { key: '' } });
     renderClik();
   });
@@ -848,7 +849,7 @@ async function renderSettings() {
       <h3>Team</h3>
       <table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr></thead><tbody>
       ${s.staff.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td>
-        <td>${u.email === me.email ? '<span class="small muted">you</span>' : `<button class="btn btn-ghost btn-sm" data-unstaff="${u.id}">Remove</button>`}</td></tr>`).join('')}
+        <td>${u.email === me.email ? '<span class="small muted">you</span>' : `<button class="btn btn-ghost btn-sm" data-unstaff="${u.id}" data-who="${esc(u.name || u.email)}" aria-label="Remove ${esc(u.name || u.email)} from the team">Remove</button>`}</td></tr>`).join('')}
       </tbody></table>
       <p class="small muted">Owners manage settings and the team; sales staff work the pipeline; viewers can only look.</p>
       <form id="addstaff">
@@ -947,7 +948,7 @@ async function renderSettings() {
     }
   };
   document.querySelectorAll('[data-unstaff]').forEach((btn) => (btn.onclick = async () => {
-    if (!confirm('Remove this person from the team?')) return;
+    if (!(await confirmDialog({ title: `Remove ${btn.dataset.who} from the team?`, message: 'They can no longer sign in.', confirmLabel: 'Remove', destructive: true }))) return;
     await call(`/api/admin/staff/${btn.dataset.unstaff}`, { method: 'DELETE' }).catch((err) => toast(err.message, 'error'));
     renderSettings();
   }));
@@ -990,7 +991,7 @@ async function renderDomains() {
     renderDomains();
   }));
   document.querySelectorAll('[data-undomain]').forEach((btn) => (btn.onclick = async () => {
-    if (!confirm(`Stop serving your site at ${btn.dataset.undomain}?`)) return;
+    if (!(await confirmDialog({ title: `Stop serving your site at ${btn.dataset.undomain}?`, message: 'Visitors to that address will no longer reach your site.', confirmLabel: 'Stop serving', destructive: true }))) return;
     await call(`/api/admin/domains/${encodeURIComponent(btn.dataset.undomain)}`, { method: 'DELETE' }).catch((err) => toast(err.message, 'error'));
     renderDomains();
   }));

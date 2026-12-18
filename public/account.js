@@ -1,5 +1,6 @@
 import { api, esc, kes, date, planLabel, loadBrand, toast, paymentPrompt, icon, openDocument } from './common.js';
 import { timelineHtml, chatHtml, scrollChat, stateBadge } from './clik-ui.js';
+import { promptDialog } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 let brand;
@@ -141,7 +142,7 @@ function render(a) {
     try { await api('/api/account/privacy/messages', { method: 'POST', body: { ...creds, stop: true } }); toast('Done: no more SMS or email reminders', 'ok'); } catch (e) { toast(e.message, 'error'); }
   };
   $('pv-erase').onclick = async () => {
-    const reason = prompt('Ask the company to delete your details. Anything to add? (optional)');
+    const reason = await promptDialog({ title: 'Ask the company to delete your details?', label: 'Anything to add? (optional)', multiline: true, confirmLabel: 'Send request' });
     if (reason === null) return;
     try { const r = await api('/api/account/privacy/erase', { method: 'POST', body: { ...creds, reason } }); toast(r.already ? 'Your request is already with the company' : 'Sent. The company will reply.', 'ok'); } catch (e) { toast(e.message, 'error'); }
   };
