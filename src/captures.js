@@ -99,7 +99,7 @@ async function usage(tenantId, ids) {
 
 export async function list(tenantId) {
   await ensureBuiltins(tenantId);
-  const rows = await db.all("SELECT * FROM captures WHERE tenant_id = ? AND status <> 'archived' ORDER BY (source = 'builtin'), updated_at DESC", [tenantId]);
+  const rows = await db.all("SELECT * FROM captures WHERE tenant_id = ? AND status <> 'archived' ORDER BY (source = 'builtin'), updated_at DESC, id", [tenantId]);
   const used = await usage(tenantId, rows.map((r) => r.id));
   return rows.map((r) => shape(r, used[r.id] || []));
 }

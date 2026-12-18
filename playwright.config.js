@@ -20,7 +20,8 @@ function chromium() {
   return undefined;
 }
 const executablePath = chromium();
-// Another copy of the checks (a second checkout, say) can run beside this one on its own port.
+// Another copy of the checks (a second checkout, say) can run beside this one on its own port. Screenshots are
+// approved on 4900: on another port, pages that show their own address (share links) differ, so compare on 4900.
 const port = Number(process.env.KWELI_UI_PORT ||= '4900');
 
 export default defineConfig({

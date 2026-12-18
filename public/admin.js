@@ -257,7 +257,7 @@ function renderBoard() {
     const rows = data.deals.filter((d) => dealMatches(d, f) && (!f.source || d.cameFrom === f.source)
       && (!f.flag || (f.flag === 'behind' ? d.arrears > 0 : f.flag === 'call' ? d.follow_up_on && d.follow_up_on <= today : !!d.clik)));
     bar.count(rows.length, data.deals.length, 'deals');
-    $('fres').innerHTML = `<div class="board">${data.stages
+    $('fres').innerHTML = `<div class="board" role="region" aria-label="Pipeline stages">${data.stages
       .map((s) => {
         const ds = rows.filter((d) => d.stage === s.id);
         return `<section class="col" aria-label="${esc(s.label)}"><h4><span>${esc(s.label)}</span><span class="pill">${ds.length}</span></h4>${ds.map(card).join('') || '<p class="xs muted" style="text-align:center;margin:1.2rem 0">None</p>'}</section>`;

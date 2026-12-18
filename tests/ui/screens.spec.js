@@ -67,7 +67,9 @@ for (const [name, url, ready, who, section] of SCREENS) {
     if (name === 'home') await expect(page.locator('.cesium-widget-errorPanel'), 'the 3D map failed to render').toHaveCount(0);
     await expect(page).toHaveScreenshot(`${name}.png`, { fullPage: true, stylePath: 'tests/ui/hide-3d.css', timeout: 30_000 });
     const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
-    const found = axe.violations.map((v) => `${v.id} (${v.nodes.length}): ${v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(' | ')}`);
+    // Each finding names the rule, where it is, the element and why, so a failure on CI can be read from the log.
+    const found = axe.violations.map((v) => `${v.id} (${v.nodes.length}): ${v.nodes.slice(0, 3).map((n) =>
+      `${n.target.join(' ')} ${n.html.slice(0, 120)} [${(n.failureSummary || '').replace(/\s+/g, ' ').slice(0, 160)}]`).join(' | ')}`);
     expect.soft(found, 'axe WCAG 2.2 AA violations').toEqual([]);
     expect.soft(errors, 'console errors').toEqual([]);
   });

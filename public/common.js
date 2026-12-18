@@ -185,7 +185,7 @@ function markScrollers() {
       el.dataset.scroller = '1';
       if (!el.hasAttribute('role')) { el.setAttribute('role', 'region'); el.dataset.scrollerRole = '1'; }
       if (!el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby')) {
-        const h = el.querySelector('h2, h3, h4, caption');
+        const h = el.querySelector(':scope > h2, :scope > h3, :scope > h4, :scope > table > caption');
         el.setAttribute('aria-label', `${h?.textContent.trim() || 'Table'} (scrolls sideways)`);
         el.dataset.scrollerLabel = '1';
       }
