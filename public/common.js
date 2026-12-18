@@ -169,9 +169,26 @@ function wireLabels(root) {
     l.htmlFor = n.id;
   });
 }
+// A box that scrolls sideways (the pipeline board, a wide table in a card) must be reachable with the keyboard, so
+// arrow keys can scroll it. It joins the tab order only while it actually overflows.
+const SCROLLERS = '.board, .table-wrap, .card:has(> table), section:has(> table)';
+let scrollTimer = 0;
+function markScrollers() {
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => document.querySelectorAll(SCROLLERS).forEach((el) => {
+    const scrolls = el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== 'visible';
+    if (scrolls && !el.hasAttribute('tabindex')) { el.tabIndex = 0; el.dataset.scroller = '1'; }
+    else if (!scrolls && el.dataset.scroller) { el.removeAttribute('tabindex'); delete el.dataset.scroller; }
+  }), 50);
+}
 if (typeof document !== 'undefined') {
-  new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((x) => x.nodeType === 1 && wireLabels(x.parentElement || x)))).observe(document.documentElement, { childList: true, subtree: true });
+  new MutationObserver((ms) => {
+    ms.forEach((m) => m.addedNodes.forEach((x) => x.nodeType === 1 && wireLabels(x.parentElement || x)));
+    markScrollers();
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  addEventListener('resize', markScrollers);
   wireLabels(document);
+  markScrollers();
 }
 
 let tabFocus = null;

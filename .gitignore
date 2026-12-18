@@ -4,3 +4,8 @@ data/
 
 # Brush GPU autotune cache (worker run from the repo)
 target/
+
+# Playwright UI checks
+tests/ui/.auth/
+test-results/
+playwright-report/

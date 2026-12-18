@@ -816,7 +816,7 @@ async function renderSettings() {
           <div style="flex:1"><label>Accent colour</label><input name="accentColor" type="color" value="${esc(b.accentColor)}" /></div>
           <div style="flex:1"><label>Initials</label><input name="logoText" value="${esc(b.logoText)}" maxlength="3" /></div>
         </div>
-        <label>Logo (PNG, JPEG, WebP or SVG, up to 1 MB)</label>
+        <label for="logofile">Logo (PNG, JPEG, WebP or SVG, up to 1 MB)</label>
         <div class="row" style="align-items:center"><div class="logo ${b.logoUrl ? 'logo-img' : ''}" id="logoprev">${b.logoUrl ? `<img src="${esc(b.logoUrl)}" alt="" />` : esc(b.logoText)}</div>
           <input id="logofile" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" style="flex:1" />
           ${b.logoUrl ? '<button type="button" class="btn btn-ghost btn-sm" id="logoclear">Remove</button>' : ''}</div>

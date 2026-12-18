@@ -81,7 +81,7 @@ function projectCard(p) {
       </div>
       <div class="vstack" style="gap:.7rem">
         <div><div class="small muted">Page link</div>
-          <div class="row" style="gap:.4rem"><input readonly value="${esc(p.url)}" data-url style="flex:1"><button class="btn btn-sm" data-copy="${esc(p.url)}">Copy</button></div></div>
+          <div class="row" style="gap:.4rem"><input readonly value="${esc(p.url)}" data-url style="flex:1" aria-label="Page link for ${esc(p.title)}"><button class="btn btn-sm" data-copy="${esc(p.url)}">Copy</button></div></div>
         <div class="row share-btns" style="gap:.4rem;flex-wrap:wrap">
           <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(`${p.title} ${p.url}`)}">WhatsApp</a>
           <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(p.url)}">Facebook</a>

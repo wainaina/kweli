@@ -14,7 +14,8 @@
     "clik:check": "node --env-file-if-exists=.env scripts/clik-check.js",
     "clik:link": "node --env-file-if-exists=.env scripts/clik-link.js",
     "clik-sim": "node -e \"import('./sim/clik-sim.js').then(m=>m.startClikSim({port:4400,host:'::',publicUrl:'http://clik.localhost:4400'})).then(s=>console.log('Clik sandbox on http://clik.localhost:4400/sim'))\"",
-    "clik:webhooks": "node --env-file-if-exists=.env scripts/clik-webhooks.js"
+    "clik:webhooks": "node --env-file-if-exists=.env scripts/clik-webhooks.js",
+    "ui": "playwright test"
   },
   "engines": {
     "node": ">=24"
@@ -26,5 +27,9 @@
     "express": "^5.3.0",
     "pg": "^8.23.1",
     "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.62.0"
   }
 }
