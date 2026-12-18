@@ -22,7 +22,7 @@ const Cesium = window.Cesium;
 // Availability colours on the map come from tokens.css (--map-*), the same ones the legend shows.
 const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const STATUS_COLOR = Object.fromEntries([['available', '--map-available'], ['reserved', '--map-reserved'], ['sold', '--map-sold'], ['let', '--map-let'], ['not_for_sale', '--map-off']]
-  .map(([k, v]) => [k, Cesium.Color.fromCssColorString(token(v))]));
+  .map(([k, v]) => [k, Cesium.Color.fromCssColorString(token(v) || '#9aa5a0')]));
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const EMBED = params.get('embed') === '1';
