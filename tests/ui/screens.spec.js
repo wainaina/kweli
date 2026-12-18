@@ -24,7 +24,7 @@ const SCREENS = [
   ['staff-signin', `${SITE}/admin.html`, { role: 'button', name: /Sign in/ }],
   ['onboarding', `${PLATFORM}/start.html`, heading('Your company')],
   ['super-signin', `${PLATFORM}/super.html`, { role: 'button', name: /Sign in/ }],
-  ['super-companies', `${PLATFORM}/super.html`, { role: 'tab', name: 'Companies' }, 'super'],
+  ['super-companies', `${PLATFORM}/super.html`, heading('Companies'), 'super'],
   ...['Pipeline', 'Follow-ups', 'Site visits', 'Arrears', 'Projects and prices', 'Lettings', 'Walk-throughs', 'Share and ads',
     'Reports', 'Messages', 'Clik', 'Settings', 'Plan and invoices', 'Activity'].map((s) =>
     [`staff-${s.toLowerCase().replace(/\W+/g, '-')}`, `${SITE}/admin.html`, heading(s), 'staff', s]),
@@ -55,8 +55,13 @@ for (const [name, url, ready, who, section] of SCREENS) {
     await page.goto(url);
     if (section && section !== 'Pipeline') {
       await expect(page.getByRole('heading', { name: 'Pipeline' })).toBeVisible();
-      if (info.project.name.startsWith('phone')) await page.getByRole('button', { name: 'Menu' }).click();
-      await page.getByRole('navigation', { name: 'Staff sections' }).getByRole('button', { name: section, exact: true }).click();
+      // On a phone the main sections are in the bottom bar and the rest under More.
+      const inBar = page.getByRole('navigation', { name: 'Main sections' }).getByRole('button', { name: section, exact: true });
+      if (info.project.name.startsWith('phone') && await inBar.count()) await inBar.click();
+      else {
+        if (info.project.name.startsWith('phone')) await page.getByRole('button', { name: 'More' }).click();
+        await page.getByRole('navigation', { name: 'Staff sections' }).getByRole('button', { name: section, exact: true }).click();
+      }
     }
     await expect(page.getByRole(ready.role, { name: ready.name }).first()).toBeVisible();
     // Ready: Kweli's own requests are done, nothing says it is busy, fonts are in and nothing is still moving.
