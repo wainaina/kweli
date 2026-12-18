@@ -46,6 +46,8 @@ const PATHS = {
 };
 export const icon = (name, size = 18) =>
   `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name] || PATHS.dot}</svg>`;
+/** A status code as a label: "not_for_sale" -> "Not for sale" (badges are sentence case, not uppercase). */
+export const statusLabel = (s) => { const t = String(s ?? '').replace(/_/g, ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
 export const planLabel = (m) => (m === 0 ? 'Cash' : `${m} months`);
 
 export async function api(path, { method = 'GET', body, token } = {}) {

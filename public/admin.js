@@ -1,4 +1,4 @@
-import { api, esc, kes, date, dateTime, planLabel, loadBrand, toast, icon, openDocument } from './common.js';
+import { api, esc, kes, date, dateTime, planLabel, statusLabel, loadBrand, toast, icon, openDocument } from './common.js';
 import { renderCaptures } from './admin-captures.js';
 import { renderShare } from './admin-share.js';
 import { renderStock } from './admin-stock.js';
@@ -981,7 +981,7 @@ async function renderDomains() {
   $('domains').innerHTML = `<table><tbody>${list.map((d) => `<tr><td><b>${esc(d.host)}</b>${d.kind === 'subdomain' ? ' <span class="small muted">(given by Kweli)</span>' : ''}
       ${d.kind === 'custom' && !d.verified ? `<div class="small">TXT <code>${esc(d.dns.txt.name)}</code> = <code>${esc(d.dns.txt.value)}</code><br>CNAME <code>${esc(d.dns.cname.name)}</code> → <code>${esc(d.dns.cname.value)}</code>
         ${d.last_error ? `<br><span class="bad">${esc(d.last_error)}</span>` : ''}</div>` : ''}</td>
-      <td>${d.verified ? '<span class="badge b-available">live</span>' : '<span class="badge b-reserved">waiting for DNS</span>'}</td>
+      <td>${d.verified ? '<span class="badge b-available">Live</span>' : '<span class="badge b-reserved">Waiting for DNS</span>'}</td>
       <td>${d.kind === 'custom' ? `${d.verified ? '' : `<button class="btn btn-ghost btn-sm" data-verify="${esc(d.host)}">Check</button>`}
         <button class="btn btn-ghost btn-sm" data-undomain="${esc(d.host)}">Remove</button>` : ''}</td></tr>`).join('')}</tbody></table>`;
   document.querySelectorAll('[data-verify]').forEach((btn) => (btn.onclick = async () => {
@@ -1014,7 +1014,7 @@ async function renderPlan() {
       <h3>Change plan</h3>
       ${b.plans.map((p) => `<div class="row spread" style="padding:.3rem 0;border-bottom:1px dashed var(--line)">
         <div><b>${esc(p.name)}</b> · ${esc(kes(p.price_monthly))} a month<div class="small muted">${p.limits.listings ?? 'Unlimited'} listings, ${p.limits.staff} team members, ${p.limits.custom_domains} own domain${p.limits.custom_domains === 1 ? '' : 's'}</div></div>
-        ${p.id === b.plan ? '<span class="badge b-available">current</span>' : `<button class="btn btn-ghost btn-sm" data-plan="${esc(p.id)}">Choose</button>`}</div>`).join('')}
+        ${p.id === b.plan ? '<span class="badge b-available">Current</span>' : `<button class="btn btn-ghost btn-sm" data-plan="${esc(p.id)}">Choose</button>`}</div>`).join('')}
       <p class="small muted">A new plan applies from the next invoice.</p>
     </section>
     <section class="card" style="grid-column:1/-1">
@@ -1025,7 +1025,7 @@ async function renderPlan() {
   const invoiceRows = (list) => `<div style="overflow-x:auto"><table><thead><tr><th>Number</th><th>Period</th><th>Plan</th><th class="num">Amount</th><th>Due</th><th>Status</th></tr></thead><tbody>
       ${list.map((i) => `<tr><td>${esc(i.number)}</td><td>${esc(date(i.period_start))} to ${esc(date(i.period_end))}</td><td>${esc(i.plan)}</td>
         <td class="num">${esc(kes(i.amount))}</td><td>${esc(date(i.due_at))}</td>
-        <td><span class="badge ${i.status === 'paid' ? 'b-available' : i.status === 'open' ? 'b-reserved' : 'b-not_for_sale'}">${esc(i.status)}</span>${i.paid_ref ? ` <span class="small muted">${esc(i.paid_ref)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No invoices match these filters.</td></tr>'}
+        <td><span class="badge ${i.status === 'paid' ? 'b-available' : i.status === 'open' ? 'b-reserved' : 'b-not_for_sale'}">${esc(statusLabel(i.status))}</span>${i.paid_ref ? ` <span class="small muted">${esc(i.paid_ref)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No invoices match these filters.</td></tr>'}
       </tbody></table></div>`;
   if (b.invoices.length) {
     const bar = filterBar($('invbar'), 'invoices', [

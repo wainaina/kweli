@@ -1,4 +1,4 @@
-import { api, esc, kes, abroad, date, planLabel, loadBrand, toast, paymentPrompt } from './common.js';
+import { api, esc, kes, abroad, date, planLabel, statusLabel, loadBrand, toast, paymentPrompt } from './common.js';
 import { remember, cameFrom } from './campaign.js';
 import { projector, facingRoad, open as openRing } from './shapes.js';
 
@@ -681,7 +681,7 @@ async function renderDrawer() {
     <div class="muted small">${esc(project.name)}</div>
     <h2 id="drawertitle">${noun()} ${esc(plot.number)}</h2>
     <button class="btn btn-ghost btn-sm" data-share="/p/${encodeURIComponent(state.project.id)}/${encodeURIComponent(plot.number)}" data-title="${esc(`${noun()} ${plot.number}, ${state.project.name}`)}">Share this ${noun().toLowerCase()}</button>
-    <div class="row" style="margin-bottom:.6rem"><span class="badge b-${esc(plot.status)}">${esc(plot.status.replace(/_/g, ' '))}</span>
+    <div class="row" style="margin-bottom:.6rem"><span class="badge b-${esc(plot.status)}">${esc(statusLabel(plot.status))}</span>
       <span class="small muted">${esc(plot.size_label)}${isApt() || isRow() ? '' : ` · ${Math.round(plot.area_m2)} m²`}</span></div>
     ${plot.photos?.length ? `<div class="unit-photos">${plot.photos.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.caption || `${noun()} ${plot.number}`)}" loading="lazy"></a>`).join('')}</div>` : ''}
     <p class="small">${esc(plot.frontage)}</p>

@@ -1,4 +1,4 @@
-import { api, esc, kes, date, dateTime, toast, icon, restoreTabFocus } from './common.js';
+import { api, esc, kes, date, dateTime, toast, icon, restoreTabFocus, statusLabel } from './common.js';
 
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem('kweli-super') || '';
@@ -261,7 +261,7 @@ async function usage() {
     </div>
     <div class="table-wrap"><table><thead><tr><th>Company</th><th>Status</th><th class="num">Live listings</th>${Object.values(CLASS).map((l) => `<th class="num">${l}</th>`).join('')}<th class="num">Started</th><th class="num">Running</th><th class="num">Completed</th></tr></thead><tbody>
     ${u.businesses.map((b) => `<tr><td><b>${esc(b.tenant || b.external_id || '—')}</b><div class="xs muted"><code>${esc(b.business)}</code>${b.kweli ? '' : ' · not a Kweli company'}</div></td>
-      <td><span class="badge b-${b.status === 'active' ? 'ok' : b.status === 'suspended' ? 'warn' : 'bad'}">${esc(b.status)}</span></td>
+      <td><span class="badge b-${b.status === 'active' ? 'ok' : b.status === 'suspended' ? 'warn' : 'bad'}">${esc(statusLabel(b.status))}</span></td>
       <td class="num">${b.listings_active == null ? '—' : Number(b.listings_active)}</td>${Object.keys(CLASS).map((k) => `<td class="num">${Number(b.listings_by_class?.[k]) || 0}</td>`).join('')}
       <td class="num">${Number(b.deals_started) || 0}</td><td class="num">${Number(b.deals_enacted) || 0}</td><td class="num">${Number(b.deals_completed) || 0}</td></tr>`).join('') || '<tr><td colspan="10" class="muted">No company has linked to Clik yet.</td></tr>'}
     </tbody></table></div></div>`;
