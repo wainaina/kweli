@@ -318,8 +318,11 @@ details summary { cursor: pointer; font-weight: 600; margin: .4rem 0; }
   table.cards-sm td, table.cards-sm th[role="rowheader"] { display: grid; grid-template-columns: minmax(6rem, 38%) minmax(0, 1fr); column-gap: var(--space-3); row-gap: 0; align-items: baseline;
     border: 0; padding: var(--space-1) 0; text-align: left; white-space: normal; overflow-wrap: anywhere; width: auto; }
   table.cards-sm td[data-label] > * { grid-column: 2; justify-self: start; }
-  table.cards-sm td[data-label]::before { grid-row: 1 / span 8; content: attr(data-label); font-size: var(--text-xs); font-weight: 600; color: var(--text-muted); }
-  table.cards-sm td:not([data-label]) { display: block; }
+  /* The label spans the cell's rows (a cell's parts stack in column 2; 8 is more than any cell holds). The "/ ''" keeps it
+     out of the accessible name: screen readers already hear the column header, so the label would be read twice. */
+  table.cards-sm td[data-label]::before { grid-row: 1 / span 8; content: attr(data-label) / ""; font-size: var(--text-xs); font-weight: 600; color: var(--text-muted); }
+  /* Unlabelled cells hold actions: let the buttons wrap inside the card (an inline nowrap is for table mode only). */
+  table.cards-sm td:not([data-label]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); white-space: normal !important; }
   table.cards-sm td:empty { display: none; }
 }
 /* A choice among a few options: the control, then its name and what it means, side by side. */

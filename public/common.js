@@ -181,9 +181,10 @@ function labelCells() {
   document.querySelectorAll('table.cards-sm').forEach((t) => {
     const heads = [...t.querySelectorAll(':scope > thead > tr > th')].map((th) => th.textContent.trim());
     if (!t.hasAttribute('role')) t.setAttribute('role', 'table');
-    t.querySelectorAll(':scope > thead > tr, :scope > tbody > tr').forEach((tr) => tr.setAttribute('role', 'row'));
+    t.querySelectorAll(':scope > thead > tr:not([role]), :scope > tbody > tr:not([role])').forEach((tr) => tr.setAttribute('role', 'row'));
     t.querySelectorAll(':scope > thead > tr > th').forEach((th) => th.setAttribute('role', 'columnheader'));
-    t.querySelectorAll(':scope > tbody > tr').forEach((tr) => [...tr.children].forEach((td, i) => {
+    // Only rows not seen before, so a long table costs nothing on later page changes.
+    t.querySelectorAll(':scope > tbody > tr:not([data-labelled])').forEach((tr) => (tr.dataset.labelled = '') || [...tr.children].forEach((td, i) => {
       td.setAttribute('role', td.tagName === 'TH' ? 'rowheader' : 'cell');
       if (heads[i] && !td.hasAttribute('colspan')) td.dataset.label = heads[i];
     }));

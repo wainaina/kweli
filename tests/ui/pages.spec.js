@@ -38,6 +38,21 @@ test('settings: the team is readable at this size and the access choice is label
     const box = await cell.boundingBox();
     if (box) expect(box.x + box.width, 'a cell runs off the side').toBeLessThanOrEqual(width);
   }
+  // The card label beside each value is for the eye only: the cell's name is its value, not "Email sales@…".
+  await expect(row.getByRole('cell', { name: 'sales@savanna.test', exact: true })).toBeVisible();
   await expect(page.getByRole('radio', { name: /^Everyone/ })).toBeChecked();
   await expect(page.getByRole('radio', { name: /^Signed-in buyers only/ })).not.toBeChecked();
+});
+
+test('super-admin companies: on a phone the action buttons stay inside their card', async ({ page }, info) => {
+  test.skip(!info.project.name.startsWith('phone'), 'phone layout');
+  await page.addInitScript(() => sessionStorage.setItem('kweli-super', 'ui-check-super'));
+  await page.goto(`http://kweli.localhost:${PORT}/super.html`);
+  await expect(page.getByRole('heading', { name: 'Companies', level: 1 })).toBeVisible();
+  const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Suspend' }) }).first();
+  const card = await row.boundingBox();
+  for (const b of await row.getByRole('button').all()) {
+    const box = await b.boundingBox();
+    expect(box.x + box.width, 'a button crosses the card edge').toBeLessThanOrEqual(card.x + card.width);
+  }
 });
