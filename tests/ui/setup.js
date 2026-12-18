@@ -5,7 +5,7 @@ import { test as setup, expect } from '@playwright/test';
 import fs from 'node:fs';
 
 setup('sign in staff', async ({ page }) => {
-  await page.goto('http://savanna.localhost:4900/admin.html');
+  await page.goto(`http://savanna.localhost:${process.env.KWELI_UI_PORT || 4900}/admin.html`);
   const r = await page.evaluate(async () => {
     const res = await fetch('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'owner@savanna.test', password: 'ui-check-password' }) });
     return { status: res.status, body: await res.json() };

@@ -171,14 +171,30 @@ function wireLabels(root) {
 }
 // A box that scrolls sideways (the pipeline board, a wide table in a card) must be reachable with the keyboard, so
 // arrow keys can scroll it. It joins the tab order only while it actually overflows.
-const SCROLLERS = '.board, .table-wrap, .card:has(> table), section:has(> table)';
+// It gets a role and a name (its heading, if it has one) so a screen reader says what it is.
+const SCROLLERS = '.board, .table-wrap, .card, section';
+const hasTable = (el) => [...el.children].some((c) => c.tagName === 'TABLE');
 let scrollTimer = 0;
 function markScrollers() {
   clearTimeout(scrollTimer);
   scrollTimer = setTimeout(() => document.querySelectorAll(SCROLLERS).forEach((el) => {
+    if (!el.matches('.board, .table-wrap') && !hasTable(el)) return;
     const scrolls = el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflowX !== 'visible';
-    if (scrolls && !el.hasAttribute('tabindex')) { el.tabIndex = 0; el.dataset.scroller = '1'; }
-    else if (!scrolls && el.dataset.scroller) { el.removeAttribute('tabindex'); delete el.dataset.scroller; }
+    if (scrolls && !el.hasAttribute('tabindex')) {
+      el.tabIndex = 0;
+      el.dataset.scroller = '1';
+      if (!el.hasAttribute('role')) { el.setAttribute('role', 'region'); el.dataset.scrollerRole = '1'; }
+      if (!el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby')) {
+        const h = el.querySelector('h2, h3, h4, caption');
+        el.setAttribute('aria-label', `${h?.textContent.trim() || 'Table'} (scrolls sideways)`);
+        el.dataset.scrollerLabel = '1';
+      }
+    } else if (!scrolls && el.dataset.scroller) {
+      el.removeAttribute('tabindex');
+      if (el.dataset.scrollerRole) el.removeAttribute('role');
+      if (el.dataset.scrollerLabel) el.removeAttribute('aria-label');
+      for (const k of ['scroller', 'scrollerRole', 'scrollerLabel']) delete el.dataset[k];
+    }
   }), 50);
 }
 if (typeof document !== 'undefined') {

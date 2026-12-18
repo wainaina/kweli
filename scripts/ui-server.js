@@ -1,5 +1,5 @@
 // Kweli for the Playwright UI checks (npm run ui): an in-memory database with the two demo companies, the M-Pesa
-// simulator and fixed passwords, on port 4900. The clock starts at a fixed instant (and then runs normally), so the
+// simulator and fixed passwords, on port 4900 (KWELI_UI_PORT to change it). The clock starts at a fixed instant (and then runs normally), so the
 // seeded dates, and so the screenshots, are the same on every run. Never used outside the UI checks.
 const FIXED = Date.parse('2026-12-01T07:00:00Z');
 const shift = FIXED - Date.now();
@@ -21,5 +21,6 @@ const { seed } = await import('../src/seed.js');
 await seed();
 const { createApp } = await import('../src/app.js');
 const server = http.createServer(createApp({ superPassword: 'ui-check-super' }));
-server.listen(4900, '127.0.0.1', () => console.log('Kweli UI check server on http://savanna.localhost:4900'));
+const port = Number(process.env.KWELI_UI_PORT || 4900);
+server.listen(port, '127.0.0.1', () => console.log(`Kweli UI check server on http://savanna.localhost:${port}`));
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));

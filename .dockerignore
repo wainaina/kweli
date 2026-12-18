@@ -13,3 +13,8 @@ test
 worker
 target
 *.log
+tests
+playwright.config.js
+scripts/ui-server.js
+test-results
+playwright-report

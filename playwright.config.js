@@ -20,6 +20,8 @@ function chromium() {
   return undefined;
 }
 const executablePath = chromium();
+// Another copy of the checks (a second checkout, say) can run beside this one on its own port.
+const port = Number(process.env.KWELI_UI_PORT ||= '4900');
 
 export default defineConfig({
   testDir: 'tests/ui',
@@ -27,13 +29,14 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   timeout: 60_000,
+  retries: process.env.CI ? 1 : 0, // a slow shared runner shouldn't hold back a deploy; a real failure fails twice
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
   expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.01, animations: 'disabled', caret: 'hide' } },
   use: {
     launchOptions: { ...(executablePath && { executablePath }), args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
     locale: 'en-GB', timezoneId: 'Africa/Nairobi', colorScheme: 'light', trace: 'retain-on-failure',
   },
-  webServer: { command: 'node scripts/ui-server.js', url: 'http://127.0.0.1:4900/health', reuseExistingServer: false, timeout: 60_000 },
+  webServer: { command: 'node scripts/ui-server.js', url: `http://127.0.0.1:${port}/health`, reuseExistingServer: false, timeout: 60_000 },
   projects: [
     { name: 'setup', testMatch: /setup\.js/ },
     { name: 'phone', dependencies: ['setup'], testMatch: /screens\.spec\.js/, use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true } },

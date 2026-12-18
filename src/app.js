@@ -1184,6 +1184,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.use('/vendor/three', express.static(path.join(ROOT, 'node_modules/three/build'), { maxAge: '7d' }));
   app.use('/vendor/three-addons', express.static(path.join(ROOT, 'node_modules/three/examples/jsm'), { maxAge: '7d' }));
   app.use('/vendor/spark', express.static(path.join(ROOT, 'node_modules/@sparkjsdev/spark/dist'), { maxAge: '7d' }));
+  app.use('/fonts', express.static(path.join(ROOT, 'public/fonts'), { maxAge: '30d', immutable: true }));
   app.use('/tours', express.static(path.join(ROOT, 'public/tours'), { maxAge: '1d' }));
   // Private tour files (KWELI_PRIVATE_TOURS, local store): only through a signed link, on the company's own host.
   app.get('/media/private/:tenant/:file', (req, res) => {
