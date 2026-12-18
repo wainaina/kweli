@@ -9,6 +9,7 @@ import * as media from './media.js';
 import { SalesError, getProject } from './sales.js';
 import { publicBrand } from './tenants.js';
 import { campaignLabel } from './campaign.js';
+import { textOn } from '../public/contrast.js';
 
 const KINDS = { land: 'Plots', apartments: 'Apartments', houses: 'Houses', commercial: 'Commercial space' };
 const SINGLE = { land: 'Plot', apartments: 'Apartment', houses: 'House', commercial: 'Unit' };
@@ -201,9 +202,10 @@ ${l.cardFresh && image.endsWith(l.share.card) ? '<meta property="og:image:width"
 <meta name="twitter:description" content="${esc(l.description)}">
 <script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script>
 <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/fonts/inter.css">
 <link rel="stylesheet" href="/listing.css">
-<style>:root{--brand:${esc(b.primaryColor)};--accent:${esc(b.accentColor)}}</style>
+<style>:root{--brand:${esc(b.primaryColor)};--accent:${esc(b.accentColor)};--brand-contrast:${textOn(b.primaryColor)};--accent-contrast:${textOn(b.accentColor)}}</style>
 </head>
 <body>
 ${b.demoBanner ? `<div class="l-banner">${esc(b.demoBanner)}</div>` : ''}

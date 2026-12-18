@@ -6,25 +6,9 @@
   <meta name="robots" content="noindex" />
   <title>Sales pipeline</title>
   <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="./tokens.css" />
   <link rel="stylesheet" href="./fonts/inter.css" />
   <link rel="stylesheet" href="./styles.css" />
-  <style>
-    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: .6rem; margin-bottom: 1rem; }
-    .kpi b { display: block; font-size: 1.25rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .kpi span { font-size: .78rem; color: var(--muted); }
-    .board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(205px, 1fr); gap: .6rem; overflow-x: auto; padding-bottom: .6rem; }
-    .col { background: #eef2f0; border-radius: 12px; padding: .5rem; min-height: 200px; }
-    .col h4 { margin: .2rem .2rem .5rem; font-size: .82rem; display: flex; justify-content: space-between; }
-    .deal { background: #fff; border-radius: 9px; padding: .55rem .6rem; margin-bottom: .45rem; cursor: pointer; border: 1px solid var(--line); font-size: .85rem; width: 100%; text-align: left; font: inherit; }
-    .deal:hover { border-color: var(--brand); }
-    .deal .who { font-weight: 650; }
-    .arrears { color: var(--bad); font-weight: 700; font-size: .75rem; }
-    .events { font-size: .82rem; max-height: 220px; overflow-y: auto; }
-    .events div { padding: .25rem 0; border-bottom: 1px dashed var(--line); }
-    .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: .8rem; align-items: start; }
-    .settings-grid h3 { margin-top: 0; }
-    .settings-grid textarea { width: 100%; font: inherit; }
-  </style>
 </head>
 <body>
   <header class="topbar">

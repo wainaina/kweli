@@ -1,4 +1,4 @@
-// UI checks: every main screen at phone (390×844) and desktop (1440×900) size, no console errors, an axe scan
+// UI checks: every main screen at phone (390×844) and desktop (1440×900) size, in light and dark, no console errors, an axe scan
 // (WCAG 2.2 AA) and an approved screenshot. Run: npm run ui (approve new screenshots: npm run ui -- --update-snapshots).
 // Baselines are approved on macOS; CI on Linux runs the same checks with --ignore-snapshots (fonts render differently).
 import { defineConfig } from '@playwright/test';
@@ -42,5 +42,8 @@ export default defineConfig({
     { name: 'setup', testMatch: /setup\.js/ },
     { name: 'phone', dependencies: ['setup'], testMatch: /screens\.spec\.js/, use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true } },
     { name: 'desktop', dependencies: ['setup'], testMatch: /screens\.spec\.js/, use: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 } },
+    // Dark: the same screens with the system set to dark (tokens.css has a dark set).
+    { name: 'phone-dark', dependencies: ['setup'], testMatch: /screens\.spec\.js/, use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, colorScheme: 'dark' } },
+    { name: 'desktop-dark', dependencies: ['setup'], testMatch: /screens\.spec\.js/, use: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, colorScheme: 'dark' } },
   ],
 });
