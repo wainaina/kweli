@@ -16,7 +16,7 @@ body.tour canvas#view:active { cursor: grabbing; }
 .t-real::first-letter { color: var(--map-sold); }
 
 .t-cta { position: fixed; right: 1rem; top: 4.6rem; width: 270px; background: var(--surface); color: var(--text);
-  border-radius: var(--radius-md); padding: var(--space-4); box-shadow: var(--shadow-overlay); font: var(--text-sm) var(--font); }
+  border-radius: var(--radius-md); padding: var(--space-4); box-shadow: var(--shadow-on-media); font: var(--text-sm) var(--font); }
 .t-cta h2 { margin: 0 0 .2rem; font-size: var(--text-lg); }
 .t-cta .price { font-size: var(--text-xl); font-weight: 700; color: var(--brand-ink); font-variant-numeric: tabular-nums; }
 .t-cta .btn { margin-top: .55rem; }
@@ -34,7 +34,7 @@ body.tour canvas#view:active { cursor: grabbing; }
 .t-note { position: fixed; left: 1rem; top: 4.6rem; max-width: 330px; font: var(--text-xs) var(--font); background: var(--overlay-soft);
   border-radius: 10px; padding: .55rem .75rem; line-height: 1.4; }
 .t-note:empty { display: none; }
-.t-credit { position: fixed; right: 1rem; bottom: 4.6rem; font: var(--text-xs) var(--font); color: var(--on-overlay-soft); text-decoration: none; max-width: 360px; text-align: right; }
+.t-credit { position: fixed; right: 1rem; bottom: 4.6rem; font: var(--text-xs) var(--font); color: var(--on-overlay-soft); text-shadow: 0 1px 3px #000; text-decoration: none; max-width: 360px; text-align: right; }
 .t-credit:hover { color: var(--on-overlay); text-decoration: underline; }
 
 .t-hotspots { position: fixed; inset: 0; pointer-events: none; }
@@ -61,7 +61,7 @@ body.tour canvas#view:active { cursor: grabbing; }
 /* The gate: locked rooms, the bar, the sign-in dialog */
 .t-locked { opacity: .7; }
 .t-gatebar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 4.8rem; background: var(--brand); color: var(--brand-contrast); border: 0; border-radius: var(--radius-pill);
-  padding: .65rem 1.2rem; font: 600 var(--text-md) var(--font); cursor: pointer; box-shadow: var(--shadow-overlay); }
+  padding: .65rem 1.2rem; font: 600 var(--text-md) var(--font); cursor: pointer; box-shadow: var(--shadow-on-media); }
 .t-gate { position: fixed; inset: 0; background: var(--overlay-fade); display: grid; place-items: center; z-index: 20; padding: 1rem; }
 .t-gate-box { position: relative; background: var(--surface); color: var(--text); border-radius: var(--radius-md); padding: var(--space-5); width: min(380px, 100%); font: var(--text-sm) var(--font); }
 .t-gate-box h2 { margin: 0 0 .4rem; font-size: var(--text-xl); }

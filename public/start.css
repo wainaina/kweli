@@ -11,7 +11,7 @@
   .steps li[aria-current="step"] { flex: 1; justify-content: flex-start; }
   .steps li:not([aria-current="step"]) .lbl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
-#body .grid2 + h3, #body .grid2 + h2 { margin-top: var(--space-5); }
+#body .grid2 + h3 { margin-top: var(--space-5); }
 .wizard .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 .8rem; }
 @media (max-width: 640px) { .wizard .grid2 { grid-template-columns: 1fr; } }
 .wizard .hint { font-size: var(--text-xs); color: var(--muted); margin: .2rem 0 0; }

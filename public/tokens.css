@@ -51,6 +51,7 @@
   --overlay-line: rgba(255, 255, 255, .22); /* their edge */
   --overlay-fade: rgba(0, 0, 0, .55);       /* top and bottom fades, and the full-screen gate behind a card */
   --on-overlay-soft: rgba(255, 255, 255, .75);
+  --shadow-on-media: 0 10px 30px rgba(0, 0, 0, .35); /* panels floating on a 3D view: strong in light and dark alike */
   --tour-card: linear-gradient(120deg, #15201a, #2c3a33);
   --logo-bg: #ffffff;            /* uploaded logos are drawn for white */
 
