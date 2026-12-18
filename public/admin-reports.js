@@ -55,7 +55,8 @@ const table = (head, body, foot = '') => `<table class="rp-table"><thead><tr>${h
 function salesView(o) {
   const rows = o.rows.filter((r) => r.leads || r.sales || r.collected || r.rent);
   const quiet = o.rows.length - rows.length;
-  return `<div class="card">${chart(o.rows)}</div>
+  const quietAll = !o.rows.some((r) => r.sold || r.collected || r.rent);
+  return `<div class="card">${quietAll ? '<div class="empty"><h3>No sales or money in yet</h3><p class="muted">The chart fills in month by month as buyers reserve and pay, and tenants pay rent.</p></div>' : chart(o.rows)}</div>
     <div class="card" style="margin-top:1rem;overflow:auto"><h3>Month by month</h3>
     ${rows.length ? table('<th>Month</th><th>Leads</th><th>Sales</th><th>Value sold</th><th>Collected</th><th>Rent</th>',
       rows.slice().reverse().map((x) => `<tr><td>${esc(LONG(x.month))}</td><td>${x.leads}</td><td>${x.sales}</td><td>${esc(kes(x.sold))}</td><td><b>${esc(kes(x.collected))}</b></td><td>${esc(kes(x.rent))}</td></tr>`).join(''))
@@ -155,7 +156,7 @@ export async function renderReports(c, opts = {}) {
   ctx.body.innerHTML = `<p class="xs muted" style="margin:-.4rem 0 .6rem">Changes compare with the ${state.months} months before.</p>
     <div class="row rp-filters">
       ${o.types.length > 1 ? `<div class="seg" role="group" aria-label="Property type">${[['', 'All property'], ...o.types.map((x) => [x.id, x.label])].map(([id, l]) => `<button data-type="${id}" aria-pressed="${state.type === id}">${esc(l)}</button>`).join('')}</div>` : ''}
-      <select id="rp-project" style="width:auto" aria-label="Project"><option value="">All ${typeName ? `${esc(typeName.toLowerCase())} projects` : 'projects'}</option>${o.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === state.project ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+      <select id="rp-project" style="width:auto;max-width:100%" aria-label="Project"><option value="">All ${typeName ? `${esc(typeName.toLowerCase())} projects` : 'projects'}</option>${o.projects.map((p) => `<option value="${esc(p.id)}" ${p.id === state.project ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
       <select id="rp-months" style="width:auto" aria-label="Period">${[3, 6, 12, 24].map((m) => `<option value="${m}" ${m === state.months ? 'selected' : ''}>Last ${m} months</option>`).join('')}</select>
       <button class="btn btn-ghost btn-sm" id="rp-print" style="margin-left:auto" title="Last month, for ${esc(typeName || 'all property')}">Last month's summary (print or PDF)</button>
     </div>

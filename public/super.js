@@ -79,7 +79,7 @@ const act = async (fn, ok) => {
 
 // ---------- companies ----------
 async function companies(rows) {
-  $('tabbody').innerHTML = `<div class="card"><table>
+  $('tabbody').innerHTML = `<div class="card"><table class="cards-sm">
       <thead><tr><th>Company</th><th>Address</th><th>Status</th><th>Plan</th><th>Clik</th><th class="num">Projects</th><th class="num">Listings</th>
         <th class="num">Deals (30 d)</th><th class="num">Collected</th><th class="num">Staff</th><th>Last activity</th><th></th></tr></thead>
       <tbody>${rows.map((r) => {
@@ -141,7 +141,7 @@ async function invoices() {
   $('tabbody').innerHTML = `<div class="card">
     <div class="row spread"><h3 style="margin:0">Invoices</h3><button class="btn btn-ghost btn-sm" id="runbilling">Run billing now</button></div>
     <p class="small muted">Kweli takes no payments itself: record each payment here when it arrives.</p>
-    <table><thead><tr><th>Number</th><th>Company</th><th>Period</th><th>Plan</th><th class="num">Amount</th><th>Due</th><th>Status</th><th></th></tr></thead><tbody>
+    <table class="cards-sm"><thead><tr><th>Number</th><th>Company</th><th>Period</th><th>Plan</th><th class="num">Amount</th><th>Due</th><th>Status</th><th></th></tr></thead><tbody>
     ${rows.map((i) => `<tr><td>${esc(i.number)}</td><td>${esc(i.tenant_name)}</td><td class="small">${esc(date(i.period_start))} to ${esc(date(i.period_end))}</td>
       <td>${esc(i.plan)}</td><td class="num">${esc(kes(i.amount))}</td>
       <td class="${i.status === 'open' && new Date(i.due_at) < new Date() ? 'bad' : ''}">${esc(date(i.due_at))}</td>
@@ -168,7 +168,7 @@ async function invoices() {
 async function domains() {
   const rows = await call('/api/super/domains');
   $('tabbody').innerHTML = `<div class="card"><h3>Custom domains</h3>
-    <table><thead><tr><th>Domain</th><th>Company</th><th>Status</th><th>Last check</th><th></th></tr></thead><tbody>
+    <table class="cards-sm"><thead><tr><th>Domain</th><th>Company</th><th>Status</th><th>Last check</th><th></th></tr></thead><tbody>
     ${rows.map((d) => `<tr><td>${esc(d.host)}</td><td>${esc(d.tenant_id)}</td><td>${d.verified ? `live since ${esc(date(d.verified_at))}` : 'waiting for DNS'}</td>
       <td class="small">${d.checked_at ? esc(date(d.checked_at)) : '—'} ${d.last_error ? `<span class="bad">${esc(d.last_error)}</span>` : ''}</td>
       <td>${d.verified ? '' : `<button class="btn btn-ghost btn-sm" data-force="${esc(d.host)}">Mark verified</button>`}
@@ -205,7 +205,7 @@ async function processing() {
     </form></div>
   <div class="card" style="margin-top:1rem"><div class="spread"><h3 style="margin:0">Computers</h3><button class="btn btn-sm" id="addw">Add a computer</button></div>
     <div id="newkey"></div>
-    <table><thead><tr><th>Name</th><th>Kind</th><th>State</th><th>Last seen</th><th>Doing</th><th></th></tr></thead><tbody>
+    <table class="cards-sm"><thead><tr><th>Name</th><th>Kind</th><th>State</th><th>Last seen</th><th>Doing</th><th></th></tr></thead><tbody>
     ${s.workers.map((w) => `<tr><td>${esc(w.name)}${w.info?.os ? `<br><span class="xs muted">${esc(w.info.os)} · ${esc(String(w.info.memGb || ''))} GB</span>` : ''}</td>
       <td>${w.kind === 'cloud' ? `Rented${w.hourlyUsd ? ` · $${w.hourlyUsd.toFixed(2)}/h` : ''}` : 'Own'}</td><td>${w.state === 'stopped' ? '<span class="pill muted">Stopped</span>' : live(w)}</td>
       <td class="small">${w.lastSeenAt ? esc(dateTime(w.lastSeenAt)) : 'never'}</td><td class="small">${w.currentJob ? 'Making a scan' : '—'}</td>
@@ -249,7 +249,7 @@ async function clik() {
       ${c.businesses.map((b) => `<tr><td><code>${esc(b.id)}</code> ${esc(b.name || '')}</td><td>${esc(b.external_id || '')}</td><td>${esc(b.status)}</td><td>${b.livemode ? 'live' : 'test'}</td></tr>`).join('')}
       </tbody></table>` : ''}
     <h3>Recent webhook events</h3>
-    <table><thead><tr><th>Received</th><th>Event</th><th>Company</th><th>Status</th><th></th></tr></thead><tbody>
+    <table class="cards-sm"><thead><tr><th>Received</th><th>Event</th><th>Company</th><th>Status</th><th></th></tr></thead><tbody>
     ${c.events.map((e) => `<tr><td class="small">${esc(dateTime(e.received_at))}</td><td><code>${esc(e.type)}</code></td><td>${esc(e.tenant_id || e.business)}</td>
       <td>${esc(e.status)}${e.attempts > 1 ? ` (${e.attempts} tries)` : ''}</td><td class="small bad">${esc(e.error || '')}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">None yet.</td></tr>'}
     </tbody></table></div>`;
@@ -298,7 +298,7 @@ async function audit(_rows, before = null) {
     <td>${esc(e.actor || e.actor_kind)} <span class="small muted">${esc(e.actor_kind)}</span></td><td><code>${esc(e.action)}</code></td><td>${esc(e.target)}</td>
     <td class="small muted">${esc(Object.entries(e.detail).map(([k, v]) => `${k}: ${v}`).join(', '))}</td><td class="small muted">${esc(e.ip)}</td></tr>`).join('');
   if (!before) {
-    $('tabbody').innerHTML = `<div class="card"><h3>Audit log</h3><table><thead><tr><th>When</th><th>Company</th><th>Who</th><th>What</th><th>On</th><th>Details</th><th>IP</th></tr></thead>
+    $('tabbody').innerHTML = `<div class="card"><h3>Audit log</h3><table class="cards-sm"><thead><tr><th>When</th><th>Company</th><th>Who</th><th>What</th><th>On</th><th>Details</th><th>IP</th></tr></thead>
       <tbody id="auditrows"></tbody></table><button class="btn btn-ghost btn-sm" id="auditmore" hidden>Older</button></div>`;
   }
   $('auditrows').insertAdjacentHTML('beforeend', html);
