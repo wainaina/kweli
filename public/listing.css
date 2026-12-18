@@ -51,10 +51,15 @@ h2{font-size:var(--text-lg);font-weight:600;margin:0 0 .5rem}
 /* Once the page's own buttons scroll away: the main action stays at hand (a bar on a phone, a corner on a desktop). */
 .l-float{position:fixed;left:0;right:0;bottom:0;display:flex;gap:.5rem;padding:.6rem 1rem calc(.6rem + env(safe-area-inset-bottom));background:var(--surface);border-top:1px solid var(--border);box-shadow:var(--shadow-2);z-index:10}
 .l-float[hidden]{display:none}
+
 .l-float .l-main-btn{flex:1}
 .l-float .l-wa-icon{width:auto;flex:none}
 @media (max-width:420px){.l-float .l-wa-icon span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}}
-@media (min-width:600px){.l-float{left:auto;right:1rem;bottom:1rem;border:1px solid var(--border);border-radius:var(--radius-lg);padding:.5rem}.l-float .l-main-btn{flex:none;width:auto}}
+/* Keyboard focus and in-page jumps stop above the bar, so it never covers what has focus (WCAG 2.4.11). */
+html:has(.l-float:not([hidden])){scroll-padding-bottom:6rem}
+.l-float .l-wa:only-child{width:100%}
+/* A corner card only where the page leaves room beside the 46rem column; a landscape phone keeps the full-width bar. */
+@media (min-width:1100px){.l-float{left:auto;right:1rem;bottom:1rem;border:1px solid var(--border);border-radius:var(--radius-lg);padding:.5rem}.l-float .l-main-btn{flex:none;width:auto}.l-float .l-wa:only-child{width:auto}}
 .l-check{display:flex!important;gap:.5rem;align-items:flex-start;font-weight:400!important;font-size:var(--text-sm)}
 .l-check input{width:auto!important;margin-top:.2rem}
 .l-fx{margin:-.2rem 0 .6rem;font-weight:600}

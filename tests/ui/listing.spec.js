@@ -33,3 +33,15 @@ test('the action bar appears after scrolling past the buttons and steps aside at
   await expect(bar).toBeHidden();
   await expect(page.getByRole('button', { name: 'Book my visit' })).toBeVisible();
 });
+
+test('the action bar never covers the item that has keyboard focus', async ({ page }, info) => {
+  test.skip(!info.project.name.startsWith('phone'), 'phone layout');
+  await page.goto(`${SITE}/p/acacia-ridge`);
+  const bar = page.locator('.l-float');
+  for (const link of await page.locator('.l-units a').all()) {
+    await link.focus();
+    if (!(await bar.isVisible())) continue;
+    const l = await link.boundingBox(), b = await bar.boundingBox();
+    expect(l.y + l.height, `${await link.textContent()} is under the bar`).toBeLessThanOrEqual(b.y + 1);
+  }
+});
