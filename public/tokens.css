@@ -1,0 +1,106 @@
+/* Kweli design tokens: the Clik family's semantic names (see the clik-app-ui standard). Loaded before every other
+   style sheet on every page. Components use these names only: no raw colours, sizes or timings.
+   Each company's brand sets --brand and --accent at run time (common.js loadBrand, or inline on the server-rendered
+   listing pages), with --brand-contrast and --accent-contrast worked out so text on them stays readable. */
+:root {
+  color-scheme: light;
+
+  /* surfaces and text */
+  --bg: #f4f6f2;
+  --surface: #ffffff;
+  --surface-2: #eef2ef;          /* sunken: board columns, quiet cards, figure tiles */
+  --text: #15201a;
+  --text-2: #33423a;             /* secondary text, still body-strength */
+  --text-muted: #56655d;         /* 5.6:1 on --surface, 5.2:1 on --bg */
+  --border: #e3e9e4;
+  --border-strong: #cfd9d3;
+  --scrim: rgba(9, 18, 13, .48);
+
+  /* brand (per company) */
+  --brand: #1f7a4d;
+  --brand-contrast: #ffffff;
+  --accent: #f2b632;
+  --accent-contrast: #1d1600;
+  --brand-tint: color-mix(in srgb, var(--brand) 7%, var(--surface));
+  --brand-tint-2: color-mix(in srgb, var(--brand) 14%, var(--surface));
+  --brand-ink: color-mix(in srgb, var(--brand) 85%, #000);   /* the brand as text or a link on --surface */
+  --clik: #1d3a8a;               /* Clik's own colour on Clik buttons, whatever the company's brand */
+  --clik-contrast: #ffffff;
+  --whatsapp: #167a43;           /* WhatsApp's green, darkened to 5.3:1 for white text */
+  --on-whatsapp: #ffffff;
+
+  /* status: a text colour, a tint behind it and a border, for each tone (status is never colour alone) */
+  --positive: #13693c;  --positive-bg: #dff4e8; --positive-border: #b9e6cb;
+  --warning: #8a5a00;   --warning-bg: #fff2cf;  --warning-border: #f2dc9a;
+  --negative: #b3361f;  --negative-bg: #fde4de; --negative-border: #f4c3b7;
+  --info: #234aa6;      --info-bg: #e5ecfd;     --info-border: #cbd8fa;
+  --neutral: #4a5550;   --neutral-bg: #e8ecea;  --neutral-border: #d6ddd9;
+  --clik-bg: #e6ebf8;
+
+  /* availability on maps, stacking plans and legends (fills, with text on top in --*-on) */
+  --avail-available: #157a43;  --avail-available-on: #ffffff;
+  --avail-reserved: #f2b632;   --avail-reserved-on: #15201a;
+  --avail-sold: #c63f29;       --avail-sold-on: #ffffff;
+  --avail-let: #4a5bd0;        --avail-let-on: #ffffff;
+  --avail-off: #5f6a65;        --avail-off-on: #ffffff;
+
+  /* 3D views and dark overlays on them: the same in light and dark */
+  --media-bg: #0b1410; --overlay: rgba(21, 32, 26, .86); --on-overlay: #ffffff; --on-overlay-muted: #c9d3ce;
+  --tour-card: linear-gradient(120deg, #15201a, #2c3a33);
+  --logo-bg: #ffffff;            /* uploaded logos are drawn for white */
+
+  /* availability drawn on the satellite map (brighter, to read over imagery); the legend uses the same */
+  --map-available: #2fbf71; --map-reserved: #f2b632; --map-sold: #e0533d; --map-let: #6c7bd9; --map-off: #9aa5a0;
+
+  /* type: Inter, the family scale (rem), two UI weights and a bold for money hero figures */
+  --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  --text-xs: .75rem; --text-sm: .875rem; --text-md: 1rem; --text-lg: 1.125rem; --text-xl: 1.25rem; --text-2xl: 1.5rem; --text-3xl: 2rem;
+  --weight-regular: 400; --weight-semibold: 600; --weight-bold: 700;
+  --leading: 1.5; --leading-tight: 1.2;
+
+  /* space: a 4 px grid */
+  --space-1: .25rem; --space-2: .5rem; --space-3: .75rem; --space-4: 1rem; --space-5: 1.25rem;
+  --space-6: 1.5rem; --space-7: 1.75rem; --space-8: 2rem; --space-9: 2.5rem; --space-10: 3rem;
+
+  /* shape, depth, motion */
+  --radius-sm: 8px; --radius-md: 12px; --radius-lg: 20px; --radius-pill: 999px;
+  --shadow-1: 0 1px 2px rgba(16, 30, 22, .06), 0 1px 1px rgba(16, 30, 22, .04);
+  --shadow-2: 0 6px 18px rgba(16, 30, 22, .08), 0 2px 4px rgba(16, 30, 22, .05);
+  --shadow-overlay: 0 18px 50px rgba(16, 30, 22, .18);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--brand) 35%, transparent);
+  --focus-outline: 3px solid var(--brand-ink);
+  --dur-fast: 150ms; --dur-base: 220ms; --ease-out: cubic-bezier(.2, .7, .2, 1);
+  --tap: 44px;                   /* smallest tap target on a phone */
+  --header-h: 62px;
+}
+
+/* Kweli's own pages (onboarding, super-admin): Kweli's colours, not a company's */
+:root[data-app="platform"] { --brand: #1d3b34; --accent: #e9b949; }
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0e1411;
+    --surface: #161f1a;
+    --surface-2: #1d2822;
+    --text: #e6ece8;
+    --text-2: #c7d1cb;
+    --text-muted: #9caaa2;
+    --border: #2a3630;
+    --border-strong: #3b4942;
+    --scrim: rgba(0, 0, 0, .6);
+    --brand-tint: color-mix(in srgb, var(--brand) 16%, var(--surface));
+    --brand-tint-2: color-mix(in srgb, var(--brand) 28%, var(--surface));
+    --brand-ink: color-mix(in srgb, var(--brand) 45%, #fff);
+    --positive: #79d6a2;  --positive-bg: #143323; --positive-border: #23573a;
+    --warning: #f1c768;   --warning-bg: #352a0c;  --warning-border: #5e4a14;
+    --negative: #ff9682;  --negative-bg: #3a1a14; --negative-border: #6a2d22;
+    --info: #a6bcff;      --info-bg: #182445;     --info-border: #2d4280;
+    --neutral: #b8c3bd;   --neutral-bg: #26302b;  --neutral-border: #36423c;
+    --clik-bg: #1b2547;
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, .4);
+    --shadow-2: 0 6px 18px rgba(0, 0, 0, .45);
+    --shadow-overlay: 0 18px 50px rgba(0, 0, 0, .6);
+  }
+}

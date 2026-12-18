@@ -1,6 +1,6 @@
 // Clik deal pieces shared by the staff area and the buyer's account: the timeline (stages, terms, documents,
 // payments), the deal chat, and the notifications panel. Everything shown comes from Clik's deal JSON.
-import { esc, kes, date, icon } from './common.js';
+import { esc, kes, date, icon, statusLabel } from './common.js';
 
 const when = (iso) => (iso ? new Date(iso).toLocaleString('en-KE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 const ICON = { complete: '✓', open: '●', failed: '!', not_started: '', locked: '' };
@@ -31,7 +31,7 @@ export function timelineHtml(t, { side = 'business' } = {}) {
     </li>`).join('')}</ol>` : ''}
   ${t.booking ? `<div class="section-title"><h4>Booking</h4></div><p class="small">${esc(date(t.booking.check_in))} to ${esc(date(t.booking.check_out))}${t.booking.guests ? ` · ${esc(t.booking.guests)} guest${t.booking.guests > 1 ? 's' : ''}` : ''}</p>` : ''}
   ${t.documents.length ? `<div class="section-title"><h4>Documents and checks</h4></div><div class="vstack" style="gap:.4rem">${t.documents.map((d) => `<div class="doc"><span class="icon" aria-hidden="true">${icon('doc', 16)}</span>
-      <div style="flex:1"><b>${esc(d.title)}</b>${d.outcome ? ` <span class="badge b-${d.outcome === 'clear' ? 'ok' : 'warn'}">${esc(d.outcome)}</span>` : ''}
+      <div style="flex:1"><b>${esc(d.title)}</b>${d.outcome ? ` <span class="badge b-${d.outcome === 'clear' ? 'ok' : 'warn'}">${esc(statusLabel(d.outcome))}</span>` : ''}
       <div class="xs muted">${esc(date(d.addedAt))}${d.recordedBy ? ` · recorded by ${esc(d.recordedBy)}` : ''}${d.confirmedBy ? ` · confirmed by ${esc(d.confirmedBy)}` : ''}</div></div></div>`).join('')}</div>` : ''}
   ${t.payments.length ? `<div class="section-title"><h4>Payments</h4><span class="small muted">${esc(kes(t.totals.paid))} paid</span></div>
     <div class="money-list">${t.payments.map((p) => `<div class="money"><span><b>${esc(p.label)}</b>${p.dueStage ? `<div class="xs muted">at ${esc(p.dueStage)}</div>` : ''}</span>

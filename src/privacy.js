@@ -36,7 +36,7 @@ export function notice(tenant) {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export function noticePage(tenant) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy · ${esc(tenant.name)}</title>
-<link rel="stylesheet" href="/fonts/inter.css"><link rel="stylesheet" href="/listing.css"></head><body><main class="l-main"><section class="l-text"><h1>How ${esc(tenant.name)} uses your details</h1>
+<link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/fonts/inter.css"><link rel="stylesheet" href="/listing.css"></head><body><main class="l-main"><section class="l-text"><h1>How ${esc(tenant.name)} uses your details</h1>
 ${notice(tenant).split(/\n{2,}/).map((p) => `<p>${esc(p).replace(/\n/g, '<br>')}</p>`).join('')}
 <p><a href="/account.html">Your account</a> · <a href="/">All listings</a></p></section></main></body></html>`;
 }

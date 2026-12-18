@@ -8,7 +8,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
-import { api, esc, kes, loadBrand } from './common.js';
+import { api, esc, kes, loadBrand, statusLabel } from './common.js';
 
 /** What to call a unit: an apartment, a house, a unit (shops and offices) or a plot. */
 const unitNoun = (u) => ({ apartments: 'Apartment', houses: 'House', commercial: 'Unit' })[u.project.kind] || 'Plot';
@@ -363,7 +363,7 @@ function renderChrome(brand) {
     ${tour.signedIn && tour.full ? `<button class="btn btn-ghost btn-sm" id="t-save">♡ Save this home</button>` : ''}
     ${open ? `<button class="btn btn-block" id="t-reserve">Reserve · ${esc(kes(unit.project.booking_fee))} booking fee</button>
       <button class="btn btn-ghost btn-block" id="t-visit">Book an in-person viewing</button>`
-      : `<p class="small"><span class="badge b-${esc(unit.status)}">${esc(unit.status.replace(/_/g, ' '))}</span> This one is taken. Close the tour to pick another.</p>`}
+      : `<p class="small"><span class="badge b-${esc(unit.status)}">${esc(statusLabel(unit.status))}</span> This one is taken. Close the tour to pick another.</p>`}
     <div class="wysiwyg">${esc(t.kind === 'model'
       ? 'The architect’s 3D model: how the development is designed, before it is built. Finishes, colours and surroundings may differ.'
       : t.scope === 'unit'

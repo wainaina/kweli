@@ -1,5 +1,6 @@
 // Onboarding wizard: company → brand → first project → done. Nothing is saved until the last step.
 import { api, esc, kes, toast } from './common.js';
+import { textOn } from './contrast.js';
 import { projector } from './shapes.js';
 import { placeSearch, mountSiteMap, reverseLookup } from './sitemap.js';
 
@@ -118,9 +119,9 @@ function brand() {
     </form>`;
   const f = $('f');
   bind(f, b);
-  const paint = () => ($('pv').innerHTML = `<div class="pl" style="background:${esc(b.primaryColor)}">${b.logoUrl ? `<img src="${esc(b.logoUrl)}" alt="" />` : esc(b.logoText)}</div>
+  const paint = () => ($('pv').innerHTML = `<div class="pl" style="background:${esc(b.primaryColor)};color:${textOn(b.primaryColor)}">${b.logoUrl ? `<img src="${esc(b.logoUrl)}" alt="" />` : esc(b.logoText)}</div>
     <div><b>${esc(state.company.name)}</b><div class="small muted">${esc(b.tagline)}</div></div>
-    <span class="btn btn-sm" style="margin-left:auto;background:${esc(b.accentColor)};color:#222">Book a site visit</span>`);
+    <span class="btn btn-sm" style="margin-left:auto;background:${esc(b.accentColor)};color:${textOn(b.accentColor)}">Book a site visit</span>`);
   f.addEventListener('input', paint);
   $('logo').onchange = (e) => {
     const file = e.target.files[0];

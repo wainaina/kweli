@@ -6,6 +6,7 @@
   <title>Homes and land for sale</title>
   <link rel="stylesheet" href="/cesium/Widgets/widgets.css" />
   <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="./tokens.css" />
   <link rel="stylesheet" href="./fonts/inter.css" />
   <link rel="stylesheet" href="./styles.css" />
   <script>window.CESIUM_BASE_URL = '/cesium/';</script>
@@ -31,11 +32,11 @@
       <div id="map"></div>
       <div class="maphint" id="maphint">Pick a project to explore it in 3D</div>
       <div class="legend" id="legend" hidden>
-        <span><i style="background:#2fbf71"></i>Available</span>
-        <span><i style="background:#f2b632"></i>Reserved</span>
-        <span><i style="background:#e0533d"></i>Sold</span>
-        <span><i style="background:#6c7bd9"></i>Let</span>
-        <span><i style="background:#9aa5a0"></i>Not for sale</span>
+        <span><i style="background:var(--map-available)"></i>Available</span>
+        <span><i style="background:var(--map-reserved)"></i>Reserved</span>
+        <span><i style="background:var(--map-sold)"></i>Sold</span>
+        <span><i style="background:var(--map-let)"></i>Let</span>
+        <span><i style="background:var(--map-off)"></i>Not for sale</span>
       </div>
       <div class="drawer" id="drawer" role="dialog" aria-labelledby="drawertitle" hidden></div>
       <a class="poweredby" href="./" target="_blank" rel="noopener">Powered by Kweli · what you see is what you get</a>

@@ -490,7 +490,7 @@ export async function mountDrawMap({ mapEl, toolsEl, listEl, searchEl, editEl, s
   function renderList(bad) {
     const p = pr();
     if (roadsOnly) {
-      listEl.innerHTML = bad.size ? `<p class="hint" style="color:var(--bad,#b3261e)">Red plots reach into a road reserve: narrow the reserve or move the road.</p>` : '';
+      listEl.innerHTML = bad.size ? `<p class="hint" style="color:var(--negative)">Red plots reach into a road reserve: narrow the reserve or move the road.</p>` : '';
       return;
     }
     listEl.innerHTML = value.plots.length ? `<table class="small"><thead><tr><th>Plot</th><th class="num">Area (m²)</th><th>Price (KES)</th>

@@ -55,7 +55,7 @@ for (const [name, url, ready, who, section] of SCREENS) {
     await page.goto(url);
     if (section && section !== 'Pipeline') {
       await expect(page.getByRole('heading', { name: 'Pipeline' })).toBeVisible();
-      if (info.project.name === 'phone') await page.getByRole('button', { name: 'Menu' }).click();
+      if (info.project.name.startsWith('phone')) await page.getByRole('button', { name: 'Menu' }).click();
       await page.getByRole('navigation', { name: 'Staff sections' }).getByRole('button', { name: section, exact: true }).click();
     }
     await expect(page.getByRole(ready.role, { name: ready.name }).first()).toBeVisible();

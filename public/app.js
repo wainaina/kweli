@@ -1,4 +1,4 @@
-import { api, esc, kes, abroad, date, planLabel, loadBrand, toast, paymentPrompt } from './common.js';
+import { api, esc, kes, abroad, date, planLabel, statusLabel, loadBrand, toast, paymentPrompt } from './common.js';
 import { remember, cameFrom } from './campaign.js';
 import { projector, facingRoad, open as openRing } from './shapes.js';
 
@@ -19,13 +19,10 @@ document.addEventListener('click', async (e) => {
 });
 
 const Cesium = window.Cesium;
-const STATUS_COLOR = {
-  available: Cesium.Color.fromCssColorString('#2fbf71'),
-  reserved: Cesium.Color.fromCssColorString('#f2b632'),
-  sold: Cesium.Color.fromCssColorString('#e0533d'),
-  let: Cesium.Color.fromCssColorString('#6c7bd9'),
-  not_for_sale: Cesium.Color.fromCssColorString('#9aa5a0'),
-};
+// Availability colours on the map come from tokens.css (--map-*), the same ones the legend shows.
+const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const STATUS_COLOR = Object.fromEntries([['available', '--map-available'], ['reserved', '--map-reserved'], ['sold', '--map-sold'], ['let', '--map-let'], ['not_for_sale', '--map-off']]
+  .map(([k, v]) => [k, Cesium.Color.fromCssColorString(token(v) || '#9aa5a0')]));
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const EMBED = params.get('embed') === '1';
@@ -505,7 +502,7 @@ function renderResults() {
         ${p.from_price && abroad(p.from_price, state.brand.fx) ? `<div class="xs muted">${esc(abroad(p.from_price, state.brand.fx))}</div>` : ''}
         ${p.completion ? `<div class="small"><b>${esc(p.completion)}</b></div>` : ''}
         ${p.single && (!p.from_price || Math.max(...p.plans) === 0) ? '' : `<div class="small muted">${p.deposit_pct}% deposit · up to ${Math.max(...p.plans)} months${p.instalment_markup_pct ? ` (+${p.instalment_markup_pct}% on installments)` : ', no interest'}</div>`}
-        ${(() => { const a = affordable(p); return a ? `<div class="small" style="color:var(--ok,#1f7a4d)">You could afford up to <b>${esc(kes(a.max))}</b> here${a.months ? ` over ${a.months} months` : ''}</div>` : ''; })()}
+        ${(() => { const a = affordable(p); return a ? `<div class="small" style="color:var(--positive)">You could afford up to <b>${esc(kes(a.max))}</b> here${a.months ? ` over ${a.months} months` : ''}</div>` : ''; })()}
       </article>`).join('')}`;
   document.querySelectorAll('#results [data-project]').forEach((el) => {
     el.addEventListener('click', () => openProject(el.dataset.project));
@@ -684,7 +681,7 @@ async function renderDrawer() {
     <div class="muted small">${esc(project.name)}</div>
     <h2 id="drawertitle">${noun()} ${esc(plot.number)}</h2>
     <button class="btn btn-ghost btn-sm" data-share="/p/${encodeURIComponent(state.project.id)}/${encodeURIComponent(plot.number)}" data-title="${esc(`${noun()} ${plot.number}, ${state.project.name}`)}">Share this ${noun().toLowerCase()}</button>
-    <div class="row" style="margin-bottom:.6rem"><span class="badge b-${esc(plot.status)}">${esc(plot.status.replace(/_/g, ' '))}</span>
+    <div class="row" style="margin-bottom:.6rem"><span class="badge b-${esc(plot.status)}">${esc(statusLabel(plot.status))}</span>
       <span class="small muted">${esc(plot.size_label)}${isApt() || isRow() ? '' : ` · ${Math.round(plot.area_m2)} m²`}</span></div>
     ${plot.photos?.length ? `<div class="unit-photos">${plot.photos.map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener"><img src="${esc(x.url)}" alt="${esc(x.caption || `${noun()} ${plot.number}`)}" loading="lazy"></a>`).join('')}</div>` : ''}
     <p class="small">${esc(plot.frontage)}</p>

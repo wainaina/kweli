@@ -1,4 +1,5 @@
 // Shared helpers for Kweli pages.
+import { textOn } from './contrast.js';
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export const kes = (n) => (n == null ? '—' : 'KES ' + Math.round(n).toLocaleString('en-KE'));
@@ -45,6 +46,8 @@ const PATHS = {
 };
 export const icon = (name, size = 18) =>
   `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name] || PATHS.dot}</svg>`;
+/** A status code as a label: "not_for_sale" -> "Not for sale" (badges are sentence case, not uppercase). */
+export const statusLabel = (s) => { const t = String(s ?? '').replace(/_/g, ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
 export const planLabel = (m) => (m === 0 ? 'Cash' : `${m} months`);
 
 export async function api(path, { method = 'GET', body, token } = {}) {
@@ -63,6 +66,8 @@ export async function loadBrand() {
   const r = document.documentElement.style;
   r.setProperty('--brand', b.primaryColor);
   r.setProperty('--accent', b.accentColor);
+  r.setProperty('--brand-contrast', textOn(b.primaryColor));
+  r.setProperty('--accent-contrast', textOn(b.accentColor));
   document.querySelectorAll('[data-brand="name"]').forEach((el) => (el.textContent = b.companyName));
   document.querySelectorAll('[data-brand="logo"]').forEach((el) => {
     // An uploaded logo (a data: image, checked on the server) or the company's initials.
