@@ -1,4 +1,5 @@
-import { api, esc, kes, date, dateTime, toast, icon, restoreTabFocus, statusLabel } from './common.js';
+import { api, esc, kes, date, dateTime, toast, icon, statusLabel } from './common.js';
+import { createShell } from './shell.js';
 import { confirmDialog, promptDialog } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -8,6 +9,8 @@ const call = (path, opts = {}) => api(path, { ...opts, token });
 
 function login(error = '') {
   $('logout').hidden = true;
+  shell.hide();
+  built = false;
   $('page').innerHTML = `<div class="card" style="max-width:380px;margin:3rem auto"><h2>Super-admin</h2>
     <form id="login"><label for="pw">Password</label><input id="pw" type="password" required autocomplete="current-password" />
     <div class="error" role="alert">${esc(error)}</div><button class="btn btn-block">Sign in</button></form></div>`;
@@ -19,7 +22,21 @@ function login(error = '') {
   };
 }
 
-const TABS = { companies: 'Companies', invoices: 'Invoices', domains: 'Domains', processing: '3D processing', usage: 'Clik usage', clik: 'Clik platform', audit: 'Audit log' };
+const SECTIONS = [
+  { id: 'companies', label: 'Companies', icon: 'building' },
+  { id: 'invoices', label: 'Invoices', icon: 'card' },
+  { id: 'domains', label: 'Domains', icon: 'globe' },
+  { id: 'processing', label: '3D processing', short: '3D', icon: 'cube' },
+  { id: 'usage', label: 'Clik usage', icon: 'chart' },
+  { id: 'clik', label: 'Clik platform', icon: 'link' },
+  { id: 'audit', label: 'Audit log', icon: 'list' },
+];
+const shell = createShell({ foldKey: 'kweli-super-nav-folded', onGo: (id) => {
+  tab = id;
+  load().then(() => $('page').focus({ preventScroll: true }));
+  window.scrollTo({ top: 0 });
+} });
+let built = false;
 
 async function load() {
   let rows;
@@ -31,8 +48,11 @@ async function load() {
     return login(e.status === 401 ? 'Wrong password' : e.message);
   }
   $('logout').hidden = false;
+  if (!built) { shell.build(SECTIONS, { primary: ['companies', 'invoices', 'domains', 'processing'], foot: [] }); built = true; }
+  shell.setCurrent(tab);
   const sum = (k) => rows.reduce((s, r) => s + Number(r[k] || 0), 0);
   $('page').innerHTML = `
+    <div class="spread section-head"><h1 class="page-title">${esc(SECTIONS.find((x) => x.id === tab).label)}</h1></div>
     <div class="totals">
       <div class="card"><b>${rows.length}</b><span>Companies (${rows.filter((r) => r.status === 'active').length} active)</span></div>
       <div class="card"><b>${sum('listings')}</b><span>Listings (${sum('available')} available)</span></div>
@@ -40,10 +60,7 @@ async function load() {
       <div class="card"><b>${esc(kes(sum('collected')))}</b><span>Collected through Kweli</span></div>
       <div class="card"><b>${sum('open_invoices')}</b><span>Open invoices</span></div>
     </div>
-    <div class="tabs" role="tablist">${Object.entries(TABS).map(([k, l]) => `<button class="btn btn-ghost btn-sm" role="tab" aria-selected="${tab === k}" data-tab="${k}">${l}</button>`).join('')}</div>
     <div id="tabbody"></div>`;
-  document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => ((tab = b.dataset.tab), load())));
-  restoreTabFocus();
   $('tabbody').innerHTML = '<div class="card"><div class="skeleton sk-line short"></div><div class="skeleton sk-block"></div></div>';
   ({ companies, invoices, domains, processing, usage, clik, audit })[tab](rows).catch((e) => {
     $('tabbody').innerHTML = `<div class="alert alert-bad">${esc(e.message)}</div>`;
@@ -73,7 +90,7 @@ async function companies(rows) {
         return `<tr>
         <td><b>${esc(r.name)}</b><div class="small muted">${esc(r.id)} · since ${esc(date(r.created_at))}</div></td>
         <td>${href ? `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(host)}</a>` : '—'}</td>
-        <td><span class="pill ${esc(r.status)}">${esc(r.status)}</span>${r.suspended_reason ? `<div class="small muted">${esc(r.suspended_reason)}</div>` : ''}</td>
+        <td><span class="pill ${esc(r.status)}">${esc(statusLabel(r.status))}</span>${r.suspended_reason ? `<div class="small muted">${esc(r.suspended_reason)}</div>` : ''}</td>
         <td>${esc(r.plan)}<div class="small muted">${esc(billing)}${Number(r.open_invoices) ? ` · ${r.open_invoices} open` : ''}</div></td>
         <td class="small">${esc({ none: 'not connected', manual_key: 'API key', platform: 'linked' }[r.clik_link] || r.clik_link)}</td>
         <td class="num">${r.projects}</td><td class="num">${r.listings} <span class="small muted">(${r.available} free)</span></td>

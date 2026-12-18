@@ -1,5 +1,6 @@
 import { api, esc, kes, date, dateTime, planLabel, statusLabel, loadBrand, toast, icon, openDocument } from './common.js';
 import { confirmDialog, promptDialog } from './ui.js';
+import { createShell } from './shell.js';
 import { renderCaptures } from './admin-captures.js';
 import { renderShare } from './admin-share.js';
 import { renderStock } from './admin-stock.js';
@@ -106,12 +107,11 @@ function kpis() {
   </div>`;
 }
 
-// ---------------- Left drawer menu ----------------
-// Desktop: always there on the left, folds down to icons (remembered). Phone and tablet: slides in over the page.
+// ---------------- Menu: left on desktop, bottom bar and More on a phone (shell.js) ----------------
 const SECTIONS = [
   { id: 'pipeline', label: 'Pipeline', icon: 'board' },
   { id: 'followups', label: 'Follow-ups', icon: 'bell' },
-  { id: 'visits', label: 'Site visits', icon: 'calendar' },
+  { id: 'visits', label: 'Site visits', short: 'Visits', icon: 'calendar' },
   { id: 'arrears', label: 'Arrears', icon: 'alert' },
   { id: 'stock', label: 'Projects and prices', icon: 'home' },
   { id: 'lettings', label: 'Lettings', icon: 'key' },
@@ -125,66 +125,24 @@ const SECTIONS = [
   { id: 'activity', label: 'Activity', icon: 'pulse', owner: true },
 ];
 const sectionLabel = (id) => SECTIONS.find((x) => x.id === id)?.label || '';
-const narrow = () => matchMedia('(max-width: 900px)').matches;
+const shell = createShell({ onGo: (id) => go(id) });
 
 function buildNav() {
-  const list = me.suspended === 'billing' ? SECTIONS.filter((x) => x.id === 'plan') : SECTIONS.filter((x) => !x.owner || me.role === 'owner');
-  $('sidenav').innerHTML = `<div class="nav-items">${list.map((x) => `<button class="nav-item" data-tab="${x.id}" title="${esc(x.label)}">${icon(x.icon, 19)}<span>${esc(x.label)}</span></button>`).join('')}</div>
-    <div class="nav-foot">
-      <a class="nav-item" href="./" target="_blank" title="Public site">${icon('external', 19)}<span>Public site</span></a>
-      <button class="nav-item nav-fold" id="navfold" title="Fold the menu">${icon('collapse', 19)}<span>Fold the menu</span></button>
-    </div>`;
-  $('sidenav').querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => go(b.dataset.tab)));
-  $('navfold').onclick = () => {
-    const folded = document.body.classList.toggle('nav-folded');
-    localStorage.setItem('kweli-nav-folded', folded ? '1' : '');
-    $('navfold').querySelector('span').textContent = folded ? 'Open the menu' : 'Fold the menu';
-  };
-  if (localStorage.getItem('kweli-nav-folded')) { document.body.classList.add('nav-folded'); $('navfold').querySelector('span').textContent = 'Open the menu'; }
-  $('sidenav').hidden = false;
-  $('navtoggle').hidden = false;
-  document.body.classList.add('has-nav');
+  const billingOnly = me.suspended === 'billing';
+  const list = billingOnly ? SECTIONS.filter((x) => x.id === 'plan') : SECTIONS.filter((x) => !x.owner || me.role === 'owner');
+  shell.build(list, { primary: billingOnly ? [] : ['pipeline', 'followups', 'visits', 'reports'], foot: [{ href: './', label: 'Public site', icon: 'external' }] });
   syncNav();
 }
-
-function syncNav() {
-  $('sidenav').querySelectorAll('[data-tab]').forEach((b) => {
-    if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
-    else b.removeAttribute('aria-current');
-  });
-}
-
-function hideNav() {
-  $('sidenav').hidden = true;
-  $('navtoggle').hidden = true;
-  document.body.classList.remove('has-nav');
-  setDrawer(false);
-}
-
-function setDrawer(open) {
-  document.body.classList.toggle('nav-open', open);
-  $('navtoggle').setAttribute('aria-expanded', String(open));
-  $('scrim').hidden = !open;
-  if (open) $('sidenav').querySelector('[aria-current]')?.focus() || $('sidenav').querySelector('.nav-item')?.focus();
-}
+const syncNav = () => shell.setCurrent(tab);
+const hideNav = () => shell.hide();
 
 function go(id) {
   tab = id;
-  if (narrow()) setDrawer(false);
   if (me.suspended === 'billing') { tab = 'plan'; syncNav(); return renderSuspended(); }
   render();
   $('page').focus({ preventScroll: true });
   window.scrollTo({ top: 0 });
 }
-
-$('navtoggle').onclick = () => {
-  if (narrow()) setDrawer(!document.body.classList.contains('nav-open'));
-  else $('navfold')?.click();
-};
-$('scrim').onclick = () => setDrawer(false);
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && document.body.classList.contains('nav-open')) { setDrawer(false); $('navtoggle').focus(); }
-});
 
 // Each time a page is drawn it gets a new number; a slow answer for a page no longer shown is dropped.
 let renderSeq = 0;

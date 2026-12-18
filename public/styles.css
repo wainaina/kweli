@@ -379,7 +379,7 @@ body.has-nav .shell > .page { margin: var(--s5) 0 var(--s7); padding: 0 clamp(va
 .nav-item .ic { flex: none; color: var(--muted); }
 .nav-item:hover { background: var(--brand-50); color: var(--ink); }
 .nav-item[aria-current="page"] { background: var(--brand-100); color: var(--brand-600); }
-.nav-item[aria-current="page"] .ic { color: var(--brand); }
+.nav-item[aria-current="page"] .ic { color: var(--brand-ink); }
 .nav-item:focus-visible { outline: 3px solid var(--brand-600); outline-offset: -1px; }
 body.nav-folded .nav-item { justify-content: center; padding: .62rem 0; }
 body.nav-folded .nav-item span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -387,7 +387,7 @@ body.nav-folded .nav-fold .ic { transform: scaleX(-1); }
 .section-head { margin: 0 0 var(--s4); align-items: flex-end; }
 .page-title { font-size: var(--fs-xl); margin: 0 0 .1rem; letter-spacing: -.01em; }
 body.has-nav .topbar nav a[href="/"] { display: none; }
-.scrim { position: fixed; inset: 62px 0 0 0; background: rgba(16, 30, 22, .32); z-index: 24; animation: fade-in var(--t) var(--ease); }
+.scrim { position: fixed; inset: 62px 0 0 0; background: var(--scrim); z-index: 24; animation: fade-in var(--t) var(--ease); }
 @keyframes fade-in { from { opacity: 0; } }
 @media (max-width: 900px) {
   body.has-nav .shell { display: block; }
@@ -400,6 +400,25 @@ body.has-nav .topbar nav a[href="/"] { display: none; }
   body.nav-open .sidenav { transform: none; visibility: visible; transition: transform var(--t) var(--ease), visibility 0s; }
 }
 @media (min-width: 901px) { .scrim { display: none; } }
+/* Phone and tablet: the main sections in a bar at the bottom, the rest under More (shell.js) */
+.tabbar { display: none; }
+@media (max-width: 900px) {
+  body.has-tabbar .navtoggle { display: none; }
+  .tabbar { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+    background: var(--surface); border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom); }
+  .tabbar-item { appearance: none; border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--text-xs); font-weight: 600;
+    display: grid; justify-items: center; align-content: center; gap: 2px; min-height: var(--tabbar-h); padding: var(--space-1) 0; cursor: pointer; }
+  .tabbar-item .ic { box-sizing: content-box; padding: 2px 14px; border-radius: var(--radius-pill); }
+  /* Where you are: a tinted pill behind the icon and the brand colour, not colour alone. */
+  .tabbar-item[aria-current="page"] .ic { background: var(--brand-tint-2); }
+  .tabbar-item[aria-current="page"] { color: var(--brand-ink); box-shadow: inset 0 3px 0 var(--brand-ink); }
+  .tabbar-item[aria-current="page"] .ic { color: var(--brand-ink); }
+  .tabbar-item:focus-visible { outline: var(--focus-outline); outline-offset: -3px; }
+  body.has-tabbar .shell > .page { padding-bottom: calc(var(--tabbar-h) + var(--space-6) + env(safe-area-inset-bottom)); }
+  body.has-tabbar .sidenav, body.has-tabbar .scrim { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); }
+  body.has-tabbar .toasts { bottom: calc(var(--tabbar-h) + var(--space-4) + env(safe-area-inset-bottom)); }
+  body.has-tabbar .sticky-save { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); }
+}
 @media (prefers-reduced-motion: reduce) { .sidenav, body.has-nav .shell { transition: none; } }
 
 /* ---------------- Staff portal: walk-throughs (captures) ---------------- */

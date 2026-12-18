@@ -20,7 +20,7 @@ test.beforeEach(async ({ page }, info) => {
   await page.addInitScript((t) => sessionStorage.setItem('kweli-staff', t), staffToken());
   await page.goto(`${SITE}/admin.html`);
   await expect(page.getByRole('heading', { name: 'Pipeline' })).toBeVisible();
-  if (info.project.name.startsWith('phone')) await page.getByRole('button', { name: 'Menu' }).click();
+  if (info.project.name.startsWith('phone')) await page.getByRole('button', { name: 'More' }).click();
   await page.getByRole('navigation', { name: 'Staff sections' }).getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
   await page.waitForLoadState('networkidle');
