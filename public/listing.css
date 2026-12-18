@@ -9,7 +9,8 @@ a{color:var(--brand-ink)}
 .l-brand{display:flex;align-items:center;gap:.6rem;font-weight:600;color:inherit;text-decoration:none}
 .l-logo{display:grid;place-items:center;width:2.2rem;height:2.2rem;border-radius:.5rem;background:var(--brand);color:var(--brand-contrast);font-weight:600;font-size:var(--text-sm);overflow:hidden}
 .l-logo img{width:100%;height:100%;object-fit:contain;background:var(--logo-bg)}
-.l-call{font-size:var(--text-sm);font-weight:600;color:var(--brand-ink);text-decoration:none;white-space:nowrap}
+.l-call{font-size:var(--text-sm);font-weight:600;color:var(--text);text-decoration:none;white-space:nowrap;border:1px solid var(--border-strong);border-radius:var(--radius-md);padding:.45rem .8rem;min-height:var(--tap);display:inline-flex;align-items:center}
+@media (max-width:420px){.l-call-no{display:none}}
 .l-main{max-width:46rem;margin:0 auto;padding-bottom:5rem}
 .l-hero{margin:0;aspect-ratio:1200/630;background:var(--surface-2);overflow:hidden}
 .l-hero img{width:100%;height:100%;object-fit:cover;display:block}
@@ -27,9 +28,9 @@ h2{font-size:var(--text-lg);font-weight:600;margin:0 0 .5rem}
 .l-facts li{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-pill);padding:.15rem .6rem;font-size:var(--text-sm)}
 .l-actions{display:grid;gap:.5rem;padding:.8rem 1rem}
 @media (min-width:600px){.l-actions{grid-template-columns:1fr 1fr}}
-.l-btn{display:block;text-align:center;min-height:var(--tap);padding:.75rem 1rem;border-radius:var(--radius-md);font:inherit;font-weight:600;text-decoration:none;border:0;cursor:pointer;width:100%}
+.l-btn{display:flex;align-items:center;justify-content:center;gap:.5rem;text-align:center;min-height:var(--tap);padding:.75rem 1rem;border-radius:var(--radius-md);font:inherit;font-weight:600;text-decoration:none;border:0;cursor:pointer;width:100%}
 .l-main-btn{background:var(--brand);color:var(--brand-contrast)}
-.l-wa{background:var(--whatsapp);color:var(--on-whatsapp)}
+.l-wa{background:var(--surface);color:var(--whatsapp-ink);border:1.5px solid var(--whatsapp-ink)}
 .l-ghost{background:var(--surface);color:var(--brand-ink);border:1.5px solid var(--brand)}
 .l-btn:disabled{opacity:.6}
 .l-taken{margin:0 1rem;padding:.7rem .9rem;background:var(--warning-bg);color:var(--warning);border-radius:var(--radius-sm)}
@@ -47,7 +48,13 @@ h2{font-size:var(--text-lg);font-weight:600;margin:0 0 .5rem}
 .l-ok{color:var(--positive);font-weight:600}
 .l-bad{color:var(--negative)}
 .l-foot{max-width:46rem;margin:0 auto;padding:1rem 1rem 6rem;font-size:var(--text-xs);color:var(--text-muted)}
-.l-float{position:fixed;right:1rem;bottom:1rem;background:var(--whatsapp);color:var(--on-whatsapp);font-weight:600;text-decoration:none;padding:.75rem 1.1rem;border-radius:var(--radius-pill);box-shadow:var(--shadow-2)}
+/* Once the page's own buttons scroll away: the main action stays at hand (a bar on a phone, a corner on a desktop). */
+.l-float{position:fixed;left:0;right:0;bottom:0;display:flex;gap:.5rem;padding:.6rem 1rem calc(.6rem + env(safe-area-inset-bottom));background:var(--surface);border-top:1px solid var(--border);box-shadow:var(--shadow-2);z-index:10}
+.l-float[hidden]{display:none}
+.l-float .l-main-btn{flex:1}
+.l-float .l-wa-icon{width:auto;flex:none}
+@media (max-width:420px){.l-float .l-wa-icon span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}}
+@media (min-width:600px){.l-float{left:auto;right:1rem;bottom:1rem;border:1px solid var(--border);border-radius:var(--radius-lg);padding:.5rem}.l-float .l-main-btn{flex:none;width:auto}}
 .l-check{display:flex!important;gap:.5rem;align-items:flex-start;font-weight:400!important;font-size:var(--text-sm)}
 .l-check input{width:auto!important;margin-top:.2rem}
 .l-fx{margin:-.2rem 0 .6rem;font-weight:600}

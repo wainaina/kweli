@@ -28,6 +28,7 @@
   --clik-contrast: #ffffff;
   --whatsapp: #167a43;           /* WhatsApp's green, darkened to 5.3:1 for white text */
   --on-whatsapp: #ffffff;
+  --whatsapp-ink: #167a43;       /* WhatsApp green as text or an outline on --surface */
 
   /* status: a text colour, a tint behind it and a border, for each tone (status is never colour alone) */
   --positive: #13693c;  --positive-bg: #dff4e8; --positive-border: #b9e6cb;
@@ -93,6 +94,7 @@
     --brand-tint: color-mix(in srgb, var(--brand) 16%, var(--surface));
     --brand-tint-2: color-mix(in srgb, var(--brand) 28%, var(--surface));
     --brand-ink: color-mix(in srgb, var(--brand) 45%, #fff);
+    --whatsapp-ink: #3fbf78;     /* 7.2:1 on the dark surface */
     --positive: #79d6a2;  --positive-bg: #143323; --positive-border: #23573a;
     --warning: #f1c768;   --warning-bg: #352a0c;  --warning-border: #5e4a14;
     --negative: #ff9682;  --negative-bg: #3a1a14; --negative-border: #6a2d22;
