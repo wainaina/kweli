@@ -26,7 +26,7 @@ export function changeRows(list, { isOwner, showDeal = false }) {
 export function wireDecisions(root, { token, after }) {
   root.querySelectorAll('[data-approve],[data-reject]').forEach((b) => (b.onclick = async () => {
     const approve = Boolean(b.dataset.approve);
-    const reason = approve ? '' : await promptDialog({ title: 'Turn down this change?', label: 'Why? The person who asked will see this.', multiline: true, confirmLabel: 'Turn down', destructive: true });
+    const reason = approve ? '' : await promptDialog({ title: 'Turn down this change?', label: 'Why? The person who asked will see this.', multiline: true, maxLength: 300, confirmLabel: 'Turn down', destructive: true });
     if (reason === null) return;
     try {
       await api(`/api/admin/changes/${b.dataset.approve || b.dataset.reject}/${approve ? 'approve' : 'reject'}`, { method: 'POST', token: token(), body: { reason } });

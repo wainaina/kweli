@@ -64,7 +64,16 @@ test('prompt: a required answer is asked for again, then returned', async ({ pag
   await expect(dlg.getByText('Please fill this in.')).toBeVisible();
   await expect(field).toHaveAttribute('aria-invalid', 'true');
   await expect(dlg).toBeVisible();
+  // A selection dragged from the field out onto the backdrop does not close it.
   await field.fill('  Office Mac  ');
+  const box = await field.boundingBox();
+  await page.mouse.move(box.x + 10, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(2, 2);
+  await page.mouse.up();
+  await expect(dlg).toBeVisible();
+  await expect(field).toHaveValue('  Office Mac  ');
+  await field.focus();
   await page.keyboard.press('Enter');
   await expect(dlg).toBeHidden();
   expect(await answer).toBe('Office Mac');

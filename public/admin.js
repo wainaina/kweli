@@ -306,7 +306,7 @@ async function renderFollowUps() {
     try { await call(`/api/admin/privacy/${b.dataset.erase}/erase`, { method: 'POST' }); toast('Deleted', 'ok'); renderFollowUps(); } catch (e) { toast(e.message, 'error'); }
   }));
   document.querySelectorAll('[data-pclose]').forEach((b) => (b.onclick = async () => {
-    const outcome = await promptDialog({ title: 'Close this request', label: 'What did you tell them? (kept with the request)', multiline: true, confirmLabel: 'Close request' });
+    const outcome = await promptDialog({ title: 'Close this request', label: 'What did you tell them? (kept with the request)', multiline: true, maxLength: 300, confirmLabel: 'Close request' });
     if (outcome === null) return;
     try { await call(`/api/admin/privacy/${b.dataset.pclose}/close`, { method: 'POST', body: { outcome } }); renderFollowUps(); } catch (e) { toast(e.message, 'error'); }
   }));

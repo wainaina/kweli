@@ -43,7 +43,7 @@ export function toast(message, kind = 'info', { timeout } = {}) {
  * the main one. Resolves with the chosen action's value, or null when dismissed.
  * onSubmit(value) may return false to keep the dialog open (e.g. a required field is empty).
  */
-export function dialog({ title, body, actions = [{ label: 'OK', value: true }], onSubmit, destructive = false } = {}) {
+export function dialog({ title, body, actions = [{ label: 'OK', value: true }], onSubmit, destructive = false, describe = true } = {}) {
   return new Promise((resolve) => {
     const opener = document.activeElement;
     const id = `uid-${Math.random().toString(36).slice(2, 9)}`;
@@ -64,7 +64,7 @@ export function dialog({ title, body, actions = [{ label: 'OK', value: true }], 
     form.append(head, content, bar);
     const d = el('dialog', { className: 'ui-dialog' + (destructive ? ' ui-dialog-destructive' : '') }, form);
     d.setAttribute('aria-labelledby', head.id);
-    if (body) d.setAttribute('aria-describedby', content.id);
+    if (body && describe) d.setAttribute('aria-describedby', describe === true ? content.id : describe);
 
     let done = false;
     function finish(value) {
@@ -72,8 +72,11 @@ export function dialog({ title, body, actions = [{ label: 'OK', value: true }], 
       done = true;
       if (d.open) d.close();
       d.remove();
-      if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
       resolve(value);
+      // Give focus back once the caller has run on: it may have disabled the opener while it asked.
+      const back = () => { if (opener?.isConnected && typeof opener.focus === 'function') opener.focus(); };
+      back();
+      setTimeout(() => { if (document.activeElement === document.body || !document.activeElement) back(); });
     }
     form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -92,7 +95,10 @@ export function dialog({ title, body, actions = [{ label: 'OK', value: true }], 
       else if (!e.shiftKey && at === items.length - 1) { e.preventDefault(); items[0]?.focus(); }
     });
     d.addEventListener('cancel', (e) => { e.preventDefault(); finish(null); });
-    d.addEventListener('click', (e) => { if (e.target === d) finish(null); }); // the backdrop
+    // The backdrop closes it, but only a press that started there: a text selection dragged past the edge must not.
+    let downOnBackdrop = false;
+    d.addEventListener('pointerdown', (e) => { downOnBackdrop = e.target === d; });
+    d.addEventListener('click', (e) => { if (e.target === d && downOnBackdrop) finish(null); downOnBackdrop = false; });
     document.body.append(d);
     d.showModal();
     // Start on the field if there is one; on a destructive question, on the safe choice.
@@ -116,13 +122,14 @@ export async function promptDialog({ title, message, label, value = '', placehol
   const field = el(multiline ? 'textarea' : 'input', { id: fid, name: 'value', value, placeholder, maxLength, required, autocomplete: 'off' });
   if (multiline) field.rows = 3;
   const wrap = el('div', { className: 'field' });
-  if (message) wrap.append(el('p', { textContent: message }));
+  const msgId = `${fid}-m`;
+  if (message) wrap.append(el('p', { id: msgId, textContent: message }));
   wrap.append(el('label', { htmlFor: fid, textContent: label || title || 'Your answer' }), field);
   const hint = el('p', { className: 'small ui-dialog-error', hidden: true, textContent: 'Please fill this in.' });
   hint.id = `${fid}-e`;
   wrap.append(hint);
   const ok = await dialog({
-    title, body: wrap, destructive,
+    title, body: wrap, destructive, describe: message ? msgId : false,
     actions: [{ label: cancelLabel, value: false }, { label: confirmLabel, value: true }],
     onSubmit: () => {
       if (!required || field.value.trim()) return true;
@@ -146,7 +153,7 @@ export async function copyText(text, { done = 'Copied', title = 'Copy this link'
     const fid = `uic-${Math.random().toString(36).slice(2, 9)}`;
     const field = el('input', { id: fid, value: text, readOnly: true });
     const body = el('div', { className: 'field' }, el('label', { htmlFor: fid, textContent: 'Select it and copy' }), field);
-    const p = dialog({ title, body, actions: [{ label: 'Done', value: true }] });
+    const p = dialog({ title, body, describe: false, actions: [{ label: 'Done', value: true }] });
     field.select();
     await p;
     return false;

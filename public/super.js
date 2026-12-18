@@ -136,12 +136,12 @@ async function invoices() {
     toast(`Invoiced ${r.invoiced.length}, suspended ${r.suspended.length}`, 'ok');
   });
   document.querySelectorAll('[data-paid]').forEach((b) => (b.onclick = async () => {
-    const ref = await promptDialog({ title: 'Mark this invoice paid', label: 'Payment reference', placeholder: 'For example, the M-Pesa receipt', confirmLabel: 'Mark paid' });
+    const ref = await promptDialog({ title: 'Mark this invoice paid', label: 'Payment reference', placeholder: 'For example, the M-Pesa receipt', maxLength: 60, confirmLabel: 'Mark paid' });
     if (ref === null) return;
     act(() => call(`/api/super/invoices/${b.dataset.paid}/paid`, { method: 'POST', body: { ref } }), 'Recorded');
   }));
   document.querySelectorAll('[data-void]').forEach((b) => (b.onclick = async () => {
-    const note = await promptDialog({ title: 'Void this invoice?', label: 'Why?', multiline: true, confirmLabel: 'Void invoice', destructive: true });
+    const note = await promptDialog({ title: 'Void this invoice?', label: 'Why?', multiline: true, maxLength: 300, confirmLabel: 'Void invoice', destructive: true });
     if (note === null) return;
     act(() => call(`/api/super/invoices/${b.dataset.void}/void`, { method: 'POST', body: { note } }), 'Voided');
   }));

@@ -59,7 +59,7 @@ export async function listing(tenantId, projectId, unitNumber) {
   // A published walk-through: this unit's, else the newest in the project. Its picture is the fallback image.
   const tour = await db.get(
     `SELECT id, kind, manifest FROM captures WHERE tenant_id = ? AND status = 'published' AND (id = ? OR project_id = ? OR id IN (SELECT tour FROM plots WHERE tenant_id = ? AND project_id = ?))
-     ORDER BY (id = ?) DESC, published_at DESC NULLS LAST LIMIT 1`,
+     ORDER BY (id = ?) DESC, published_at DESC NULLS LAST, id LIMIT 1`,
     [tenantId, unit?.tour || '', p.id, tenantId, p.id, unit?.tour || '']);
   const tm = tour ? JSON.parse(tour.manifest || '{}') : null;
   // A private room photo has no lasting address, so it can't be a page's picture.
