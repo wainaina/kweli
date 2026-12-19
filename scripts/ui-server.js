@@ -19,6 +19,12 @@ const { init } = await import('../src/db.js');
 await init();
 const { seed } = await import('../src/seed.js');
 await seed();
+// The demo walk-throughs become capture records the first time a page asks for them (a listing, the walk-through
+// list), and a project's share card uses its walk-through's picture. Make them now, so every screen sees the same
+// data whichever check runs first or alone.
+const { db } = await import('../src/db.js');
+const { ensureBuiltins } = await import('../src/captures.js');
+for (const { id } of await db.all('SELECT id FROM tenants ORDER BY id')) await ensureBuiltins(id);
 const { createApp } = await import('../src/app.js');
 const server = http.createServer(createApp({ superPassword: 'ui-check-super' }));
 const port = Number(process.env.KWELI_UI_PORT || 4900);
