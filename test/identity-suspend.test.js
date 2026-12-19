@@ -66,10 +66,28 @@ test('a suspension still ends sessions when the company\'s Clik key is gone', as
   const key = (await h.db.get("SELECT clik_key_enc FROM tenants WHERE id = 'mlima'")).clik_key_enc;
   await h.db.run("UPDATE tenants SET clik_key_enc = '' WHERE id = 'mlima'");
   try {
-    await deliver('customer.access_suspended', cus, new Date().toISOString());
+    // Clik dates it an hour back: a suspension still ends sessions made since (unlike a revoke).
+    await deliver('customer.access_suspended', cus, new Date(Date.now() - 3600e3).toISOString());
     assert.equal((await me(cookie)).status, 401);
   } finally {
     await h.db.run("UPDATE tenants SET clik_key_enc = ? WHERE id = 'mlima'", [key]);
   }
   await deliver('customer.access_restored', cus, new Date().toISOString());
+});
+
+test('a held staff member: no session, handoff or password works; an owner can lift the hold', async () => {
+  const { issueToken } = await import('../src/tenants.js');
+  const tok = await h.login(MLI, 'viewer@mlima.test');
+  const u = await h.db.get("SELECT id FROM staff_users WHERE tenant_id = 'mlima' AND email = 'viewer@mlima.test'");
+  const cus = 'cus_' + '9'.repeat(24);
+  await h.db.run("INSERT INTO clik_access (tenant_id, customer, state, changed_at) VALUES ('mlima', ?, 'suspended', now())", [cus]);
+  await h.db.run('UPDATE staff_users SET clik_hold = ? WHERE id = ?', [cus, u.id]);
+  assert.equal((await h.request(MLI, 'GET', '/api/admin/me', { token: tok })).status, 401, 'a session that survived is refused');
+  const handoff = await issueToken(h.db, 'mlima', u.id, 'handoff');
+  assert.equal((await h.request(MLI, 'POST', '/api/admin/handoff', { body: { code: handoff } })).status, 403);
+  const team = (await h.request(MLI, 'GET', '/api/admin/settings', { token: own })).body.staff;
+  assert.equal(team.find((x) => x.id === u.id).held, true, 'the owner sees the hold');
+  assert.equal((await h.request(MLI, 'POST', `/api/admin/staff/${u.id}/lift-hold`, { token: own, body: {} })).status, 200);
+  assert.equal((await h.request(MLI, 'GET', '/api/admin/me', { token: tok })).status, 200);
+  assert.ok(await h.db.get("SELECT 1 FROM audit_log WHERE tenant_id = 'mlima' AND action = 'staff.hold_lifted'"));
 });

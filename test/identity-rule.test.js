@@ -55,8 +55,8 @@ test('a pasted client id is accepted only if it belongs to the linked Clik busin
   assert.equal(r.status, 400);
   assert.match(r.body.error, /doesn't belong to the Clik business/);
   assert.equal((await h.db.get("SELECT oidc_client_id FROM tenants WHERE id = 'mlima'")).oidc_client_id, mine, 'kept');
-  // A revoked one of its own is refused too.
-  clik.state.clients.get(mine).status = 'revoked';
+  // One of its own that isn't active is refused too.
+  clik.state.clients.get(mine).status = 'suspended';
   assert.equal((await paste(mine)).status, 400);
   clik.state.clients.get(mine).status = 'active';
   assert.equal((await paste(mine)).status, 200);
@@ -135,4 +135,24 @@ test('webhook endpoint: an endpoint made before the identity events is told so, 
     clik.setUnknownEvents([]);
     clik.setPlatformScopes(['platform:manage', 'webhooks:manage']);
   }
+});
+
+test('a new endpoint secret stored by another process is picked up on the next delivery', async () => {
+  const secrets = await import('../src/secrets.js');
+  const { signWebhook } = await import('./mock-clik.js');
+  const fresh = 'whsec_' + '7'.repeat(24);
+  await h.db.run("INSERT INTO platform_settings (key, value, updated_at) VALUES ('clik_webhook_endpoint', ?, now())",
+    [JSON.stringify({ id: 'we_' + '1'.repeat(16), url: 'https://kweli.example/api/clik/webhooks', events: ['platform.business.updated'], secret: secrets.seal('kweli-platform', fresh) })]);
+  const raw = JSON.stringify({ id: 'evt_' + 'r'.repeat(20), type: 'customer.updated', livemode: false, business: biz, occurred_at: new Date().toISOString(), data: { object: 'customer', id: 'cus_' + '0'.repeat(24) } });
+  const r = await h.request('kweli.localhost', 'POST', '/api/clik/webhooks', { raw, headers: { 'Clik-Signature': signWebhook(raw, fresh), 'Content-Type': 'application/json' } });
+  assert.equal(r.status, 200);
+  await h.db.run("DELETE FROM platform_settings WHERE key = 'clik_webhook_endpoint'");
+  await (await import('../src/clik-endpoints.js')).loadSecrets();
+});
+
+test('revoking the company\'s link drops its Sign in with Clik client', async () => {
+  const { setBusinessStatus } = await import('../src/clik-platform.js');
+  await setBusinessStatus(await h.db.get("SELECT * FROM tenants WHERE id = 'mlima'"), 'revoke');
+  assert.equal((await h.db.get("SELECT oidc_client_id FROM tenants WHERE id = 'mlima'")).oidc_client_id, '');
+  assert.equal((await h.request(MLI, 'GET', '/api/brand')).body.signInWithClik, false);
 });

@@ -29,7 +29,7 @@ import { newRef, logEvent } from './sales.js';
 import * as clikDeals from './clik-deals.js';
 import * as clikPlatform from './clik-platform.js';
 import * as billing from './billing.js';
-import { storedSecrets, pushes } from './clik-endpoints.js';
+import { storedSecrets, pushes, loadSecrets } from './clik-endpoints.js';
 import * as audit from './audit.js';
 
 export const TOLERANCE_SECONDS = 300;
@@ -59,9 +59,21 @@ export function verify(rawBody, header, now = Date.now()) {
  * Take one delivery. Returns { status, body } for the HTTP reply. Stores the event, then processes it
  * in the background (call drain() to wait for it, as the tests do).
  */
+// The endpoint's secret can change in another process (npm run clik:webhooks -- --resubscribe or --rotate):
+// on a signature that doesn't match, read the stored secrets again, at most every 30 seconds.
+let reloadedAt = 0;
 export async function receive(rawBody, headers) {
+  if (!configured() && Date.now() - reloadedAt > 30e3) {
+    reloadedAt = Date.now();
+    await loadSecrets().catch(() => {});
+  }
   if (!configured()) return { status: 404, body: { error: 'Not found' } };
-  const v = verify(rawBody, headers['clik-signature']);
+  let v = verify(rawBody, headers['clik-signature']);
+  if (!v.ok && v.reason === 'signature_mismatch' && Date.now() - reloadedAt > 30e3) {
+    reloadedAt = Date.now();
+    await loadSecrets().catch(() => {});
+    v = verify(rawBody, headers['clik-signature']);
+  }
   if (!v.ok) return { status: 400, body: { error: v.reason } };
   let ev;
   try {
@@ -196,7 +208,8 @@ async function customerEvent(tenant, type, d, at) {
        ON CONFLICT (tenant_id, customer) DO UPDATE SET state = EXCLUDED.state, changed_at = EXCLUDED.changed_at
        WHERE clik_access.changed_at <= EXCLUDED.changed_at RETURNING state`, [t, d.id, state, at]);
     if (!w) return 'stale';
-    if (state === 'suspended') await endPerson(t, d.id, 'suspended', at);
+    // A suspension ends every session, whenever made (the ordering above already drops a stale one).
+    if (state === 'suspended') await endPerson(t, d.id, 'suspended');
     else {
       // Their password works again; their Clik link comes back at their next Sign in with Clik.
       await db.run("UPDATE staff_users SET clik_hold = '' WHERE tenant_id = ? AND clik_hold = ?", [t, d.id]);
@@ -219,25 +232,38 @@ async function customerEvent(tenant, type, d, at) {
 
 /**
  * End what this Clik person has open on the company's site and undo their Clik link (identity rule ID-5):
- *   - buyer sessions made before `at` (a late revoke can't end a session made after they connected again);
+ *   - buyer sessions made before a revoke's time `at` (a late revoke can't end a session made after they connected
+ *     again); every session on a suspension;
  *   - the Clik id on their customer rows. Rows Clik made carry phone `clik:<id>`, which only that same Clik
  *     person can ever sign in as: their deals stay theirs if they connect again;
  *   - a staff member's Clik link and their sessions made before `at`, password ones too. On a suspension the
  *     staff account is also held (clik_hold): no password sign-in until Clik restores access.
  * Kweli holds no Clik tokens to revoke (oidc.finish revokes the refresh token at sign-in).
  */
-export async function endPerson(tenantId, cus, why, at = new Date().toISOString()) {
-  const buyers = await db.all('DELETE FROM buyer_sessions WHERE tenant_id = ? AND clik_customer = ? AND created_at <= ? RETURNING customer_id', [tenantId, cus, at]);
+export async function endPerson(tenantId, cus, why, at = null) {
+  // A revoke ends what was made before it, with two minutes' allowance for Clik's and Kweli's clocks differing
+  // (a session can't be kept by a clock that runs ahead). A suspension (at = null) ends everything.
+  const cut = at ? new Date(Date.parse(at) + SKEW_MS).toISOString() : '9999-12-31T00:00:00Z';
+  const buyers = await db.all('DELETE FROM buyer_sessions WHERE tenant_id = ? AND clik_customer = ? AND created_at <= ? RETURNING customer_id', [tenantId, cus, cut]);
   const newer = await db.get('SELECT 1 FROM buyer_sessions WHERE tenant_id = ? AND clik_customer = ?', [tenantId, cus]);
   if (!newer) await db.run("UPDATE customers SET clik_customer = '' WHERE tenant_id = ? AND clik_customer = ?", [tenantId, cus]);
   const hold = why === 'suspended';
-  const staff = await db.all(`UPDATE staff_users SET clik_sub = ''${hold ? ', clik_hold = clik_sub' : ''} WHERE tenant_id = ? AND clik_sub = ? RETURNING id, email`, [tenantId, cus]);
-  // Staff sessions last SESSION_HOURS, so one that ends after `at` + that was made after `at`.
-  for (const u of staff) await db.run("DELETE FROM staff_sessions WHERE tenant_id = ? AND user_id = ? AND (kind <> 'session' OR expires_at <= ?::timestamptz + make_interval(hours => ?::int))", [tenantId, u.id, at, SESSION_HOURS]);
+  // Staff sessions last SESSION_HOURS, so one made after `cut` ends after `cut` + that. A staff member who signed
+  // in again after a late revoke keeps their link and that session.
+  const linked = await db.all('SELECT id, email FROM staff_users WHERE tenant_id = ? AND clik_sub = ?', [tenantId, cus]);
+  const staff = [];
+  for (const u of linked) {
+    const later = !hold && await db.get("SELECT 1 FROM staff_sessions WHERE tenant_id = ? AND user_id = ? AND kind = 'session' AND expires_at > ?::timestamptz + make_interval(hours => ?::int)", [tenantId, u.id, cut, SESSION_HOURS]);
+    if (later) continue;
+    await db.run(`UPDATE staff_users SET clik_sub = ''${hold ? ', clik_hold = ?' : ''} WHERE tenant_id = ? AND id = ? AND clik_sub = ?`, hold ? [cus, tenantId, u.id, cus] : [tenantId, u.id, cus]);
+    await db.run('DELETE FROM staff_sessions WHERE tenant_id = ? AND user_id = ?', [tenantId, u.id]);
+    staff.push(u);
+  }
   await audit.record({ tenantId, actor: { kind: 'system', name: 'Clik' }, action: `clik.customer_${why}`, target: cus,
     detail: { buyerSessions: buyers.length, staff: staff.map((u) => u.email) } });
   return { buyerSessions: buyers.length, staff: staff.length };
 }
+const SKEW_MS = 120e3;
 
 // Clik deal state → Kweli pipeline stage: see clikDeals.pipelineStage (deposit paid moves a running sale on).
 const ORDER = ['enquiry', 'visit_booked', 'visited', 'checkout', 'reserved', 'deposit_paid', 'paid_in_full', 'title_processing', 'title_issued'];

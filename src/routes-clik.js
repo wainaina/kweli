@@ -259,6 +259,7 @@ export function mountClik(app, { wrap, limit, origin }) {
       // Suspended while this sign-in was on its way: the session just made goes too.
       if (await accessSuspended(req.tenant.id, c.sub)) {
         await db.run('DELETE FROM buyer_sessions WHERE tenant_id = ? AND clik_customer = ?', [req.tenant.id, c.sub]);
+        await db.run("UPDATE customers SET clik_customer = '' WHERE tenant_id = ? AND clik_customer = ?", [req.tenant.id, c.sub]);
         throw new SalesError(SUSPENDED_WORDS, 403);
       }
       return res.redirect(303, r.returnTo || '/account.html');

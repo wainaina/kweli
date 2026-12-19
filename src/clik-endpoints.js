@@ -124,7 +124,12 @@ export async function resubscribe() {
   const cur = await current();
   if (!cur?.id) throw new SalesError('Kweli has no endpoint registered on Clik to update. Register one first.', 404);
   await remove(cur.id);
-  return register({ url: cur.url });
+  try {
+    return await register({ url: cur.url });
+  } catch (e) {
+    e.message = `The old endpoint was deleted, but registering again failed: ${e.message} Run npm run clik:webhooks -- --register.`;
+    throw e;
+  }
 }
 
 /** A new signing secret, effective at once on Clik (the old one stops). */

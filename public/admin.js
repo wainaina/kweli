@@ -813,8 +813,8 @@ async function renderSettings() {
     <section class="card">
       <h3>Team</h3>
       <table class="cards-sm"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr></thead><tbody>
-      ${s.staff.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}</td>
-        <td>${u.email === me.email ? '<span class="small muted">you</span>' : `<button class="btn btn-ghost btn-sm" data-unstaff="${u.id}" data-who="${esc(u.name || u.email)}" aria-label="Remove ${esc(u.name || u.email)} from the team">Remove</button>`}</td></tr>`).join('')}
+      ${s.staff.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.role)}${u.held ? ' <span class="badge">On hold</span>' : ''}</td>
+        <td>${u.held ? `<button class="btn btn-ghost btn-sm" data-lifthold="${u.id}" data-who="${esc(u.name || u.email)}">Let them sign in</button> ` : ''}${u.email === me.email ? '<span class="small muted">you</span>' : `<button class="btn btn-ghost btn-sm" data-unstaff="${u.id}" data-who="${esc(u.name || u.email)}" aria-label="Remove ${esc(u.name || u.email)} from the team">Remove</button>`}</td></tr>`).join('')}
       </tbody></table>
       <p class="small muted">Owners manage settings and the team; sales staff work the pipeline; viewers can only look.</p>
       <form id="addstaff">
@@ -912,6 +912,11 @@ async function renderSettings() {
       toast(err.message, 'error');
     }
   };
+  document.querySelectorAll('[data-lifthold]').forEach((btn) => (btn.onclick = async () => {
+    if (!(await confirmDialog({ title: `Let ${btn.dataset.who} sign in again?`, message: 'Clik put their account on hold. Lift the hold only if you know it is safe: they can then sign in with their password.', confirmLabel: 'Let them sign in' }))) return;
+    await call(`/api/admin/staff/${btn.dataset.lifthold}/lift-hold`, { method: 'POST' }).catch((err) => toast(err.message, 'error'));
+    renderSettings();
+  }));
   document.querySelectorAll('[data-unstaff]').forEach((btn) => (btn.onclick = async () => {
     if (!(await confirmDialog({ title: `Remove ${btn.dataset.who} from the team?`, message: 'They can no longer sign in.', confirmLabel: 'Remove', destructive: true }))) return;
     await call(`/api/admin/staff/${btn.dataset.unstaff}`, { method: 'DELETE' }).catch((err) => toast(err.message, 'error'));

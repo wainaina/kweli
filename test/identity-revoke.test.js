@@ -47,6 +47,7 @@ test('a late customer.revoked ends only the sessions made before it', async () =
   await deliver('customer.revoked', cus, new Date(Date.now() - 3600e3).toISOString());
   assert.equal((await me(cookie)).status, 200, 'made after the revoke: kept');
   assert.ok(await h.db.get("SELECT 1 FROM customers WHERE tenant_id = 'mlima' AND clik_customer = ?", [cus]), 'still linked');
-  await deliver('customer.revoked', cus, new Date().toISOString());
+  // No occurred_at: dated by when Kweli received it.
+  await deliver('customer.revoked', cus, undefined);
   assert.equal((await me(cookie)).status, 401);
 });

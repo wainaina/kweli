@@ -752,7 +752,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     name: req.tenant.name,
     brand: tenants.publicBrand(req.tenant),
     clik: { ...clik.status(req.tenant), platformAvailable: clikPlatform.available() },
-    staff: await db.all('SELECT id, email, name, role, created_at FROM staff_users WHERE tenant_id = ? ORDER BY id', [req.tenant.id]),
+    staff: await db.all("SELECT id, email, name, role, created_at, clik_hold <> '' AS held FROM staff_users WHERE tenant_id = ? ORDER BY id", [req.tenant.id]),
     tours: { gate: req.tenant.tour_gate || 'off', codes: await buyerAuth.codesAvailable(req.tenant.id), clikSignIn: Boolean(oidc.linked(req.tenant) && clik.baseUrl()) },
   })));
   // Who may see a full walk-through: everyone (off), signed-in buyers after a free preview (full), or signed-in only (all).
@@ -785,6 +785,13 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     if (!r) throw new sales.SalesError('Not found', 404);
     await db.run('UPDATE deals SET assigned_to = NULL WHERE tenant_id = ? AND assigned_to = ?', [req.tenant.id, id]);
     await audit.fromReq(req, 'staff.remove', r.email, { role: r.role });
+    return { ok: true };
+  }));
+  // A staff member held because Clik suspended their access: an owner may let their password work again.
+  app.post('/api/admin/staff/:id/lift-hold', wrap(async (req) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || !(await tenants.liftHold(req.tenant.id, id))) throw new sales.SalesError('Not found', 404);
+    await audit.fromReq(req, 'staff.hold_lifted', String(id));
     return { ok: true };
   }));
   app.put('/api/admin/clik/key', wrap(async (req) => {
