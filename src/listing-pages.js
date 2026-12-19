@@ -9,6 +9,7 @@ import * as media from './media.js';
 import { SalesError, getProject } from './sales.js';
 import { publicBrand } from './tenants.js';
 import { campaignLabel } from './campaign.js';
+import * as clicks from './clicks.js';
 import { textOn } from '../public/contrast.js';
 
 const KINDS = { land: 'Plots', apartments: 'Apartments', houses: 'Houses', commercial: 'Commercial space' };
@@ -139,14 +140,17 @@ export async function overview(tenantId, base) {
     `SELECT campaign, count(*)::int AS leads, count(*) FILTER (WHERE stage NOT IN ('enquiry', 'visit_booked', 'visited', 'lost'))::int AS bookings
      FROM deals WHERE tenant_id = ? AND created_at > now() - interval '90 days' GROUP BY campaign ORDER BY leads DESC`, [tenantId]);
   const sources = new Map();
+  const NONE = 'No ad or link tag';
+  const row = (label) => sources.get(label) || sources.set(label, { label, leads: 0, bookings: 0, whatsapp: 0 }).get(label);
   for (const r of leads) {
-    const label = campaignLabel(JSON.parse(r.campaign || 'null')) || 'No ad or link tag';
-    const s = sources.get(label) || { label, leads: 0, bookings: 0 };
+    const s = row(campaignLabel(JSON.parse(r.campaign || 'null')) || NONE);
     s.leads += r.leads;
     s.bookings += r.bookings;
-    sources.set(label, s);
   }
-  return { projects: out, sources: [...sources.values()].slice(0, 20) };
+  // WhatsApp taps: chats that never come back to Kweli as a lead, counted by the same ad or link tag.
+  for (const [label, c] of await clicks.bySource(tenantId, 90)) row(label || NONE).whatsapp += c.whatsapp;
+  const list = [...sources.values()].sort((a, b) => b.leads - a.leads || b.whatsapp - a.whatsapp);
+  return { projects: out, sources: list.slice(0, 20) };
 }
 
 const abs = (base, u) => (!u ? '' : /^https?:\/\//.test(u) ? u : `${base}${u.startsWith('/') ? '' : '/'}${u}`);

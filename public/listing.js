@@ -85,4 +85,21 @@ if (float && actions && 'IntersectionObserver' in window) {
   if (visit) watch(visit, '0px 0px -45% 0px');
 }
 
+// A tap on WhatsApp is counted once per page view, whichever of the two buttons (the page's own or the bar's)
+// it was: one visitor's interest, not two. Only the kind of tap, the project and the ad tag are sent; no
+// name, number or address, and nothing goes in a URL. sendBeacon still delivers as WhatsApp opens.
+const counted = new Set();
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('[data-track]');
+  const kind = a?.dataset.track;
+  const projectId = document.querySelector('form[data-project]')?.dataset.project;
+  if (!kind || !projectId || counted.has(kind)) return;
+  counted.add(kind);
+  const body = JSON.stringify({ kind, projectId, campaign: cameFrom() });
+  const blob = new Blob([body], { type: 'application/json' });
+  if (!navigator.sendBeacon?.('/api/clicks', blob)) {
+    fetch('/api/clicks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
+  }
+});
+
 // Going on to the 3D site keeps the visitor's tab, so the ad stays with them (sessionStorage is per tab).
