@@ -770,6 +770,18 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS trial_end_reason TEXT NOT NULL DEFA
 // together (web and worker, or several web copies) never race: the second waits, then finds nothing to do.
 export const STEPS = [
   { version: 1, name: 'base schema (idempotent script)', sql: SCHEMA, everyStart: true },
+  // Taps on a listing page's WhatsApp button, counted per day, project and ad tag. Only a number: no visitor,
+  // phone, address or device is stored, so nothing here is personal data.
+  { version: 2, name: 'link_clicks: anonymous WhatsApp tap counts', sql: `
+CREATE TABLE IF NOT EXISTS link_clicks (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  day DATE NOT NULL,
+  kind TEXT NOT NULL,                         -- 'whatsapp'
+  project_id TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',            -- the ad or link tag, as campaignLabel() writes it; '' for none
+  clicks INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (tenant_id, day, kind, project_id, source)
+);` },
 ];
 export const SCHEMA_VERSION = STEPS.at(-1).version;
 

@@ -39,9 +39,9 @@ export async function renderShare(c) {
     ${data.projects.length > 1 ? '<div id="fbar" style="margin-top:1rem"></div>' : ''}
     ${data.projects.map(projectCard).join('') || '<div class="card muted">No projects yet.</div>'}
     <div class="card muted" id="sh-none" style="margin-top:1rem" hidden>No projects match these filters.</div>
-    <div class="card" style="margin-top:1rem"><h3>Where leads came from</h3><p class="small muted">The last 90 days: site visits booked and reservations started, by the ad or link that brought them.</p>
-      <table><thead><tr><th>Ad or link</th><th>Leads</th><th>Went on to reserve</th></tr></thead><tbody>
-      ${data.sources.map((s) => `<tr><td>${esc(s.label)}</td><td>${s.leads}</td><td>${s.bookings}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No leads in the last 90 days.</td></tr>'}
+    <div class="card" style="margin-top:1rem"><h3>Where leads came from</h3><p class="small muted">The last 90 days: site visits booked, reservations started and WhatsApp taps on listing pages, by the ad or link that brought them. A WhatsApp tap is counted once per page visit and records no one's name or number.</p>
+      <table class="cards-sm"><thead><tr><th>Ad or link</th><th>Leads</th><th>Went on to reserve</th><th>WhatsApp taps</th></tr></thead><tbody>
+      ${data.sources.map((s) => `<tr><td>${esc(s.label)}</td><td>${s.leads}</td><td>${s.bookings}</td><td>${s.whatsapp || 0}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No leads or WhatsApp taps in the last 90 days.</td></tr>'}
       </tbody></table></div>`;
   for (const p of data.projects) wire(p);
   if (data.projects.length > 1) {

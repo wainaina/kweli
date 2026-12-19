@@ -471,7 +471,7 @@ async function syncGeometry(q, t, spec) {
   for (const [id, m] of Object.entries(spec.elevation || {})) await q.run('UPDATE projects SET elevation = ? WHERE tenant_id = ? AND id = ? AND elevation = 0', [m, t, id]);
 }
 
-const TENANT_TABLES = ['events', 'payments', 'site_visits', 'deals', 'customers', 'clik_customers', 'plots', 'projects'];
+const TENANT_TABLES = ['link_clicks', 'events', 'payments', 'site_visits', 'deals', 'customers', 'clik_customers', 'plots', 'projects'];
 
 /**
  * Create the demo tenants and their estates. Without reset, only what is missing is added, so existing

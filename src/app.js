@@ -21,6 +21,7 @@ import * as captures from './captures.js';
 import * as captureJobs from './capture-jobs.js';
 import * as compute from './compute.js';
 import * as listings from './listing-pages.js';
+import * as clicks from './clicks.js';
 import * as inventory from './inventory.js';
 import * as roads from './roads.js';
 import * as reports from './reports.js';
@@ -407,9 +408,10 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // ---------------- public: catalogue ----------------
   // Everything below needs an active tenant, except Daraja's platform-wide callbacks.
   app.use(['/api', '/clik'], (req, res, next) => (req.baseUrl === '/api' && /^\/(mpesa\/(callback|c2b)|messages\/delivery)\//.test(req.path) ? next() : needTenant(req, res, next)));
-  // Any change a company makes (a reservation, a stage, a price) reaches its Clik listings shortly.
+  // Any change a company makes (a reservation, a stage, a price) reaches its Clik listings shortly. A visitor's tap count
+  // changes no listing, so it never triggers a sync (anyone can send one).
   app.use('/api', (req, res, next) => {
-    if (req.method !== 'GET' && req.tenant) res.on('finish', () => res.statusCode < 400 && clik.nudge(req.tenant.id));
+    if (req.method !== 'GET' && req.tenant && req.path !== '/clicks') res.on('finish', () => res.statusCode < 400 && clik.nudge(req.tenant.id));
     next();
   });
 
@@ -572,6 +574,19 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   const mustConsent = (req) => { if (!req.body?.consent) throw new sales.SalesError('Please tick the box to agree that we may contact you'); };
   app.post('/api/enquiries', limit('enquiry', 6, 60000), wrap(async (req) => { mustConsent(req); return consented('question')(req, await sales.enquire(req.tenant.id, req.body || {})); }));
   app.post('/api/site-visits', limit('visit', 10, 60000), wrap(async (req) => { mustConsent(req); return consented('site visit')(req, await sales.bookSiteVisit(req.tenant.id, req.body || {}, req.tenant.brand)); }));
+
+  // A tap on a listing page's WhatsApp button: only a count (see clicks.js). Sent with sendBeacon, so the
+  // answer is never read; 204 keeps it small.
+  app.post('/api/clicks', limit('click', 30, 60000), async (req, res) => {
+    try {
+      await clicks.count(req.tenant.id, req.body || {});
+      res.status(204).end();
+    } catch (e) {
+      const status = e instanceof sales.SalesError ? e.status : 500;
+      if (status === 500) console.error(e);
+      res.status(status).json({ error: status === 500 ? 'Something went wrong' : e.message });
+    }
+  });
 
   // Production takes no money through Kweli's own M-Pesa (SC-1): new payments are refused with 410.
   const noLiveMpesa = (req, res, next) => (mpesa.allowedFor(req.tenant) ? next() : res.status(410).json({ error: mpesa.CLIK_ONLY, reserveWithClik: true }));

@@ -57,20 +57,21 @@ test('schema versions: step 1 is recorded, later steps run once and in order', a
   assert.equal(await schemaVersion(h.db), SCHEMA_VERSION);
   const d = await open('memory');
   try {
-    assert.deepEqual((await d.all('SELECT version FROM schema_versions')).map((r) => r.version), [1]);
+    assert.deepEqual((await d.all('SELECT version FROM schema_versions ORDER BY version')).map((r) => r.version), STEPS.map((s) => s.version));
+    const N = SCHEMA_VERSION;
     const steps = [...STEPS,
-      { version: 2, name: 'test: a column', sql: "ALTER TABLE tenants ADD COLUMN test_note TEXT NOT NULL DEFAULT ''" },
-      { version: 3, name: 'test: a table', sql: 'CREATE TABLE test_things (id INTEGER PRIMARY KEY)' }];
-    assert.deepEqual(await migrate(d, steps), [2, 3]);
-    assert.equal(await schemaVersion(d), 3);
-    // A second start finds nothing to do (step 3 would fail if it ran again: the table exists).
+      { version: N + 1, name: 'test: a column', sql: "ALTER TABLE tenants ADD COLUMN test_note TEXT NOT NULL DEFAULT ''" },
+      { version: N + 2, name: 'test: a table', sql: 'CREATE TABLE test_things (id INTEGER PRIMARY KEY)' }];
+    assert.deepEqual(await migrate(d, steps), [N + 1, N + 2]);
+    assert.equal(await schemaVersion(d), N + 2);
+    // A second start finds nothing to do (the table step would fail if it ran again: the table exists).
     assert.deepEqual(await migrate(d, steps), []);
     assert.ok(await d.get("SELECT 1 FROM information_schema.columns WHERE table_name = 'tenants' AND column_name = 'test_note'"));
     // A failing step leaves nothing half done and is not recorded.
-    await assert.rejects(migrate(d, [...steps, { version: 4, name: 'test: broken', sql: 'CREATE TABLE test_x (id INTEGER); SELECT no_such_column FROM test_x' }]));
-    assert.equal(await schemaVersion(d), 3);
+    await assert.rejects(migrate(d, [...steps, { version: N + 3, name: 'test: broken', sql: 'CREATE TABLE test_x (id INTEGER); SELECT no_such_column FROM test_x' }]));
+    assert.equal(await schemaVersion(d), N + 2);
     assert.equal(await d.get("SELECT 1 AS x FROM information_schema.tables WHERE table_name = 'test_x'"), undefined);
-    await assert.rejects(migrate(d, [...steps, { version: 3, name: 'dup', sql: 'SELECT 1' }]), /out of order/);
+    await assert.rejects(migrate(d, [...steps, { version: N + 2, name: 'dup', sql: 'SELECT 1' }]), /out of order/);
   } finally {
     await d.close();
   }
