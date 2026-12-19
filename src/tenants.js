@@ -187,7 +187,12 @@ export function cleanEmail(e) {
 }
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const SESSION_HOURS = 12;
+// Identity rule ID-5: staff and back-office sessions last at most 12 hours.
+export const SESSION_HOURS = 12;
+
+// A staff member whose Clik access Clik suspended (customer.access_suspended): held until Clik restores it.
+// No reason is given: Clik shares none (identity decision ID-2).
+export const HELD_WORDS = 'Sign-in to your staff account is paused because your Clik account is on hold. Open the Clik app for help, or ask an owner.';
 
 /** Create a session (or one-use handoff) token for a staff user. Returns the bearer token. */
 export async function issueToken(q, tenantId, userId, kind = 'session') {
@@ -205,6 +210,7 @@ export async function login(tenantId, email, password) {
   const u = await db.get('SELECT * FROM staff_users WHERE tenant_id = ? AND email = ?', [tenantId, String(email || '').trim().toLowerCase()]);
   const ok = checkPassword(password, u?.password_hash || DUMMY);
   if (!u || !ok) throw new SalesError('Wrong email or password', 401);
+  if (u.clik_hold) throw new SalesError(HELD_WORDS, 403);
   return { token: await issueToken(db, tenantId, u.id), user: { name: u.name, email: u.email, role: u.role } };
 }
 
@@ -214,6 +220,7 @@ export async function redeemHandoff(tenantId, handoff) {
     [sha(String(handoff || '')), tenantId]);
   if (!row) throw new SalesError('That sign-in link has expired. Sign in with your email and password.', 401);
   const u = await db.get('SELECT * FROM staff_users WHERE id = ? AND tenant_id = ?', [row.user_id, tenantId]);
+  if (u.clik_hold) throw new SalesError(HELD_WORDS, 403);
   return { token: await issueToken(db, tenantId, u.id), user: { name: u.name, email: u.email, role: u.role } };
 }
 
@@ -222,7 +229,7 @@ export async function authenticate(tenantId, token) {
   if (!token) return null;
   return db.get(
     `SELECT u.id, u.tenant_id, u.email, u.name, u.role FROM staff_sessions s JOIN staff_users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
-     WHERE s.token_hash = ? AND s.tenant_id = ? AND s.kind = 'session' AND s.expires_at > now()`,
+     WHERE s.token_hash = ? AND s.tenant_id = ? AND s.kind = 'session' AND s.expires_at > now() AND u.clik_hold = ''`,
     [sha(token), tenantId],
   );
 }

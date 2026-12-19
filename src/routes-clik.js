@@ -37,7 +37,7 @@ export function linkState(t) {
     suspended: 'Suspended on Clik. Listings and deals are paused until it is resumed.',
     revoked: t.clik_revoked_by === 'business' ? 'Disconnected by the owner on Clik. Connect again to resume.' : 'Disconnected. Connect again to resume.',
   };
-  return { state, how, business: t.clik_business || '', words: words[state], checkedAt: t.clik_biz_checked_at || null, signIn: Boolean(t.oidc_client_id) };
+  return { state, how, business: t.clik_business || '', words: words[state], checkedAt: t.clik_biz_checked_at || null, signIn: oidc.linked(t) };
 }
 
 export function mountClik(app, { wrap, limit, origin }) {
@@ -237,6 +237,12 @@ export function mountClik(app, { wrap, limit, origin }) {
         }
         if (!u) throw new SalesError('No staff account here matches your Clik email. Ask an owner to add you, or sign in with your password.', 403);
         const handoff = await tenants.issueToken(db, req.tenant.id, u.id, 'handoff');
+        // Suspended while this sign-in was on its way (the event's work may have run before the link was written).
+        if (await accessSuspended(req.tenant.id, c.sub)) {
+          await db.run("UPDATE staff_users SET clik_sub = '', clik_hold = ? WHERE tenant_id = ? AND id = ?", [c.sub, req.tenant.id, u.id]);
+          await db.run('DELETE FROM staff_sessions WHERE tenant_id = ? AND user_id = ?', [req.tenant.id, u.id]);
+          throw new SalesError(SUSPENDED_WORDS, 403);
+        }
         await audit.record({ tenantId: req.tenant.id, actor: { kind: 'staff', name: u.email }, action: 'staff.login', detail: { via: 'Sign in with Clik' }, ip: req.ip });
         return res.redirect(303, `/admin.html#handoff=${handoff}`);
       }
@@ -250,6 +256,11 @@ export function mountClik(app, { wrap, limit, origin }) {
           [c.sub, c.name, c.name.slice(0, 120), c.email, c.email.slice(0, 200), req.tenant.id, cust.id]);
       }
       await startSession(req, res, { customerId: cust.id, clikCustomer: c.sub });
+      // Suspended while this sign-in was on its way: the session just made goes too.
+      if (await accessSuspended(req.tenant.id, c.sub)) {
+        await db.run('DELETE FROM buyer_sessions WHERE tenant_id = ? AND clik_customer = ?', [req.tenant.id, c.sub]);
+        throw new SalesError(SUSPENDED_WORDS, 403);
+      }
       return res.redirect(303, r.returnTo || '/account.html');
     } catch (e) {
       return res.redirect(303, `${purpose === 'staff' ? '/admin.html' : '/account.html'}#error=${encodeURIComponent(e.message)}`);

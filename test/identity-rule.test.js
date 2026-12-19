@@ -1,7 +1,7 @@
 // Identity decision ID-5 (one linking rule for every partner), end to end against the Clik sandbox simulator:
-// a revoke ends a person's sessions and undoes their link, a staff email match never overwrites a link, a
+// a staff email match never overwrites a link, sign-in only for a company linked through Kweli, a
 // pasted client id must belong to the linked business, session lengths, scopes, and no links by phone.
-// Suspension (customer.access_suspended / access_restored) is in identity-suspend.test.js.
+// Revoke is in identity-revoke.test.js, suspension in identity-suspend.test.js.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setup, MLI } from './identity-helpers.js';
@@ -30,23 +30,6 @@ test('sessions: a buyer session lasts 7 days; staff 12 hours; Kweli keeps no Cli
   assert.ok(issued.length > 0 && issued.every((x) => x.revoked), 'every refresh token Clik issued was revoked at sign-in');
 });
 
-test('customer.revoked: the buyer\'s sessions end and the link is undone; signing in again links them by their Clik id', async () => {
-  const cookie = cookieOf(await signIn('buyer', 'p1'));
-  assert.equal((await me(cookie)).status, 200);
-  const cus = cusOf('p1').id;
-  const row = await h.db.get("SELECT id FROM customers WHERE tenant_id = 'mlima' AND clik_customer = ?", [cus]);
-  assert.ok(row);
-  clik.revokeCustomer(cus);
-  await drain();
-  assert.equal((await me(cookie)).status, 401, 'the session ended');
-  assert.equal((await h.db.get("SELECT count(*)::int AS n FROM buyer_sessions WHERE tenant_id = 'mlima' AND clik_customer = ?", [cus])).n, 0);
-  assert.equal((await h.db.get("SELECT clik_customer FROM customers WHERE tenant_id = 'mlima' AND id = ?", [row.id])).clik_customer, '', 'unbound');
-  assert.ok(await h.db.get("SELECT 1 FROM audit_log WHERE tenant_id = 'mlima' AND action = 'clik.customer_revoked' AND target = ?", [cus]));
-  // They connect again on Clik (consent): the same Clik id, so the same customer and their deals.
-  const again = cookieOf(await signIn('buyer', 'p1'));
-  assert.equal((await me(again)).status, 200);
-  assert.equal((await h.db.get("SELECT clik_customer FROM customers WHERE tenant_id = 'mlima' AND id = ?", [row.id])).clik_customer, cus);
-});
 
 test('staff: a verified email links only a staff account with no Clik link yet; an existing link is never overwritten', async () => {
   const other = 'cus_' + 'f'.repeat(24);
@@ -112,6 +95,41 @@ test('webhook endpoint: a Clik that doesn\'t know the suspension events yet stil
     assert.deepEqual(all.leftOut, []);
     assert.ok(ep.NEWER.every((e) => all.endpoint.events.includes(e)));
     await ep.remove(all.endpoint.id);
+  } finally {
+    delete process.env.PUBLIC_BASE_URL;
+    clik.setUnknownEvents([]);
+    clik.setPlatformScopes(['platform:manage', 'webhooks:manage']);
+  }
+});
+
+test('Sign in with Clik only for a company linked through Kweli: a client left from a link that is gone does nothing', async () => {
+  await h.db.run("UPDATE tenants SET oidc_client_id = ?, oidc_redirects = '[]' WHERE id = 'savanna'", ['oc_test_' + 'd'.repeat(24)]);
+  assert.equal((await h.request('savanna.localhost', 'GET', '/api/brand')).body.signInWithClik, false);
+  const r = await h.request('savanna.localhost', 'GET', '/clik/auth/start?for=buyer');
+  assert.match(decodeURIComponent(r.headers.location), /#error=Sign in with Clik is not set up/);
+  // Moving Mlima to a pasted key drops its client too.
+  const before = await h.db.get("SELECT * FROM tenants WHERE id = 'mlima'");
+  const { setManualKey } = await import('../src/clik.js');
+  await setManualKey(before, 'clik_test_' + 'k'.repeat(24), { verify: false });
+  assert.equal((await h.db.get("SELECT oidc_client_id FROM tenants WHERE id = 'mlima'")).oidc_client_id, '');
+  await h.db.run('UPDATE tenants SET clik_key_enc = ?, clik_link = ?, clik_business = ?, oidc_client_id = ?, oidc_redirects = ? WHERE id = ?',
+    [before.clik_key_enc, before.clik_link, before.clik_business, before.oidc_client_id, before.oidc_redirects, 'mlima']);
+});
+
+test('webhook endpoint: an endpoint made before the identity events is told so, and resubscribing adds them', async () => {
+  const ep = await import('../src/clik-endpoints.js');
+  process.env.PUBLIC_BASE_URL = 'https://kweli.example';
+  clik.setPlatformScopes(['platform:manage', 'webhooks:manage', 'listings:read', 'deals:read', 'chat:read', 'customers:read']);
+  clik.setUnknownEvents(ep.NEWER);
+  try {
+    await ep.register();
+    assert.deepEqual(ep.missing(), ep.NEWER);
+    clik.setUnknownEvents([]); // Clik learns them
+    const r = await ep.resubscribe();
+    assert.deepEqual(r.leftOut, []);
+    assert.deepEqual(ep.missing(), []);
+    assert.equal(clik.endpoints().length, 1, 'the old endpoint is gone');
+    await ep.remove(r.endpoint.id);
   } finally {
     delete process.env.PUBLIC_BASE_URL;
     clik.setUnknownEvents([]);

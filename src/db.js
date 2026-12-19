@@ -785,7 +785,7 @@ CREATE TABLE IF NOT EXISTS link_clicks (
   // Identity rule ID-5: a person whose Clik access is suspended (customer.access_suspended) can't sign in here
   // until Clik restores it (customer.access_restored). Only the customer id and when: Clik shares no reason.
   // Buyer sessions now last at most 7 days (were 14): sessions already open are cut to 7 days from now.
-  { version: 3, name: 'clik_access: suspended Clik customers; buyer sessions at most 7 days', sql: `
+  { version: 3, name: 'identity ID-5: clik_access, staff holds, buyer sessions at most 7 days, sign-in only when linked', sql: `
 CREATE TABLE IF NOT EXISTS clik_access (
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   customer TEXT NOT NULL,                     -- cus_… (this company's customer id on Clik)
@@ -793,7 +793,15 @@ CREATE TABLE IF NOT EXISTS clik_access (
   changed_at TIMESTAMPTZ NOT NULL,            -- when Clik says it happened (occurred_at), so a late event can't undo a newer one
   PRIMARY KEY (tenant_id, customer)
 );
-UPDATE buyer_sessions SET expires_at = LEAST(expires_at, now() + interval '7 days');` },
+UPDATE buyer_sessions SET expires_at = LEAST(expires_at, now() + interval '7 days');
+-- When a session began, so a late customer.revoked ends only the sessions made before it.
+ALTER TABLE buyer_sessions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+-- A staff member whose Clik access is suspended: their Clik link is undone (clik_sub cleared) and the id kept
+-- here, so their password can't sign them in either until Clik restores access.
+ALTER TABLE staff_users ADD COLUMN IF NOT EXISTS clik_hold TEXT NOT NULL DEFAULT '';
+-- Sign in with Clik needs a company linked through Kweli (Clik's events for it arrive by its business). A client
+-- kept from a link that is gone, or pasted without a check, is dropped; an owner turns it on again.
+UPDATE tenants SET oidc_client_id = '', oidc_redirects = '[]' WHERE oidc_client_id <> '' AND (clik_link <> 'platform' OR clik_business = '');` },
 ];
 export const SCHEMA_VERSION = STEPS.at(-1).version;
 

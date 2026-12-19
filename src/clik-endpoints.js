@@ -109,6 +109,24 @@ export async function register({ url = publicUrl(), events = EVENTS } = {}) {
   }
 }
 
+/**
+ * Events Kweli wants that its registered endpoint doesn't carry (for one made before an event was added, such as
+ * the identity events, or one Clik registered without some). [] when no endpoint is stored here.
+ */
+export const missing = () => (storedEvents.length ? EVENTS.filter((e) => !storedEvents.includes(e)) : []);
+
+/**
+ * Subscribe the registered endpoint to every event again. Clik has no way to change an endpoint's events, so
+ * this deletes it and registers a new one (a new secret, stored sealed). Deliveries in the few moments between
+ * are retried by Clik only if it still holds them, so run it when things are quiet.
+ */
+export async function resubscribe() {
+  const cur = await current();
+  if (!cur?.id) throw new SalesError('Kweli has no endpoint registered on Clik to update. Register one first.', 404);
+  await remove(cur.id);
+  return register({ url: cur.url });
+}
+
 /** A new signing secret, effective at once on Clik (the old one stops). */
 export async function rotate(id) {
   const ep = await platformCall('POST', `/api/v1/webhook-endpoints/${encodeURIComponent(id)}/rotate-secret`);

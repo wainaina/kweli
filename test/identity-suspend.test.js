@@ -25,7 +25,12 @@ test('customer.access_suspended: buyer and staff sessions end, nobody signs in u
   await drain();
   assert.equal((await me(cookie)).status, 401, 'buyer session ended');
   for (const tok of [staff.token, password]) assert.equal((await h.request(MLI, 'GET', '/api/admin/me', { token: tok })).status, 401, 'staff session ended');
-  assert.equal((await h.db.get("SELECT clik_sub FROM staff_users WHERE tenant_id = 'mlima' AND email = 'otieno@example.test'")).clik_sub, '', 'staff link undone');
+  const pwLogin = await h.request(MLI, 'POST', '/api/admin/login', { body: { email: 'otieno@example.test', password: (await import('./helpers.js')).PASSWORD } });
+  assert.equal(pwLogin.status, 403, 'no password sign-in while held');
+  assert.match(pwLogin.body.error, /on hold/);
+  const su = await h.db.get("SELECT clik_sub, clik_hold FROM staff_users WHERE tenant_id = 'mlima' AND email = 'otieno@example.test'");
+  assert.equal(su.clik_sub, '', 'staff link undone');
+  assert.equal(su.clik_hold, cus, 'held');
   assert.equal((await h.db.get("SELECT state FROM clik_access WHERE tenant_id = 'mlima' AND customer = ?", [cus])).state, 'suspended');
 
   // Clik refuses the sign-in itself (ID-2). Kweli refuses too, should Clik let one through.
@@ -44,6 +49,7 @@ test('customer.access_suspended: buyer and staff sessions end, nobody signs in u
   clik.restorePerson('p2');
   await drain();
   assert.equal((await h.db.get("SELECT state FROM clik_access WHERE tenant_id = 'mlima' AND customer = ?", [cus])).state, 'restored');
+  assert.ok(await h.login(MLI, 'otieno@example.test'), 'password works again');
   const back = cookieOf(await signIn('buyer', 'p2'));
   assert.equal((await me(back)).status, 200, 'signs in again');
   assert.ok((await staffSignIn('p2')).token, 'staff link again by verified email');

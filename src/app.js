@@ -7,6 +7,7 @@ import { db } from './db.js';
 import * as sales from './sales.js';
 import * as mpesa from './mpesa.js';
 import * as clik from './clik.js';
+import * as oidc from './oidc.js';
 import * as clikPlatform from './clik-platform.js';
 import * as clikWebhooks from './clik-webhooks.js';
 import { mountClik, mountSuperClik } from './routes-clik.js';
@@ -419,7 +420,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   app.get('/api/brand', wrap(async (req) => ({
     ...tenants.publicBrand(req.tenant), ...(!mpesa.allowedFor(req.tenant) && { paybill: '' }), mpesaMode: mpesa.MODE, mpesaPay: mpesa.allowedFor(req.tenant), mpesaDemo: mpesa.demoFor(req.tenant), maxPerTransaction: mpesa.MAX_PER_TRANSACTION,
     googleMapsKey: process.env.GOOGLE_MAPS_API_KEY || '', clik: await clik.links(req.tenant),
-    signInWithClik: Boolean(req.tenant.oidc_client_id && clik.baseUrl()), clikConnected: clik.enabled(req.tenant),
+    signInWithClik: Boolean(oidc.linked(req.tenant) && clik.baseUrl()), clikConnected: clik.enabled(req.tenant),
   })));
 
   // Connect with Clik: start a consent request and send the customer to Clik. Clik only returns to an
@@ -499,7 +500,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   };
   // Cookie-authenticated writes take JSON only, so a form on another site can't post them.
   app.use(['/api/tours', '/api/buyer'], (req, res, next) => (req.method !== 'GET' && !req.is('application/json') ? res.status(415).json({ error: 'Send JSON' }) : next()));
-  const signInWays = async (req) => ({ clik: Boolean(req.tenant.oidc_client_id && clik.baseUrl()), code: await buyerAuth.codesAvailable(req.tenant.id) });
+  const signInWays = async (req) => ({ clik: Boolean(oidc.linked(req.tenant) && clik.baseUrl()), code: await buyerAuth.codesAvailable(req.tenant.id) });
   // Generous: many buyers share one mobile-network address.
   app.get('/api/tours/:id', limit('tour', 600, 60000), wrap(async (req) => {
     const b = await tourBuyer(req);
@@ -752,7 +753,7 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
     brand: tenants.publicBrand(req.tenant),
     clik: { ...clik.status(req.tenant), platformAvailable: clikPlatform.available() },
     staff: await db.all('SELECT id, email, name, role, created_at FROM staff_users WHERE tenant_id = ? ORDER BY id', [req.tenant.id]),
-    tours: { gate: req.tenant.tour_gate || 'off', codes: await buyerAuth.codesAvailable(req.tenant.id), clikSignIn: Boolean(req.tenant.oidc_client_id && clik.baseUrl()) },
+    tours: { gate: req.tenant.tour_gate || 'off', codes: await buyerAuth.codesAvailable(req.tenant.id), clikSignIn: Boolean(oidc.linked(req.tenant) && clik.baseUrl()) },
   })));
   // Who may see a full walk-through: everyone (off), signed-in buyers after a free preview (full), or signed-in only (all).
   app.put('/api/admin/settings/tours', wrap(async (req) => {

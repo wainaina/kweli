@@ -51,9 +51,15 @@ async function jwks(force = false) {
   return cache.jwks;
 }
 
-/** Can this company offer Sign in with Clik? (a client id, and Clik answers discovery) */
+/**
+ * Identity rule ID-5: Sign in with Clik only for a company linked through Kweli. Clik's revoke and suspend events
+ * reach Kweli tagged with the business, so without that link a person could keep a session after Clik stopped them.
+ */
+export const linked = (tenant) => Boolean(tenant?.oidc_client_id && tenant.clik_link === 'platform' && /^biz_[0-9a-f]{24}$/.test(String(tenant.clik_business || '')));
+
+/** Can this company offer Sign in with Clik? (a client id, linked through Kweli, and Clik answers discovery) */
 export async function available(tenant) {
-  if (!tenant?.oidc_client_id) return false;
+  if (!linked(tenant)) return false;
   try {
     await discovery();
     return true;
@@ -67,7 +73,7 @@ export const scopesFor = (purpose) => (purpose === 'staff' ? 'openid profile pho
 
 /** Where to send the browser. `purpose` is buyer or staff; `returnTo` a path on the same site. */
 export async function start(tenant, { purpose, redirectUri, returnTo = '' }) {
-  if (!tenant.oidc_client_id) throw new SalesError('Sign in with Clik is not set up for this company yet', 404);
+  if (!linked(tenant)) throw new SalesError('Sign in with Clik is not set up for this company yet', 404);
   const doc = await discovery();
   const state = b64url(crypto.randomBytes(24));
   const verifier = b64url(crypto.randomBytes(48));

@@ -68,7 +68,8 @@ export const platformCall = call;
 async function storeKey(tenantId, business, apiKey) {
   if (!KEY.test(String(apiKey || ''))) throw new SalesError('Clik returned no usable key', 502);
   // A business belongs to one company here: a stale link elsewhere (revoked, re-linked) lets go of it.
-  await db.run("UPDATE tenants SET clik_business = '' WHERE clik_business = ? AND id <> ?", [business, tenantId]);
+  // Its sign-in client goes too: Clik's events for that business no longer reach the old company (identity ID-5).
+  await db.run("UPDATE tenants SET clik_business = '', oidc_client_id = '', oidc_redirects = '[]' WHERE clik_business = ? AND id <> ?", [business, tenantId]);
   // Linked to a different Clik business than before: its old Sign in with Clik client doesn't belong to this one.
   await db.run("UPDATE tenants SET oidc_client_id = '', oidc_redirects = '[]' WHERE id = ? AND clik_business <> '' AND clik_business <> ?", [tenantId, business]);
   await db.run("UPDATE tenants SET clik_key_enc = ?, clik_link = 'platform', clik_business = ?, clik_link_session = '' WHERE id = ?",
@@ -163,7 +164,7 @@ export const getBusiness = (tenant) => call('GET', `/api/v1/platform/businesses/
 export async function setBusinessStatus(tenant, action) {
   if (!['suspend', 'resume', 'revoke'].includes(action)) throw new SalesError('Unknown action');
   const r = await call('POST', `/api/v1/platform/businesses/${bizOf(tenant)}/${action}`);
-  if (action === 'revoke') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '' WHERE id = ?", [tenant.id]);
+  if (action === 'revoke') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '', oidc_client_id = '', oidc_redirects = '[]' WHERE id = ?", [tenant.id]);
   return r;
 }
 
@@ -209,7 +210,7 @@ export async function registerSignIn(tenant, redirectUris) {
  * Identity rule ID-5: a pasted Sign in with Clik client id is taken only if it belongs to the Clik business this
  * company is linked to. Clik's platform API lists the clients registered for that business through Kweli
  * (GET /api/v1/platform/businesses/:biz/sign-in-clients); one the owner made on Clik itself is not listed
- * there, so it can't be checked and is refused. A revoked client is refused too.
+ * there, so it can't be checked and is refused. A client that isn't active is refused too.
  */
 export async function checkSignInClient(tenant, clientId) {
   if (tenant.clik_link !== 'platform' || !BIZ.test(String(tenant.clik_business || '')) || !available()) {
@@ -217,7 +218,7 @@ export async function checkSignInClient(tenant, clientId) {
   }
   const list = await call('GET', `/api/v1/platform/businesses/${tenant.clik_business}/sign-in-clients`);
   const c = (list.data || []).find((x) => x.client_id === clientId);
-  if (!c || c.status === 'revoked') throw new SalesError("That client id doesn't belong to the Clik business this company is linked to. Leave the box empty and Kweli sets up Sign in with Clik for you.", 400);
+  if (!c || c.status !== 'active') throw new SalesError("That client id doesn't belong to the Clik business this company is linked to. Leave the box empty and Kweli sets up Sign in with Clik for you.", 400);
   return c;
 }
 

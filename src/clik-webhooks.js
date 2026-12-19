@@ -24,7 +24,7 @@
 import crypto from 'node:crypto';
 import { db } from './db.js';
 import * as clik from './clik.js';
-import { getTenant } from './tenants.js';
+import { getTenant, SESSION_HOURS } from './tenants.js';
 import { newRef, logEvent } from './sales.js';
 import * as clikDeals from './clik-deals.js';
 import * as clikPlatform from './clik-platform.js';
@@ -102,7 +102,7 @@ async function processPending() {
       const tenant = await getTenant(row.tenant_id);
       if (!tenant || tenant.status !== 'active') continue;
       const ev = JSON.parse(row.payload);
-      const note = clik.enabled(tenant) || IDENTITY_EVENTS.includes(ev.type) ? await handle(tenant, ev) : 'tenant not connected';
+      const note = clik.enabled(tenant) || IDENTITY_EVENTS.includes(ev.type) ? await handle(tenant, ev, row.received_at) : 'tenant not connected';
       await db.run("UPDATE clik_events SET status = ?, error = ?, attempts = attempts + 1, done_at = now() WHERE id = ?",
         [note === true ? 'done' : 'ignored', note === true ? '' : String(note), row.id]);
     } catch (e) {
@@ -113,14 +113,16 @@ async function processPending() {
 }
 
 /** Apply one event for its tenant. Returns true, or a reason it was ignored. */
-async function handle(tenant, ev) {
+async function handle(tenant, ev, receivedAt) {
   const d = ev.data || {};
   if (ev.type === 'platform.business.updated') {
     // Thin: read the business back (the order of events can't move it the wrong way).
     const b = await clikPlatform.refreshBusiness(tenant);
     return b ? true : 'not a platform link';
   }
-  if (ev.type.startsWith('customer.')) return customerEvent(tenant, ev.type, d, ev.occurred_at);
+  // When it happened, as Clik says; else when it reached Kweli (never when it happens to be processed).
+  const at = ev.occurred_at && !Number.isNaN(Date.parse(ev.occurred_at)) ? new Date(ev.occurred_at) : new Date(receivedAt || Date.now());
+  if (ev.type.startsWith('customer.')) return customerEvent(tenant, ev.type, d, at.toISOString());
   if (ev.type.startsWith('listing.')) return d.id ? syncListing(tenant, await clik.getListing(tenant, d.id)) : 'no listing id';
   if (ev.type.startsWith('deal.') || ev.type.startsWith('payment.') || ev.type.startsWith('chat.')) {
     const dealId = d.object === 'deal' ? d.id : d.deal;
@@ -183,25 +185,28 @@ async function chatMessage(tenant, dealId, d) {
  * their link is undone (buyer and staff). While suspended they can't sign in with Clik here; after
  * customer.access_restored they can, and the next sign-in links them again by their Clik id.
  */
-async function customerEvent(tenant, type, d, occurredAt) {
+async function customerEvent(tenant, type, d, at) {
   const t = tenant.id;
   if (!/^cus_[0-9a-f]{24}$/.test(String(d.id || ''))) return 'no customer id';
   if (type === 'customer.access_suspended' || type === 'customer.access_restored') {
     const state = type === 'customer.access_suspended' ? 'suspended' : 'restored';
-    const at = occurredAt && !Number.isNaN(Date.parse(occurredAt)) ? new Date(occurredAt).toISOString() : new Date().toISOString();
     // In the order Clik says they happened: a late suspend can't undo a newer restore, nor the other way round.
     const w = await db.get(
       `INSERT INTO clik_access (tenant_id, customer, state, changed_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (tenant_id, customer) DO UPDATE SET state = EXCLUDED.state, changed_at = EXCLUDED.changed_at
        WHERE clik_access.changed_at <= EXCLUDED.changed_at RETURNING state`, [t, d.id, state, at]);
     if (!w) return 'stale';
-    if (state === 'suspended') await endPerson(t, d.id, 'suspended');
-    else await audit.record({ tenantId: t, actor: { kind: 'system', name: 'Clik' }, action: 'clik.customer_restored', target: d.id });
+    if (state === 'suspended') await endPerson(t, d.id, 'suspended', at);
+    else {
+      // Their password works again; their Clik link comes back at their next Sign in with Clik.
+      await db.run("UPDATE staff_users SET clik_hold = '' WHERE tenant_id = ? AND clik_hold = ?", [t, d.id]);
+      await audit.record({ tenantId: t, actor: { kind: 'system', name: 'Clik' }, action: 'clik.customer_restored', target: d.id });
+    }
     return true;
   }
   if (type === 'customer.revoked') {
     await db.run("UPDATE clik_customers SET status = 'revoked' WHERE tenant_id = ? AND customer = ?", [t, d.id]);
-    await endPerson(t, d.id, 'revoked');
+    await endPerson(t, d.id, 'revoked', at);
     return true;
   }
   const c = await clik.getCustomer(tenant, d.id).catch(() => null);
@@ -213,16 +218,22 @@ async function customerEvent(tenant, type, d, occurredAt) {
 }
 
 /**
- * End everything this Clik person has open on the company's site and undo their link: buyer sessions, the
- * customer's Clik id, and a staff member's Clik link and sessions (their password sessions too: the person
- * behind them is the one Clik stopped). Kweli holds no Clik tokens to revoke (oidc.finish revokes the refresh
- * token at sign-in). Their deals and history stay with the company.
+ * End what this Clik person has open on the company's site and undo their Clik link (identity rule ID-5):
+ *   - buyer sessions made before `at` (a late revoke can't end a session made after they connected again);
+ *   - the Clik id on their customer rows. Rows Clik made carry phone `clik:<id>`, which only that same Clik
+ *     person can ever sign in as: their deals stay theirs if they connect again;
+ *   - a staff member's Clik link and their sessions made before `at`, password ones too. On a suspension the
+ *     staff account is also held (clik_hold): no password sign-in until Clik restores access.
+ * Kweli holds no Clik tokens to revoke (oidc.finish revokes the refresh token at sign-in).
  */
-export async function endPerson(tenantId, cus, why) {
-  const buyers = await db.all('DELETE FROM buyer_sessions WHERE tenant_id = ? AND clik_customer = ? RETURNING customer_id', [tenantId, cus]);
-  await db.run("UPDATE customers SET clik_customer = '' WHERE tenant_id = ? AND clik_customer = ?", [tenantId, cus]);
-  const staff = await db.all("UPDATE staff_users SET clik_sub = '' WHERE tenant_id = ? AND clik_sub = ? RETURNING id, email", [tenantId, cus]);
-  for (const u of staff) await db.run('DELETE FROM staff_sessions WHERE tenant_id = ? AND user_id = ?', [tenantId, u.id]);
+export async function endPerson(tenantId, cus, why, at = new Date().toISOString()) {
+  const buyers = await db.all('DELETE FROM buyer_sessions WHERE tenant_id = ? AND clik_customer = ? AND created_at <= ? RETURNING customer_id', [tenantId, cus, at]);
+  const newer = await db.get('SELECT 1 FROM buyer_sessions WHERE tenant_id = ? AND clik_customer = ?', [tenantId, cus]);
+  if (!newer) await db.run("UPDATE customers SET clik_customer = '' WHERE tenant_id = ? AND clik_customer = ?", [tenantId, cus]);
+  const hold = why === 'suspended';
+  const staff = await db.all(`UPDATE staff_users SET clik_sub = ''${hold ? ', clik_hold = clik_sub' : ''} WHERE tenant_id = ? AND clik_sub = ? RETURNING id, email`, [tenantId, cus]);
+  // Staff sessions last SESSION_HOURS, so one that ends after `at` + that was made after `at`.
+  for (const u of staff) await db.run("DELETE FROM staff_sessions WHERE tenant_id = ? AND user_id = ? AND (kind <> 'session' OR expires_at <= ?::timestamptz + make_interval(hours => ?::int))", [tenantId, u.id, at, SESSION_HOURS]);
   await audit.record({ tenantId, actor: { kind: 'system', name: 'Clik' }, action: `clik.customer_${why}`, target: cus,
     detail: { buyerSessions: buyers.length, staff: staff.map((u) => u.email) } });
   return { buyerSessions: buyers.length, staff: staff.length };
