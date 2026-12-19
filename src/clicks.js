@@ -6,6 +6,10 @@ import { SalesError } from './sales.js';
 import { cleanCampaign, campaignLabel } from './campaign.js';
 
 export const KINDS = ['whatsapp'];
+// The ad tag is whatever the visitor's link carried, so anyone can invent new ones. Past this many different tags in a
+// day a company's further new tags are pooled, so made-up tags can't crowd its real sources out of Share and ads.
+export const MAX_NEW_TAGS_A_DAY = 50;
+export const OTHER_TAGS = 'Other ad or link tags';
 
 /** Count one tap. body: { kind, projectId, campaign } (campaign: the utm tags the visitor came with, or null). */
 export async function count(tenantId, body = {}) {
@@ -13,7 +17,13 @@ export async function count(tenantId, body = {}) {
   if (!KINDS.includes(kind)) throw new SalesError('Unknown kind of tap');
   const p = await db.get('SELECT id FROM projects WHERE tenant_id = ? AND id = ?', [tenantId, String(body.projectId || '')]);
   if (!p) throw new SalesError('Project not found', 404);
-  const source = campaignLabel(cleanCampaign(body.campaign)).slice(0, 200);
+  let source = campaignLabel(cleanCampaign(body.campaign)).slice(0, 200);
+  if (source) {
+    const seen = await db.get(
+      `SELECT count(DISTINCT source)::int AS n, bool_or(source = ?) AS known FROM link_clicks
+       WHERE tenant_id = ? AND day = current_date AND source <> ''`, [source, tenantId]);
+    if (!seen?.known && (seen?.n || 0) >= MAX_NEW_TAGS_A_DAY) source = OTHER_TAGS;
+  }
   await db.run(
     `INSERT INTO link_clicks (tenant_id, day, kind, project_id, source, clicks) VALUES (?, current_date, ?, ?, ?, 1)
      ON CONFLICT (tenant_id, day, kind, project_id, source) DO UPDATE SET clicks = link_clicks.clicks + 1`,

@@ -408,9 +408,10 @@ export function createApp({ superPassword = process.env.SUPERADMIN_PASSWORD || '
   // ---------------- public: catalogue ----------------
   // Everything below needs an active tenant, except Daraja's platform-wide callbacks.
   app.use(['/api', '/clik'], (req, res, next) => (req.baseUrl === '/api' && /^\/(mpesa\/(callback|c2b)|messages\/delivery)\//.test(req.path) ? next() : needTenant(req, res, next)));
-  // Any change a company makes (a reservation, a stage, a price) reaches its Clik listings shortly.
+  // Any change a company makes (a reservation, a stage, a price) reaches its Clik listings shortly. A visitor's tap count
+  // changes no listing, so it never triggers a sync (anyone can send one).
   app.use('/api', (req, res, next) => {
-    if (req.method !== 'GET' && req.tenant) res.on('finish', () => res.statusCode < 400 && clik.nudge(req.tenant.id));
+    if (req.method !== 'GET' && req.tenant && req.path !== '/clicks') res.on('finish', () => res.statusCode < 400 && clik.nudge(req.tenant.id));
     next();
   });
 

@@ -79,3 +79,16 @@ test('a burst of taps from one address is cut off', async () => {
   for (let i = 0; i < 40 && last !== 429; i++) last = (await tap(MLI, { kind: 'whatsapp', projectId: land.id })).status;
   assert.equal(last, 429);
 });
+
+test('made-up ad tags past the daily limit are pooled, so they cannot crowd out real sources', async () => {
+  const clicks = await import('../src/clicks.js');
+  const tenantId = 'mlima';
+  await h.db.run(`DELETE FROM link_clicks WHERE tenant_id = ? AND day = current_date AND source <> ''`, [tenantId]);
+  for (let i = 0; i < clicks.MAX_NEW_TAGS_A_DAY; i++) await clicks.count(tenantId, { kind: 'whatsapp', projectId: land.id, campaign: { source: `junk${i}` } });
+  await clicks.count(tenantId, { kind: 'whatsapp', projectId: land.id, campaign: { source: 'one-too-many' } });
+  await clicks.count(tenantId, { kind: 'whatsapp', projectId: land.id, campaign: { source: 'junk3' } });   // a known tag still counts as itself
+  const bySource = await clicks.bySource(tenantId);
+  assert.equal(bySource.get(clicks.OTHER_TAGS)?.whatsapp, 1);
+  assert.equal(bySource.has('one-too-many'), false);
+  assert.equal(bySource.get('junk3').whatsapp, 2);
+});
