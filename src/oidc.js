@@ -3,6 +3,7 @@
 // Each company has its own client on Clik (registered through the platform API, or pasted by an owner), so
 // the `sub` Clik returns is the company's own customer id (cus_…): the same id its deals and Connect with
 // Clik use. Buyers sign in to see their deals; staff sign in when Clik's verified email matches their account.
+// Clik's phone_number is never used to link anyone (identity decision ID-1): buyers are known by `sub` only.
 //
 // Flow: start() stores state → PKCE verifier and nonce, and sends the browser to Clik's authorize endpoint.
 // finish() checks state, swaps the code (with the verifier) for tokens, verifies the ID token (signature from
@@ -50,9 +51,15 @@ async function jwks(force = false) {
   return cache.jwks;
 }
 
-/** Can this company offer Sign in with Clik? (a client id, and Clik answers discovery) */
+/**
+ * Identity rule ID-5: Sign in with Clik only for a company linked through Kweli. Clik's revoke and suspend events
+ * reach Kweli tagged with the business, so without that link a person could keep a session after Clik stopped them.
+ */
+export const linked = (tenant) => Boolean(tenant?.oidc_client_id && tenant.clik_link === 'platform' && /^biz_[0-9a-f]{24}$/.test(String(tenant.clik_business || '')));
+
+/** Can this company offer Sign in with Clik? (a client id, linked through Kweli, and Clik answers discovery) */
 export async function available(tenant) {
-  if (!tenant?.oidc_client_id) return false;
+  if (!linked(tenant)) return false;
   try {
     await discovery();
     return true;
@@ -61,9 +68,12 @@ export async function available(tenant) {
   }
 }
 
+/** Identity rule ID-5: `openid profile phone` everywhere, plus `email` only for staff (matched by verified email). */
+export const scopesFor = (purpose) => (purpose === 'staff' ? 'openid profile phone email' : 'openid profile phone');
+
 /** Where to send the browser. `purpose` is buyer or staff; `returnTo` a path on the same site. */
 export async function start(tenant, { purpose, redirectUri, returnTo = '' }) {
-  if (!tenant.oidc_client_id) throw new SalesError('Sign in with Clik is not set up for this company yet', 404);
+  if (!linked(tenant)) throw new SalesError('Sign in with Clik is not set up for this company yet', 404);
   const doc = await discovery();
   const state = b64url(crypto.randomBytes(24));
   const verifier = b64url(crypto.randomBytes(48));
@@ -72,7 +82,7 @@ export async function start(tenant, { purpose, redirectUri, returnTo = '' }) {
   await db.run('INSERT INTO oidc_requests (state, tenant_id, verifier, nonce, purpose, redirect_uri, return_to) VALUES (?, ?, ?, ?, ?, ?, ?)',
     [state, tenant.id, verifier, nonce, purpose, redirectUri, safePath(returnTo)]);
   const q = new URLSearchParams({
-    response_type: 'code', client_id: tenant.oidc_client_id, redirect_uri: redirectUri, scope: 'openid profile email phone', state, nonce,
+    response_type: 'code', client_id: tenant.oidc_client_id, redirect_uri: redirectUri, scope: scopesFor(purpose), state, nonce,
     code_challenge: b64url(crypto.createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256',
   });
   return `${doc.authorization_endpoint}?${q}`;
@@ -93,9 +103,11 @@ export async function finish(tenant, query) {
   const id = await verifyIdToken(tokens.id_token, { issuer: doc.issuer, audience: tenant.oidc_client_id, nonce: req.nonce, accessToken: tokens.access_token });
   const info = await getJson(doc.userinfo_endpoint, { headers: { Authorization: `Bearer ${tokens.access_token}` } });
   if (info.sub !== id.sub) throw new SalesError('Clik sign-in: the profile is for someone else', 400);
-  // We keep no Clik tokens: the session is Kweli's own. Revoke the refresh token if Clik offers it.
+  // We keep no Clik tokens: the session is Kweli's own, so there is no refresh token to re-check every 24 hours
+  // or to revoke at sign-out or unlink (identity rule ID-5). Revoke the one Clik issued now, before going on.
   if (doc.revocation_endpoint && tokens.refresh_token) {
-    fetch(doc.revocation_endpoint, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: tokens.refresh_token, client_id: tenant.oidc_client_id }) }).catch(() => {});
+    await fetch(doc.revocation_endpoint, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: tokens.refresh_token, token_type_hint: 'refresh_token', client_id: tenant.oidc_client_id }), signal: AbortSignal.timeout(5000) })
+      .catch((e) => console.error(`[clik sign-in] ${tenant.id}: could not revoke the refresh token:`, e.message));
   }
   return { purpose: req.purpose, returnTo: req.return_to, claims: { sub: id.sub, name: info.name || '', email: info.email || '', email_verified: info.email_verified === true, phone_number: info.phone_number || '' } };
 }

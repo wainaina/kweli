@@ -23,6 +23,9 @@ const { role, note } = resolveRole();
 if (note) console.log(`[role] ${note}`);
 await init();
 await clikEndpoints.loadSecrets().catch(() => {});
+// Identity events (customer.access_suspended / access_restored) reach only an endpoint subscribed to them.
+const gap = clikEndpoints.missing();
+if (gap.length) console.warn(`[clik] Kweli's webhook endpoint doesn't carry ${gap.join(', ')}: run npm run clik:webhooks -- --resubscribe`);
 // Demo companies: once per database, under a lock so two web copies starting together don't both insert them.
 const { madePassword } = servesWeb(role) ? await db.withLock('seed', () => seed()) : { madePassword: '' };
 const app = servesWeb(role) ? createApp({ superPassword: SUPERADMIN_PASSWORD, role }) : express().disable('x-powered-by');

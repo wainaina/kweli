@@ -19,6 +19,9 @@ import * as secrets from './secrets.js';
 import { platformCall, available } from './clik-platform.js';
 import { SalesError } from './sales.js';
 
+// Identity events Clik is adding (decision ID-2): a person's access suspended or restored. A Clik that doesn't
+// know them yet refuses the whole list (unknown_events), so register() tries once more without them.
+export const NEWER = ['customer.access_suspended', 'customer.access_restored'];
 export const EVENTS = [
   'platform.business.updated',
   'listing.created', 'listing.updated',
@@ -26,6 +29,7 @@ export const EVENTS = [
   'payment.due', 'payment.paid', 'payment.released', 'payment.refunded',
   'chat.message.created',
   'customer.connected', 'customer.updated', 'customer.revoked',
+  ...NEWER,
 ];
 const SEAL = 'kweli-platform';
 const ROW = 'clik_webhook_endpoint';
@@ -88,17 +92,43 @@ export async function register({ url = publicUrl(), events = EVENTS } = {}) {
   if (existing) throw new SalesError(`Clik already delivers to ${url} (${existing.id}). Rotate its secret, or delete it first.`, 409);
   let want = [...events];
   let leftOut = [];
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < 3; i++) {
     try {
       const ep = await platformCall('POST', '/api/v1/webhook-endpoints', { url, events: want });
       await save(ep, ep.secret);
       return { endpoint: { id: ep.id, url: ep.url, events: ep.events }, leftOut };
     } catch (e) {
-      if (e.clikType !== 'event_not_permitted' || !e.events.length || i) throw e;
-      leftOut = e.events;
-      want = want.filter((x) => !leftOut.includes(x));
+      let drop;
+      if (e.clikType === 'unknown_events' && want.some((x) => NEWER.includes(x))) drop = want.filter((x) => NEWER.includes(x));
+      else if (e.clikType === 'event_not_permitted' && e.events.length) drop = e.events;
+      if (!drop || i === 2) throw e;
+      leftOut = [...leftOut, ...drop];
+      want = want.filter((x) => !drop.includes(x));
       if (!want.length) throw e;
     }
+  }
+}
+
+/**
+ * Events Kweli wants that its registered endpoint doesn't carry (for one made before an event was added, such as
+ * the identity events, or one Clik registered without some). [] when no endpoint is stored here.
+ */
+export const missing = () => (storedEvents.length ? EVENTS.filter((e) => !storedEvents.includes(e)) : []);
+
+/**
+ * Subscribe the registered endpoint to every event again. Clik has no way to change an endpoint's events, so
+ * this deletes it and registers a new one (a new secret, stored sealed). Deliveries in the few moments between
+ * are retried by Clik only if it still holds them, so run it when things are quiet.
+ */
+export async function resubscribe() {
+  const cur = await current();
+  if (!cur?.id) throw new SalesError('Kweli has no endpoint registered on Clik to update. Register one first.', 404);
+  await remove(cur.id);
+  try {
+    return await register({ url: cur.url });
+  } catch (e) {
+    e.message = `The old endpoint was deleted, but registering again failed: ${e.message} Run npm run clik:webhooks -- --register.`;
+    throw e;
   }
 }
 

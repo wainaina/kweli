@@ -82,6 +82,9 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
     clients: new Map(),      // oc_test_ → sign-in client
     codes: new Map(),        // clik_ac_ → { client, cus, redirect_uri, challenge, nonce, scope, exp }
     tokens: new Map(),       // clik_at_ → { client, cus, scope, exp }
+    refreshTokens: new Map(), // clik_rt_ → { client, cus, revoked }
+    unknownEvents: new Set(), // event types this Clik doesn't know yet (an older Clik refuses them: unknown_events)
+    suspended: new Set(),    // people (pid) whose Clik access is suspended (identity ID-2): no sign-in anywhere
     endpoints: new Map(),    // we_ → webhook endpoint registered by API (#694): { id, url, events, secret, connect? }
     events: [],              // sent webhook events (newest last)
     calls: [],
@@ -149,6 +152,18 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
     if (!c || c.status !== 'active') return;
     Object.assign(c, { status: 'revoked', revoked_at: now() });
     emit(c.business, 'customer.revoked', { object: 'customer', id: c.id, status: 'revoked' });
+    save();
+  }
+  /** Identity ID-2: a person's Clik access is suspended (frozen) or restored. Every business they are a customer
+   *  of gets customer.access_suspended / customer.access_restored with only the customer id, no reason. */
+  function setPersonAccess(pid, suspended) {
+    if (suspended) state.suspended.add(pid);
+    else state.suspended.delete(pid);
+    for (const c of state.customers.values()) {
+      if (c.pid !== pid) continue;
+      if (suspended) for (const [k, v] of state.refreshTokens) if (v.cus === c.id) v.revoked = true; // a freeze revokes their tokens
+      emit(c.business, suspended ? 'customer.access_suspended' : 'customer.access_restored', { object: 'customer', id: c.id });
+    }
     save();
   }
   const customerView = (c) => {
@@ -550,6 +565,7 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
         if (q.get('code_challenge_method') !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(q.get('code_challenge') || '')) return back({ error: 'invalid_request', error_description: 'PKCE S256 is required' });
         if (req.method === 'POST') {
           if (!q.get('pid')) return back({ error: 'access_denied' });
+          if (state.suspended.has(q.get('pid'))) return back({ error: 'access_denied', error_description: 'This account cannot sign in right now.' });
           const scope = q.get('scope').split(' ').filter((s) => client.scopes.includes(s)).join(' ');
           const fields = { profile: 'name', email: 'email', phone: 'phone' };
           const c = customerFor(client.business, q.get('pid'), scope.split(' ').map((s) => fields[s]).filter(Boolean));
@@ -574,7 +590,18 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
         if (b64url(crypto.createHash('sha256').update(String(f.code_verifier || '')).digest()) !== c.challenge) return fail('invalid_grant', 'PKCE verification failed.');
         const at = 'clik_at_' + hex(32);
         state.tokens.set(at, { client: c.client, cus: c.cus, scope: c.scope, exp: Date.now() + 900e3 });
-        return json(res, 200, { access_token: at, token_type: 'Bearer', expires_in: 900, refresh_token: 'clik_rt_' + hex(32), id_token: idToken(c.client, c.cus, c.nonce, at), scope: c.scope });
+        const rt = 'clik_rt_' + hex(32);
+        state.refreshTokens.set(rt, { client: c.client, cus: c.cus, revoked: false });
+        return json(res, 200, { access_token: at, token_type: 'Bearer', expires_in: 900, refresh_token: rt, id_token: idToken(c.client, c.cus, c.nonce, at), scope: c.scope });
+      }
+      if (p === '/oauth/revoke' && req.method === 'POST') {
+        // RFC 7009: always 200; a token of another client is left alone.
+        const f = data || {};
+        const r = state.refreshTokens.get(f.token);
+        if (r && r.client === f.client_id) r.revoked = true;
+        const a = state.tokens.get(f.token);
+        if (a && a.client === f.client_id) state.tokens.delete(f.token);
+        return json(res, 200, {});
       }
       if (p === '/oauth/userinfo') {
         const t = state.tokens.get(auth);
@@ -596,6 +623,7 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
           if (/^https:\/\/(([a-z0-9-]+\.)*localhost|127\.0\.0\.1)/.test(String(data.url))) return err(res, 400, 'unsafe_url', '`url` must be a public host.');
           const events = data.events;
           if (!Array.isArray(events) || !events.length || new Set(events).size !== events.length) return err(res, 400, 'invalid_events', '`events` must be a non-empty list of distinct event types.');
+          if (events.some((t) => state.unknownEvents.has(t))) return err(res, 400, 'unknown_events', 'One or more events are not Clik event types.');
           const cover = (t) => (t.startsWith('platform.') ? ['platform:manage'] : FAMILY.find(([f]) => t.startsWith(f))?.[1] || []).some((s) => state.platformScopes.includes(s));
           const bad = events.filter((t) => !cover(t));
           if (bad.length) return err(res, 403, 'event_not_permitted', "This API key's scopes don't cover one or more of these events.", { events: bad });
@@ -960,7 +988,14 @@ export async function startClikSim({ port = 0, host = '127.0.0.1', publicUrl = '
     events: () => state.events,
     /** A customer disconnects from a business on Clik (customer.revoked). */
     revokeCustomer: (id) => revokeCustomer(id),
+    /** A person's Clik access is suspended (frozen) or restored: customer.access_suspended|access_restored. */
+    suspendPerson: (pid) => setPersonAccess(pid, true),
+    restorePerson: (pid) => setPersonAccess(pid, false),
     endpoints: () => [...state.endpoints.values()],
+    /** Act as an older Clik that doesn't know these event types yet. */
+    setUnknownEvents(list) {
+      state.unknownEvents = new Set(list);
+    },
     /** The platform key's own scopes (Clik checks an API endpoint's events against them). */
     setPlatformScopes(s) {
       state.platformScopes = s;

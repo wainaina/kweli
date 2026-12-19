@@ -68,7 +68,8 @@ export const platformCall = call;
 async function storeKey(tenantId, business, apiKey) {
   if (!KEY.test(String(apiKey || ''))) throw new SalesError('Clik returned no usable key', 502);
   // A business belongs to one company here: a stale link elsewhere (revoked, re-linked) lets go of it.
-  await db.run("UPDATE tenants SET clik_business = '' WHERE clik_business = ? AND id <> ?", [business, tenantId]);
+  // Its sign-in client goes too: Clik's events for that business no longer reach the old company (identity ID-5).
+  await db.run("UPDATE tenants SET clik_business = '', oidc_client_id = '', oidc_redirects = '[]' WHERE clik_business = ? AND id <> ?", [business, tenantId]);
   // Linked to a different Clik business than before: its old Sign in with Clik client doesn't belong to this one.
   await db.run("UPDATE tenants SET oidc_client_id = '', oidc_redirects = '[]' WHERE id = ? AND clik_business <> '' AND clik_business <> ?", [tenantId, business]);
   await db.run("UPDATE tenants SET clik_key_enc = ?, clik_link = 'platform', clik_business = ?, clik_link_session = '' WHERE id = ?",
@@ -163,7 +164,7 @@ export const getBusiness = (tenant) => call('GET', `/api/v1/platform/businesses/
 export async function setBusinessStatus(tenant, action) {
   if (!['suspend', 'resume', 'revoke'].includes(action)) throw new SalesError('Unknown action');
   const r = await call('POST', `/api/v1/platform/businesses/${bizOf(tenant)}/${action}`);
-  if (action === 'revoke') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '' WHERE id = ?", [tenant.id]);
+  if (action === 'revoke') await db.run("UPDATE tenants SET clik_key_enc = '', clik_link = 'none', clik_business = '', oidc_client_id = '', oidc_redirects = '[]' WHERE id = ?", [tenant.id]);
   return r;
 }
 
@@ -196,11 +197,29 @@ export async function leavePlatformLink(tenant) {
 /** Register (once) the company's Sign in with Clik client for its own addresses (#692). Public client, PKCE. */
 export async function registerSignIn(tenant, redirectUris) {
   const r = await call('POST', `/api/v1/platform/businesses/${bizOf(tenant)}/sign-in-clients`, {
-    name: String(tenant.name).slice(0, 80), redirect_uris: redirectUris, scopes: ['profile', 'email', 'phone'], confidential: false,
+    name: String(tenant.name).slice(0, 80), redirect_uris: redirectUris,
+    // The client may ask for email (staff are matched by verified email); buyers' sign-ins ask without it (oidc.scopesFor).
+    scopes: ['profile', 'email', 'phone'], confidential: false,
   });
   if (!/^oc_(test|live)_[0-9a-f]{24}$/.test(String(r.client_id || ''))) throw new SalesError('Clik returned an unexpected sign-in client', 502);
   await db.run('UPDATE tenants SET oidc_client_id = ?, oidc_redirects = ? WHERE id = ?', [r.client_id, JSON.stringify(r.redirect_uris || redirectUris), tenant.id]);
   return r;
+}
+
+/**
+ * Identity rule ID-5: a pasted Sign in with Clik client id is taken only if it belongs to the Clik business this
+ * company is linked to. Clik's platform API lists the clients registered for that business through Kweli
+ * (GET /api/v1/platform/businesses/:biz/sign-in-clients); one the owner made on Clik itself is not listed
+ * there, so it can't be checked and is refused. A client that isn't active is refused too.
+ */
+export async function checkSignInClient(tenant, clientId) {
+  if (tenant.clik_link !== 'platform' || !BIZ.test(String(tenant.clik_business || '')) || !available()) {
+    throw new SalesError('Connect this company to Clik through Kweli first: a client id can only be checked against the business it is linked to.', 409);
+  }
+  const list = await call('GET', `/api/v1/platform/businesses/${tenant.clik_business}/sign-in-clients`);
+  const c = (list.data || []).find((x) => x.client_id === clientId);
+  if (!c || c.status !== 'active') throw new SalesError("That client id doesn't belong to the Clik business this company is linked to. Leave the box empty and Kweli sets up Sign in with Clik for you.", 400);
+  return c;
 }
 
 /** Usage counts per linked business for a period (#691): listings live, deals started, enacted, completed. */

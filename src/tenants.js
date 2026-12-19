@@ -187,7 +187,12 @@ export function cleanEmail(e) {
 }
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
-const SESSION_HOURS = 12;
+// Identity rule ID-5: staff and back-office sessions last at most 12 hours.
+export const SESSION_HOURS = 12;
+
+// A staff member whose Clik access Clik suspended (customer.access_suspended): held until Clik restores it.
+// No reason is given: Clik shares none (identity decision ID-2).
+export const HELD_WORDS = 'Sign-in to your staff account is paused because your Clik account is on hold. Open the Clik app for help, or ask an owner.';
 
 /** Create a session (or one-use handoff) token for a staff user. Returns the bearer token. */
 export async function issueToken(q, tenantId, userId, kind = 'session') {
@@ -205,7 +210,23 @@ export async function login(tenantId, email, password) {
   const u = await db.get('SELECT * FROM staff_users WHERE tenant_id = ? AND email = ?', [tenantId, String(email || '').trim().toLowerCase()]);
   const ok = checkPassword(password, u?.password_hash || DUMMY);
   if (!u || !ok) throw new SalesError('Wrong email or password', 401);
+  if (await held(u)) throw new SalesError(HELD_WORDS, 403);
   return { token: await issueToken(db, tenantId, u.id), user: { name: u.name, email: u.email, role: u.role } };
+}
+
+/**
+ * Is this staff member held? Only while Clik still has their access suspended here and the company is still
+ * linked through Kweli (else no restore could ever reach Kweli). An owner can also lift a hold (liftHold).
+ */
+const HELD_SQL = `u.clik_hold <> '' AND EXISTS (SELECT 1 FROM clik_access a JOIN tenants t ON t.id = a.tenant_id
+  WHERE a.tenant_id = u.tenant_id AND a.customer = u.clik_hold AND a.state = 'suspended' AND t.clik_link = 'platform' AND t.clik_business <> '')`;
+async function held(u) {
+  if (!u?.clik_hold) return false;
+  return Boolean(await db.get(`SELECT 1 FROM staff_users u WHERE u.tenant_id = ? AND u.id = ? AND ${HELD_SQL}`, [u.tenant_id, u.id]));
+}
+/** An owner lets a held staff member sign in with their password again. Returns whether there was a hold. */
+export async function liftHold(tenantId, userId) {
+  return Boolean(await db.get("UPDATE staff_users SET clik_hold = '' WHERE tenant_id = ? AND id = ? AND clik_hold <> '' RETURNING id", [tenantId, userId]));
 }
 
 /** Swap a one-use handoff token (from onboarding) for a normal session on the tenant's own host. */
@@ -214,6 +235,8 @@ export async function redeemHandoff(tenantId, handoff) {
     [sha(String(handoff || '')), tenantId]);
   if (!row) throw new SalesError('That sign-in link has expired. Sign in with your email and password.', 401);
   const u = await db.get('SELECT * FROM staff_users WHERE id = ? AND tenant_id = ?', [row.user_id, tenantId]);
+  if (!u) throw new SalesError('That sign-in link has expired. Sign in with your email and password.', 401);
+  if (await held(u)) throw new SalesError(HELD_WORDS, 403);
   return { token: await issueToken(db, tenantId, u.id), user: { name: u.name, email: u.email, role: u.role } };
 }
 
@@ -222,7 +245,7 @@ export async function authenticate(tenantId, token) {
   if (!token) return null;
   return db.get(
     `SELECT u.id, u.tenant_id, u.email, u.name, u.role FROM staff_sessions s JOIN staff_users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
-     WHERE s.token_hash = ? AND s.tenant_id = ? AND s.kind = 'session' AND s.expires_at > now()`,
+     WHERE s.token_hash = ? AND s.tenant_id = ? AND s.kind = 'session' AND s.expires_at > now() AND NOT (${HELD_SQL})`,
     [sha(token), tenantId],
   );
 }
