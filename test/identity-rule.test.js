@@ -1,0 +1,120 @@
+// Identity decision ID-5 (one linking rule for every partner), end to end against the Clik sandbox simulator:
+// a revoke ends a person's sessions and undoes their link, a staff email match never overwrites a link, a
+// pasted client id must belong to the linked business, session lengths, scopes, and no links by phone.
+// Suspension (customer.access_suspended / access_restored) is in identity-suspend.test.js.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { setup, MLI } from './identity-helpers.js';
+
+let x, clik, h, own, biz, drain, cookieOf, me, signIn, staffSignIn, cusOf, deliver;
+before(async () => {
+  x = await setup();
+  ({ clik, h, own, biz, drain, cookieOf, me, signIn, staffSignIn, cusOf, deliver } = x);
+});
+after(() => x.close());
+
+test('scopes: buyers ask for openid profile phone; staff add email (matched by verified email)', async () => {
+  const scope = async (f) => new URL((await h.request(MLI, 'GET', `/clik/auth/start?for=${f}`)).headers.location).searchParams.get('scope');
+  assert.equal(await scope('buyer'), 'openid profile phone');
+  assert.equal(await scope('staff'), 'openid profile phone email');
+});
+
+test('sessions: a buyer session lasts 7 days; staff 12 hours; Kweli keeps no Clik refresh token', async () => {
+  const r = await signIn('buyer', 'p1');
+  assert.match(r.headers['set-cookie'].find((c) => c.startsWith('kweli_buyer=')), /Max-Age=604800/);
+  const s = await h.db.get("SELECT extract(epoch FROM expires_at - now())::int AS left FROM buyer_sessions WHERE tenant_id = 'mlima' ORDER BY expires_at DESC LIMIT 1");
+  assert.ok(s.left > 7 * 86400 - 60 && s.left <= 7 * 86400, String(s.left));
+  const t = await h.db.get("SELECT extract(epoch FROM expires_at - now())::int AS left FROM staff_sessions WHERE tenant_id = 'mlima' AND kind = 'session' ORDER BY expires_at DESC LIMIT 1");
+  assert.ok(t.left <= 12 * 3600, String(t.left));
+  const issued = [...clik.state.refreshTokens.values()];
+  assert.ok(issued.length > 0 && issued.every((x) => x.revoked), 'every refresh token Clik issued was revoked at sign-in');
+});
+
+test('customer.revoked: the buyer\'s sessions end and the link is undone; signing in again links them by their Clik id', async () => {
+  const cookie = cookieOf(await signIn('buyer', 'p1'));
+  assert.equal((await me(cookie)).status, 200);
+  const cus = cusOf('p1').id;
+  const row = await h.db.get("SELECT id FROM customers WHERE tenant_id = 'mlima' AND clik_customer = ?", [cus]);
+  assert.ok(row);
+  clik.revokeCustomer(cus);
+  await drain();
+  assert.equal((await me(cookie)).status, 401, 'the session ended');
+  assert.equal((await h.db.get("SELECT count(*)::int AS n FROM buyer_sessions WHERE tenant_id = 'mlima' AND clik_customer = ?", [cus])).n, 0);
+  assert.equal((await h.db.get("SELECT clik_customer FROM customers WHERE tenant_id = 'mlima' AND id = ?", [row.id])).clik_customer, '', 'unbound');
+  assert.ok(await h.db.get("SELECT 1 FROM audit_log WHERE tenant_id = 'mlima' AND action = 'clik.customer_revoked' AND target = ?", [cus]));
+  // They connect again on Clik (consent): the same Clik id, so the same customer and their deals.
+  const again = cookieOf(await signIn('buyer', 'p1'));
+  assert.equal((await me(again)).status, 200);
+  assert.equal((await h.db.get("SELECT clik_customer FROM customers WHERE tenant_id = 'mlima' AND id = ?", [row.id])).clik_customer, cus);
+});
+
+test('staff: a verified email links only a staff account with no Clik link yet; an existing link is never overwritten', async () => {
+  const other = 'cus_' + 'f'.repeat(24);
+  await h.db.run("UPDATE staff_users SET email = 'amina@example.test', clik_sub = ? WHERE tenant_id = 'mlima' AND email = 'viewer@mlima.test'", [other]);
+  const r = await staffSignIn('p3');
+  assert.match(r.error, /already linked to another Clik account/);
+  assert.equal((await h.db.get("SELECT clik_sub FROM staff_users WHERE tenant_id = 'mlima' AND email = 'amina@example.test'")).clik_sub, other, 'unchanged');
+  // Unlinked: the verified email links it, once.
+  await h.db.run("UPDATE staff_users SET clik_sub = '' WHERE tenant_id = 'mlima' AND email = 'amina@example.test'");
+  assert.ok((await staffSignIn('p3')).token);
+  assert.equal((await h.db.get("SELECT clik_sub FROM staff_users WHERE tenant_id = 'mlima' AND email = 'amina@example.test'")).clik_sub, cusOf('p3').id);
+  assert.ok(await h.db.get("SELECT 1 FROM audit_log WHERE tenant_id = 'mlima' AND action = 'staff.clik_linked'"));
+});
+
+test('a pasted client id is accepted only if it belongs to the linked Clik business', async () => {
+  const mine = [...clik.state.clients.values()].find((c) => c.business === biz).client_id;
+  const paste = (clientId, host = MLI, token = own) => h.request(host, 'POST', '/api/admin/clik/signin', { token, body: { clientId } });
+  assert.equal((await paste('oc_test_' + 'a'.repeat(24))).status, 400, 'unknown on Clik');
+  // A client of another business on Clik.
+  const stranger = 'oc_test_' + 'b'.repeat(24);
+  clik.state.clients.set(stranger, { client_id: stranger, business: 'biz_' + 'c'.repeat(24), status: 'active', redirect_uris: [], scopes: ['openid'] });
+  const r = await paste(stranger);
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /doesn't belong to the Clik business/);
+  assert.equal((await h.db.get("SELECT oidc_client_id FROM tenants WHERE id = 'mlima'")).oidc_client_id, mine, 'kept');
+  // A revoked one of its own is refused too.
+  clik.state.clients.get(mine).status = 'revoked';
+  assert.equal((await paste(mine)).status, 400);
+  clik.state.clients.get(mine).status = 'active';
+  assert.equal((await paste(mine)).status, 200);
+  // A company not linked through Kweli can't paste one at all.
+  const sav = await h.login('savanna.localhost', 'owner@savanna.test');
+  assert.equal((await paste(mine, 'savanna.localhost', sav)).status, 409);
+});
+
+test('phones: Clik\'s phone number never links a buyer to an existing customer, nor marks a phone verified', async () => {
+  const phone = '254700000104'; // p4's number, as a customer who came in by phone
+  const c = await h.db.get("INSERT INTO customers (tenant_id, name, phone, email) VALUES ('mlima', 'Phone buyer (test)', ?, '') RETURNING id", [phone]);
+  const cookie = cookieOf(await signIn('buyer', 'p4'));
+  assert.equal((await me(cookie)).status, 200);
+  const row = await h.db.get("SELECT clik_customer, phone_verified_at FROM customers WHERE tenant_id = 'mlima' AND id = ?", [c.id]);
+  assert.equal(row.clik_customer, '', 'not linked by phone');
+  assert.equal(row.phone_verified_at, null);
+  const mine = await h.db.get("SELECT phone, phone_verified_at FROM customers WHERE tenant_id = 'mlima' AND clik_customer = ?", [cusOf('p4').id]);
+  assert.match(mine.phone, /^clik:cus_/);
+  assert.equal(mine.phone_verified_at, null);
+});
+
+test('webhook endpoint: a Clik that doesn\'t know the suspension events yet still gets the rest', async () => {
+  const ep = await import('../src/clik-endpoints.js');
+  assert.ok(ep.EVENTS.includes('customer.access_suspended') && ep.EVENTS.includes('customer.access_restored'));
+  process.env.PUBLIC_BASE_URL = 'https://kweli.example';
+  clik.setPlatformScopes(['platform:manage', 'webhooks:manage', 'listings:read', 'deals:read', 'chat:read', 'customers:read']);
+  clik.setUnknownEvents(ep.NEWER);
+  try {
+    const r = await ep.register();
+    assert.deepEqual(r.leftOut, ep.NEWER);
+    assert.ok(!r.endpoint.events.some((e) => ep.NEWER.includes(e)));
+    assert.ok(r.endpoint.events.includes('customer.revoked'));
+    await ep.remove(r.endpoint.id);
+    clik.setUnknownEvents([]);
+    const all = await ep.register();
+    assert.deepEqual(all.leftOut, []);
+    assert.ok(ep.NEWER.every((e) => all.endpoint.events.includes(e)));
+    await ep.remove(all.endpoint.id);
+  } finally {
+    delete process.env.PUBLIC_BASE_URL;
+    clik.setUnknownEvents([]);
+    clik.setPlatformScopes(['platform:manage', 'webhooks:manage']);
+  }
+});

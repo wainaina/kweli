@@ -782,6 +782,18 @@ CREATE TABLE IF NOT EXISTS link_clicks (
   clicks INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (tenant_id, day, kind, project_id, source)
 );` },
+  // Identity rule ID-5: a person whose Clik access is suspended (customer.access_suspended) can't sign in here
+  // until Clik restores it (customer.access_restored). Only the customer id and when: Clik shares no reason.
+  // Buyer sessions now last at most 7 days (were 14): sessions already open are cut to 7 days from now.
+  { version: 3, name: 'clik_access: suspended Clik customers; buyer sessions at most 7 days', sql: `
+CREATE TABLE IF NOT EXISTS clik_access (
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  customer TEXT NOT NULL,                     -- cus_… (this company's customer id on Clik)
+  state TEXT NOT NULL,                        -- suspended | restored
+  changed_at TIMESTAMPTZ NOT NULL,            -- when Clik says it happened (occurred_at), so a late event can't undo a newer one
+  PRIMARY KEY (tenant_id, customer)
+);
+UPDATE buyer_sessions SET expires_at = LEAST(expires_at, now() + interval '7 days');` },
 ];
 export const SCHEMA_VERSION = STEPS.at(-1).version;
 

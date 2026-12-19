@@ -14,8 +14,11 @@ import { syncDeal } from './clik-webhooks.js';
 import { check as clikCheck } from './clik-check.js';
 import { SalesError, logEvent } from './sales.js';
 
-import { COOKIE, sha, cookies, startSession, sessionOf } from './buyer-auth.js';
+import { COOKIE, sha, cookies, startSession, sessionOf, accessSuspended } from './buyer-auth.js';
 
+
+// Shown to a person whose Clik access is suspended. No reason: Clik shares none (identity decision ID-2).
+export const SUSPENDED_WORDS = 'Sign-in with this Clik account is paused. Open the Clik app for help, then try again.';
 
 /** The company's link to Clik, as one of: not_connected | waiting | connected | suspended | revoked. */
 export function linkState(t) {
@@ -55,6 +58,8 @@ export function mountClik(app, { wrap, limit, origin }) {
     const pasted = String(req.body?.clientId || '').trim();
     if (pasted) {
       if (!/^oc_(test|live)_[0-9a-f]{24}$/.test(pasted)) throw new SalesError('A Sign in with Clik client id starts with oc_test_ or oc_live_');
+      // Identity rule ID-5: only a client of the Clik business this company is linked to (asked of Clik).
+      await clikPlatform.checkSignInClient(req.tenant, pasted);
       await db.run('UPDATE tenants SET oidc_client_id = ?, oidc_redirects = ? WHERE id = ?', [pasted, JSON.stringify(await redirectUris(req)), req.tenant.id]);
     } else {
       await clikPlatform.registerSignIn(req.tenant, await redirectUris(req));
@@ -214,12 +219,23 @@ export function mountClik(app, { wrap, limit, origin }) {
       const r = await oidc.finish(req.tenant, req.query);
       purpose = r.purpose;
       const c = r.claims;
+      // Clik suspended this person's access (customer.access_suspended): no sign-in here until it is restored.
+      if (await accessSuspended(req.tenant.id, c.sub)) throw new SalesError(SUSPENDED_WORDS, 403);
       if (r.purpose === 'staff') {
-        // Staff: by the Clik id they used before, or by Clik's verified email the first time.
+        // Staff: by the Clik id they used before, or by Clik's verified email the first time. Identity rule ID-5:
+        // the email links only a staff account with no Clik link yet; an existing link is never overwritten.
         let u = await db.get('SELECT * FROM staff_users WHERE tenant_id = ? AND clik_sub = ?', [req.tenant.id, c.sub]);
-        if (!u && c.email && c.email_verified) u = await db.get('SELECT * FROM staff_users WHERE tenant_id = ? AND email = ?', [req.tenant.id, c.email.toLowerCase()]);
+        if (!u && c.email && c.email_verified) {
+          const byEmail = await db.get('SELECT * FROM staff_users WHERE tenant_id = ? AND email = ?', [req.tenant.id, c.email.toLowerCase()]);
+          if (byEmail?.clik_sub) throw new SalesError('Your staff account here is already linked to another Clik account. Sign in with your password, or ask an owner for help.', 403);
+          if (byEmail) {
+            // Only if it is still unlinked when we write (two sign-ins at once can't both take it).
+            u = await db.get("UPDATE staff_users SET clik_sub = ? WHERE tenant_id = ? AND id = ? AND clik_sub = '' RETURNING *", [c.sub, req.tenant.id, byEmail.id]);
+            if (!u) throw new SalesError('Your staff account here is already linked to another Clik account. Sign in with your password, or ask an owner for help.', 403);
+            await audit.record({ tenantId: req.tenant.id, actor: { kind: 'staff', name: u.email }, action: 'staff.clik_linked', target: c.sub, detail: { via: 'verified email' }, ip: req.ip });
+          }
+        }
         if (!u) throw new SalesError('No staff account here matches your Clik email. Ask an owner to add you, or sign in with your password.', 403);
-        await db.run('UPDATE staff_users SET clik_sub = ? WHERE tenant_id = ? AND id = ?', [c.sub, req.tenant.id, u.id]);
         const handoff = await tenants.issueToken(db, req.tenant.id, u.id, 'handoff');
         await audit.record({ tenantId: req.tenant.id, actor: { kind: 'staff', name: u.email }, action: 'staff.login', detail: { via: 'Sign in with Clik' }, ip: req.ip });
         return res.redirect(303, `/admin.html#handoff=${handoff}`);
@@ -233,7 +249,6 @@ export function mountClik(app, { wrap, limit, origin }) {
         await db.run("UPDATE customers SET clik_customer = ?, name = CASE WHEN ? <> '' THEN ? ELSE name END, email = CASE WHEN ? <> '' THEN ? ELSE email END WHERE tenant_id = ? AND id = ?",
           [c.sub, c.name, c.name.slice(0, 120), c.email, c.email.slice(0, 200), req.tenant.id, cust.id]);
       }
-      await db.run('UPDATE customers SET phone_verified_at = COALESCE(phone_verified_at, now()) WHERE tenant_id = ? AND id = ?', [req.tenant.id, cust.id]);
       await startSession(req, res, { customerId: cust.id, clikCustomer: c.sub });
       return res.redirect(303, r.returnTo || '/account.html');
     } catch (e) {

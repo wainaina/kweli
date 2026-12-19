@@ -1,5 +1,6 @@
 // Buyers signed in on a company's site: a cookie session per site. Two ways in:
-//   Sign in with Clik (src/oidc.js, routes-clik.js): Clik checks the phone; the session carries the Clik id.
+//   Sign in with Clik (src/oidc.js, routes-clik.js): the person is known by their Clik customer id (sub), never
+//   by a phone Clik sends; the session carries the Clik id. Clik's suspend and revoke events end it (ID-5).
 //   A one-time code by SMS: the fallback while Clik can't sign people in. It needs the company's SMS
 //   provider to be live (KWELI_MESSAGES_LIVE=1 and the provider on); until then it is not offered.
 //   KWELI_DEMO_CODES=1 (the demo only) shows the code on screen instead of texting it.
@@ -14,7 +15,8 @@ import * as messages from './messages.js';
 import * as secrets from './secrets.js';
 
 export const COOKIE = 'kweli_buyer';
-export const BUYER_DAYS = 14;
+// Identity rule ID-5: customer sessions last at most 7 days.
+export const BUYER_DAYS = 7;
 const CODE_MINUTES = 10;
 const MAX_TRIES = 5;
 const PER_PHONE_HOUR = 3;
@@ -46,6 +48,8 @@ export async function sessionOf(req) {
   if (!token || !req.tenant) return null;
   const s = await db.get('SELECT * FROM buyer_sessions WHERE token_hash = ? AND tenant_id = ? AND expires_at > now()', [sha(token), req.tenant.id]);
   if (!s) return null;
+  // Clik suspended this person's access: no session works until Clik restores it (the event also deletes them).
+  if (s.clik_customer && (await accessSuspended(req.tenant.id, s.clik_customer))) return null;
   let ids;
   if (s.clik_customer) {
     ids = (await db.all('SELECT id FROM customers WHERE tenant_id = ? AND (clik_customer = ? OR phone = ?)', [req.tenant.id, s.clik_customer, `clik:${s.clik_customer}`])).map((r) => r.id);
@@ -55,6 +59,12 @@ export async function sessionOf(req) {
     ids = c?.phone_verified_at ? (await db.all('SELECT id FROM customers WHERE tenant_id = ? AND phone = ?', [req.tenant.id, c.phone])).map((r) => r.id) : [];
   }
   return { session: s, customerId: s.customer_id, customerIds: ids.length ? ids : [s.customer_id] };
+}
+
+/** Has Clik suspended this customer's access (customer.access_suspended, not yet restored)? */
+export async function accessSuspended(tenantId, clikCustomer) {
+  const r = await db.get("SELECT 1 FROM clik_access WHERE tenant_id = ? AND customer = ? AND state = 'suspended'", [tenantId, String(clikCustomer || '')]);
+  return Boolean(r);
 }
 
 /** Can this company's site text a code now? */

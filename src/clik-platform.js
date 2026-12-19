@@ -196,11 +196,29 @@ export async function leavePlatformLink(tenant) {
 /** Register (once) the company's Sign in with Clik client for its own addresses (#692). Public client, PKCE. */
 export async function registerSignIn(tenant, redirectUris) {
   const r = await call('POST', `/api/v1/platform/businesses/${bizOf(tenant)}/sign-in-clients`, {
-    name: String(tenant.name).slice(0, 80), redirect_uris: redirectUris, scopes: ['profile', 'email', 'phone'], confidential: false,
+    name: String(tenant.name).slice(0, 80), redirect_uris: redirectUris,
+    // The client may ask for email (staff are matched by verified email); buyers' sign-ins ask without it (oidc.scopesFor).
+    scopes: ['profile', 'email', 'phone'], confidential: false,
   });
   if (!/^oc_(test|live)_[0-9a-f]{24}$/.test(String(r.client_id || ''))) throw new SalesError('Clik returned an unexpected sign-in client', 502);
   await db.run('UPDATE tenants SET oidc_client_id = ?, oidc_redirects = ? WHERE id = ?', [r.client_id, JSON.stringify(r.redirect_uris || redirectUris), tenant.id]);
   return r;
+}
+
+/**
+ * Identity rule ID-5: a pasted Sign in with Clik client id is taken only if it belongs to the Clik business this
+ * company is linked to. Clik's platform API lists the clients registered for that business through Kweli
+ * (GET /api/v1/platform/businesses/:biz/sign-in-clients); one the owner made on Clik itself is not listed
+ * there, so it can't be checked and is refused. A revoked client is refused too.
+ */
+export async function checkSignInClient(tenant, clientId) {
+  if (tenant.clik_link !== 'platform' || !BIZ.test(String(tenant.clik_business || '')) || !available()) {
+    throw new SalesError('Connect this company to Clik through Kweli first: a client id can only be checked against the business it is linked to.', 409);
+  }
+  const list = await call('GET', `/api/v1/platform/businesses/${tenant.clik_business}/sign-in-clients`);
+  const c = (list.data || []).find((x) => x.client_id === clientId);
+  if (!c || c.status === 'revoked') throw new SalesError("That client id doesn't belong to the Clik business this company is linked to. Leave the box empty and Kweli sets up Sign in with Clik for you.", 400);
+  return c;
 }
 
 /** Usage counts per linked business for a period (#691): listings live, deals started, enacted, completed. */

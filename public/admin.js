@@ -703,8 +703,9 @@ async function renderClik() {
       ${s.signIn ? '<div class="alert alert-ok">On. Buyers see "Sign in with Clik" on your site.</div>' : `
         <div class="alert alert-info">Off.</div>
         ${on && s.how === 'platform' ? '<button class="btn btn-clik btn-sm" id="signinsetup" style="margin-top:.6rem">Turn on Sign in with Clik</button>' : ''}
-        <form id="signinpaste" class="row" style="align-items:flex-end;margin-top:.4rem">
-          <div style="flex:1;min-width:200px"><label for="sc">Or paste a client id from Clik</label><input id="sc" name="clientId" placeholder="oc_test_…" autocomplete="off" /></div><button class="btn btn-ghost btn-sm">Save</button></form>`}
+        ${s.how === 'platform' ? `<form id="signinpaste" class="row" style="align-items:flex-end;margin-top:.4rem">
+          <div style="flex:1;min-width:200px"><label for="sc">Or paste a client id from Clik</label><input id="sc" name="clientId" placeholder="oc_test_…" autocomplete="off" /></div><button class="btn btn-ghost btn-sm">Save</button></form>
+          <p class="small muted">Only a client of the Clik business you're connected to is accepted.</p>` : '<p class="small muted">Connect to Clik through Kweli to turn this on.</p>'}`}
     </section>
   </div>`;
   const act = (el, fn) => el && (el.onclick = async (e) => {
